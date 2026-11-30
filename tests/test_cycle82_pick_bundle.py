@@ -112,6 +112,47 @@ def test_bundle_mixes_scan_and_no_barcode_photo(appmod, client):
     c.close()
 
 
+def test_reopen_bundle_shows_existing_and_adds_more(appmod, client):
+    """Cycle-84: finish a bundle, then re-open it and add a product you missed."""
+    A = appmod; hdr = _picker(client, A)
+    label = "SUNDAY " + uuid.uuid4().hex[:5]
+    sid, iid = _order(A, label, "700", "Mix Part 1")
+    client.post("/api/pick/item/%d/kit-add" % iid, json={"code": "1110001"}, headers=hdr)   # primary K-A
+    # GET the kit to re-open — sees the primary already there
+    g = client.get("/api/pick/item/%d/kit" % iid, headers=hdr).get_json()
+    assert g["ok"] and g["primary"]["sku"] == "K-A" and len(g["items"]) == 1
+    # add the missed product
+    r = client.post("/api/pick/item/%d/kit-add" % iid, json={"code": "2220002"}, headers=hdr).get_json()
+    assert r["ok"] and r["primary"] is False
+    g2 = client.get("/api/pick/item/%d/kit" % iid, headers=hdr).get_json()
+    assert len(g2["items"]) == 2 and g2["components"][0]["sku"] == "K-B"
+
+
+def test_nb_bundle_component_surfaces_in_gaps_and_can_be_named(appmod, client):
+    """Cycle-84: a no-barcode bundle component appears in After-Live Cleanup and gets a name + cost."""
+    import io
+    A = appmod; hdr = _picker(client, A)
+    label = "SUNDAY " + uuid.uuid4().hex[:5]
+    sid, iid = _order(A, label, "800", "Mix Part 1")
+    client.post("/api/pick/item/%d/kit-add" % iid, json={"code": "1110001"}, headers=hdr)     # primary
+    data = {"file": (io.BytesIO(b"\xff\xd8\xffjpg"), "p.jpg")}
+    r = client.post("/api/pick/item/%d/kit-photo" % iid, data=data, headers=hdr,
+                    content_type="multipart/form-data").get_json()
+    nb = r["component"]["sku"]
+    # it shows up as a bundle_component gap with a photo
+    g = client.get("/api/live/gaps?show=" + label).get_json()
+    comp = [x for x in g["gaps"] if x.get("kind") == "bundle_component" and x["component_sku"] == nb]
+    assert comp and comp[0]["has_photo"] is True and "/bundle-photo/" in comp[0]["photo_view_url"]
+    # name + cost it
+    a = client.post("/api/live/kit-component-assign",
+                    json={"component_sku": nb, "name": "Loose Lip Oil", "cost": "2.50"}, headers=hdr).get_json()
+    assert a["ok"]
+    c = A.sdb(A.DEFAULT_ORG)
+    p = c.execute("SELECT name, avg_cost FROM products WHERE sku=?", (nb,)).fetchone()
+    assert p["name"] == "Loose Lip Oil" and abs(p["avg_cost"] - 2.5) < 0.001
+    c.close()
+
+
 def test_bundle_first_item_is_no_barcode_photo(appmod, client):
     """If the FIRST thing in the bundle has no barcode, its photo becomes the sticker's primary and picks it."""
     import io

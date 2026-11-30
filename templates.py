@@ -5704,7 +5704,8 @@ var T={en:{
  bundlebtn:'🧩 Bundle — one sticker, several products',bundletitle:'Bundle — sticker',
  bundlehint:'Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.',
  bundledone:'✓ Done — bundle complete',bundlenone:'No products scanned yet.',bundledup:'Already in this bundle',
- bundleempty:'Scan or photograph at least one product first',bundlephotoitem:'📷 No-barcode product (photo)'
+ bundleempty:'Scan or photograph at least one product first',bundlephotoitem:'📷 No-barcode product (photo)',
+ reopenbundle:'🧩 + Bundle'
 },es:{
  switchpack:'📦 Cambiar a Empaque',logout:'Salir',step1:'Paso 1',whichshow:'¿Qué show estás recolectando?',
  showhelp:'Elige el show del que recolectarás pedidos. Puedes cambiar después si cambias de mesa.',
@@ -5728,7 +5729,8 @@ var T={en:{
  bundlebtn:'🧩 Bundle — una etiqueta, varios productos',bundletitle:'Bundle — etiqueta',
  bundlehint:'Escanea CADA producto que va en esta etiqueta. Toca Listo cuando el bundle esté completo.',
  bundledone:'✓ Listo — bundle completo',bundlenone:'Aún no se escanean productos.',bundledup:'Ya está en este bundle',
- bundleempty:'Escanea o fotografía al menos un producto primero',bundlephotoitem:'📷 Producto sin código (foto)'
+ bundleempty:'Escanea o fotografía al menos un producto primero',bundlephotoitem:'📷 Producto sin código (foto)',
+ reopenbundle:'🧩 + Bundle'
 }};
 function t(k){return (T[LANG]&&T[LANG][k])||T.en[k]||k}
 function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);location.reload()}
@@ -6111,7 +6113,8 @@ function renderItems(){
             var title= (!sk && p && p.name) ? escapeHtml(p.name) : renderProductName(it.product_name||'');
             var sub= sk ? t('needscost') : (p ? ('✓ '+t('matchedw')+(p.cost!=null?(' · '+t('costonfile')):'')) : '✓');
             var fixb='<button class="scan-fix" data-fix="'+it.id+'" style="margin-left:8px;border:1px solid var(--border,#e9e3e6);background:#fff;border-radius:9px;padding:6px 10px;font-weight:800;font-size:12px;color:var(--brand-ink,#b25570);cursor:pointer;font-family:inherit;white-space:nowrap">'+t('rescanbtn')+'</button>';
-            html+='<div class="scan-done-row"><div class="sdr-sk">'+escapeHtml(it.sku||'?')+'</div><div class="sdr-mid"><div class="sdr-t">'+title+'</div><div class="sdr-s">'+sub+'</div></div>'+tag+fixb+'</div>';
+            var bndb='<button class="scan-bundle" data-bundle="'+it.id+'" style="margin-left:6px;border:1px solid #c4b5fd;background:#faf5ff;border-radius:9px;padding:6px 10px;font-weight:800;font-size:12px;color:#6b21a8;cursor:pointer;font-family:inherit;white-space:nowrap">'+t('reopenbundle')+'</button>';
+            html+='<div class="scan-done-row"><div class="sdr-sk">'+escapeHtml(it.sku||'?')+'</div><div class="sdr-mid"><div class="sdr-t">'+title+'</div><div class="sdr-s">'+sub+'</div></div>'+tag+fixb+bndb+'</div>';
         });
     }
     // Attached giveaways — checked off like any other product before the order is done.
@@ -6135,6 +6138,9 @@ function renderItems(){
     });
     document.getElementById('itemsList').querySelectorAll('[data-fix]').forEach(function(el){
         el.addEventListener('click',function(ev){ ev.stopPropagation(); fixPickItem(parseInt(el.getAttribute('data-fix'))); });
+    });
+    document.getElementById('itemsList').querySelectorAll('[data-bundle]').forEach(function(el){
+        el.addEventListener('click',function(ev){ ev.stopPropagation(); reopenBundle(parseInt(el.getAttribute('data-bundle'))); });
     });
     if(curx && _inp){ try{ _inp.focus(); }catch(e){} }   // keep focus on the scanner, hands-free
     var btn=document.getElementById('doneBtn');
@@ -6260,8 +6266,8 @@ function renderBundle(){
   if(!bundleComps.length){ el.innerHTML='<div style="color:#9ca3af;font-size:12.5px;padding:4px 0">'+t('bundlenone')+'</div>'; return; }
   el.innerHTML=bundleComps.map(function(cx){return _pbRow(cx.name,cx.sku,cx.primary,cx.photo)}).join('');
 }
-function enterBundle(itemId){
-  bundleItemId=itemId; bundleComps=[];
+function enterBundle(itemId,preload){
+  bundleItemId=itemId; bundleComps=preload||[];
   var it=currentItems.find(function(x){return x.id===itemId});
   document.getElementById('pbTitle').textContent=t('bundletitle')+' '+((it&&it.sku)?('#'+it.sku):'');
   document.getElementById('pbHint').textContent=t('bundlehint');
@@ -6278,6 +6284,14 @@ function enterBundle(itemId){
 function exitBundle(){
   bundleItemId=null; bundleComps=[];
   var p=document.getElementById('pickBundlePanel'); if(p)p.style.display='none';
+}
+// cycle-84: re-open a bundle on an already-picked sticker to add a product you missed. Loads what's
+// already in the bundle so the picker sees it, then scanning/photographing adds more.
+function reopenBundle(itemId){
+  fetch('/api/pick/item/'+itemId+'/kit').then(function(r){return r.json()}).then(function(d){
+    var pre=(d&&d.ok&&d.items)?d.items.map(function(x){return {name:x.name||null,sku:x.sku||null,primary:!!x.primary,photo:!!x.photo}}):[];
+    enterBundle(itemId,pre);
+  }).catch(function(){ enterBundle(itemId,[]); });
 }
 function doKitAdd(itemId,code){
   fetch('/api/pick/item/'+itemId+'/kit-add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})})
@@ -15160,10 +15174,12 @@ function loadNB(){
       '<div class="nbhint">Tap the photos that are the same product, enter name + cost, then Assign — applies to all selected.</div>'+
       '<div class="nbmsg" id="nbMsg"></div>'+
       '<div class="nbgrid">'+ph.map(function(g){var pb=(g.part?('P'+g.part+'·'):'');
-        return '<div class="nbcard" data-s="'+esc(g.sticker)+'" data-p="'+(g.part||0)+'" data-q="'+(g.qty||1)+'">'+
+        var isComp=(g.kind==='bundle_component');
+        return '<div class="nbcard" data-s="'+esc(g.sticker)+'" data-p="'+(g.part||0)+'" data-q="'+(g.qty||1)+'"'+
+          ' data-kind="'+(isComp?'bundle_component':'sticker')+'" data-csku="'+esc(g.component_sku||'')+'">'+
           '<div class="nbtick">✓</div>'+
           '<img src="'+esc(g.photo_view_url)+'" class="nbimg">'+
-          '<div class="nbst">'+pb+'#'+esc(g.sticker)+' · '+(g.qty||1)+' sold</div></div>';
+          '<div class="nbst">'+(isComp?'🧩 bundle · ':'')+pb+'#'+esc(g.sticker)+(isComp?'':(' · '+(g.qty||1)+' sold'))+'</div></div>';
       }).join('')+'</div></div>';
     Array.prototype.forEach.call(w.querySelectorAll('.nbcard'),function(el){
       el.addEventListener('click',function(ev){
@@ -15181,9 +15197,13 @@ function loadNB(){
       var b=document.getElementById('nbAssign');b.disabled=true;msg.textContent='Saving…';msg.className='nbmsg';
       var seq=Promise.resolve(),ok=0,fail=0;
       sel.forEach(function(el){seq=seq.then(function(){
-        return fetch('/api/live/sticker-assign',{method:'POST',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({show:SHOW,sticker:el.getAttribute('data-s'),part:+el.getAttribute('data-p'),
-            qty:+el.getAttribute('data-q'),name:name,cost:cost})}).then(function(r){return r.json();})
+        var isComp=el.getAttribute('data-kind')==='bundle_component';
+        var url=isComp?'/api/live/kit-component-assign':'/api/live/sticker-assign';
+        var body=isComp?{component_sku:el.getAttribute('data-csku'),name:name,cost:cost}
+                       :{show:SHOW,sticker:el.getAttribute('data-s'),part:+el.getAttribute('data-p'),
+                         qty:+el.getAttribute('data-q'),name:name,cost:cost};
+        return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify(body)}).then(function(r){return r.json();})
           .then(function(x){if(x.ok)ok++;else fail++;});
       });});
       seq.then(function(){msg.textContent='✓ Assigned '+ok+(fail?(' · '+fail+' failed'):'');msg.className='nbmsg '+(fail?'err':'ok');pick(SHOW);});

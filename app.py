@@ -8014,7 +8014,7 @@ def api_pick_item_kit_photo(item_id):
     # Extra component → NB- placeholder product carrying the photo, added to the kit.
     sku="NB-"+secrets.token_hex(5).upper()
     key=_save("%s-%s-P%d-%s"%(show,sticker,part,sku))
-    c.execute("INSERT INTO products(sku,name,avg_cost,on_hand,image_url) VALUES(?,?,0,0,?)",(sku,"",key))
+    c.execute("INSERT INTO products(sku,name,avg_cost,on_hand,image_key) VALUES(?,?,0,0,?)",(sku,"",key))
     if show and sticker:
         c.execute("""INSERT INTO show_kit(import_label,sticker_sku,part,component_sku,qty,added_by)
                      VALUES(?,?,?,?,1,?)""",(show,sticker,part,sku,who))
@@ -8023,6 +8023,99 @@ def api_pick_item_kit_photo(item_id):
     c.commit(); comps=_sticker_kit(c, show, sticker, part); c.close()
     return jsonify({"ok":True,"picked":1,"primary":False,"no_barcode":True,
                     "component":{"sku":sku,"name":None,"photo":True},"components":comps})
+
+@app.route("/api/pick/item/<int:item_id>/kit", methods=["GET"])
+@req_role("picker","worker","admin","cs")
+def api_pick_item_kit_get(item_id):
+    """Current bundle state for a sticker — used to RE-OPEN a bundle (cycle-84): the picker finished
+    a sticker, then realized another product belongs in it. Returns the primary product (if any) and
+    the extra kit components, so the panel can show what's already there before adding more."""
+    c=sdb()
+    row=c.execute("""SELECT i.sku,i.product_name,s.import_label
+                     FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
+    if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    show=row["import_label"]; sticker=(row["sku"] or "").strip(); part=_part_num(row["product_name"] or "")
+    _kit_ensure(c)
+    prim=c.execute("""SELECT m.product_sku, p.name, COALESCE(m.photo_url,'') photo
+                      FROM show_product_map m LEFT JOIN products p ON p.sku=m.product_sku
+                      WHERE m.import_label=? AND m.sticker_sku=? AND m.part=?""",(show,sticker,part)).fetchone()
+    comps=[]
+    primary=None
+    if prim:
+        if (prim["product_sku"] or ""):
+            primary={"sku":prim["product_sku"],"name":prim["name"],"photo":False,"primary":True}
+        elif prim["photo"]:
+            primary={"sku":None,"name":None,"photo":True,"primary":True}
+    for r in c.execute("""SELECT k.component_sku sku, p.name, p.image_key
+                          FROM show_kit k LEFT JOIN products p ON p.sku=k.component_sku
+                          WHERE k.import_label=? AND k.sticker_sku=? AND k.part=? ORDER BY k.added_at""",
+                       (show,sticker,part)).fetchall():
+        comps.append({"sku":r["sku"],"name":(r["name"] or None),
+                      "photo":bool(r["image_key"]) or (r["sku"] or "").startswith("NB-"),"primary":False})
+    c.close()
+    items=([primary] if primary else [])+comps
+    return jsonify({"ok":True,"primary":primary,"components":comps,"items":items,"sticker":sticker,"part":part})
+
+@app.route("/bundle-photo/<sku>")
+@req_login
+def bundle_photo(sku):
+    """Serve a no-barcode bundle component's photo (stored in products.image_key, stickers folder)."""
+    c=sdb(); r=c.execute("SELECT image_key FROM products WHERE sku=?",(sku,)).fetchone(); c.close()
+    key=r["image_key"] if r else None
+    if not key: return ("",404)
+    if r2 and "/" in key:
+        try:
+            url=r2.generate_presigned_url("get_object",Params={"Bucket":R2_BUCKET,"Key":key},ExpiresIn=R2_PRESIGN_TTL)
+            return redirect(url)
+        except Exception: return ("",404)
+    p=org_path(current_org(),"stickers",key)
+    if not os.path.exists(p): return ("",404)
+    return send_file(p)
+
+@app.route("/api/live/kit-component-assign",methods=["POST"])
+@req_role("admin","cs","worker","picker")
+def api_live_kit_component_assign():
+    """Give a no-barcode BUNDLE COMPONENT its name + our cost from After-Live Cleanup (cycle-84).
+    The component is a NB- placeholder product already attached to a sticker's kit; here we just name
+    and cost that product so COGS is right. If a catalog product with the same name already exists,
+    we re-point the kit lines to it and drop the placeholder, so bundles share one catalog entry."""
+    d=request.get_json() or {}
+    csku=(d.get("component_sku") or "").strip()
+    name=(d.get("name") or "").strip()
+    _cv=d.get("cost"); _cv=d.get("price") if _cv in (None,"") else _cv
+    try: cost=float(_cv) if _cv not in (None,"") else None
+    except Exception: cost=None
+    if not csku or not name: return jsonify({"ok":False,"error":"component_sku and name required"})
+    c=sdb(); _kit_ensure(c)
+    nb=c.execute("SELECT * FROM products WHERE sku=?",(csku,)).fetchone()
+    if not nb: c.close(); return jsonify({"ok":False,"error":"Component not found"})
+    who=session.get("name","")[:60]
+    existing=c.execute("SELECT sku,avg_cost FROM products WHERE LOWER(name)=LOWER(?) AND sku<>? LIMIT 1",(name,csku)).fetchone()
+    if existing:
+        tgt=existing["sku"]
+        # Re-point every kit line from the placeholder to the real product, keeping photo if the
+        # target has none. Dedup if the target is already a component of the same sticker.
+        for k in c.execute("SELECT import_label,sticker_sku,part FROM show_kit WHERE component_sku=?",(csku,)).fetchall():
+            dup=c.execute("""SELECT 1 FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
+                          (k["import_label"],k["sticker_sku"],k["part"],tgt)).fetchone()
+            if dup:
+                c.execute("""DELETE FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
+                          (k["import_label"],k["sticker_sku"],k["part"],csku))
+            else:
+                c.execute("""UPDATE show_kit SET component_sku=? WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
+                          (tgt,k["import_label"],k["sticker_sku"],k["part"],csku))
+        if cost is not None and not (existing["avg_cost"] or 0):
+            c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(cost,tgt))
+        if (nb["image_key"] or "") :
+            c.execute("UPDATE products SET image_key=COALESCE(NULLIF(image_key,''),?) WHERE sku=?",(nb["image_key"],tgt))
+        c.execute("DELETE FROM products WHERE sku=? AND COALESCE(on_hand,0)=0",(csku,))
+        out_sku=tgt
+    else:
+        c.execute("UPDATE products SET name=?, avg_cost=? WHERE sku=?",
+                  (name, (cost if cost is not None else (nb["avg_cost"] or 0)), csku))
+        out_sku=csku
+    c.commit(); c.close()
+    return jsonify({"ok":True,"sku":out_sku,"name":name})
 
 @app.route("/api/pick/my-stats")
 @req_role("picker", "worker", "admin", "cs")
@@ -11466,11 +11559,32 @@ def api_live_gaps():
         if is_admin and matched and not (p["avg_cost"] or 0): missing.append("cost")
         if not img_ok: missing.append("photo")
         if not missing: continue
-        out.append({"sticker":sticker,"part":part,"qty":r["qty"] or 0,
+        out.append({"sticker":sticker,"part":part,"qty":r["qty"] or 0,"kind":"sticker",
                     "product_sku":psku or None,"product_name":(p["name"] if p else None),
                     "has_photo":has_photo,
                     "photo_view_url":(_sticker_photo_viewurl(show,sticker,part) if has_photo else None),
                     "missing":missing})
+    # Bundle components that still need a name/cost (cycle-84): NB- placeholders attached to a sticker's
+    # kit during picking. Each is its own gap so it can be named + costed in After-Live Cleanup.
+    c2=sdb(); _kit_ensure(c2)
+    for r in c2.execute("""SELECT k.sticker_sku sticker, k.part, k.component_sku sku,
+                                  p.name, p.avg_cost, p.image_key
+                           FROM show_kit k LEFT JOIN products p ON p.sku=k.component_sku
+                           WHERE k.import_label=? AND k.component_sku LIKE 'NB-%'""",(show,)).fetchall():
+        nm=(r["name"] or "").strip()
+        has_ph=bool(r["image_key"])
+        miss=[]
+        if not nm: miss.append("product")
+        if is_admin and not (r["avg_cost"] or 0): miss.append("cost")
+        if not has_ph: miss.append("photo")
+        if not miss: continue
+        out.append({"sticker":(r["sticker"] or "").strip(),"part":int(r["part"] or 0),"qty":1,
+                    "kind":"bundle_component","component_sku":r["sku"],
+                    "product_sku":r["sku"],"product_name":(nm or None),
+                    "has_photo":has_ph,
+                    "photo_view_url":("/bundle-photo/"+r["sku"] if has_ph else None),
+                    "missing":miss})
+    c2.close()
     out.sort(key=lambda x:(x["part"], _sticker_sortkey(x["sticker"])))
     return jsonify({"ok":True,"show":show,"gaps":out,"total":len(out)})
 
