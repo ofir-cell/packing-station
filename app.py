@@ -6656,6 +6656,20 @@ def api_shipments_import():
                 if (pr["dq"] or 0) > 0 or pr["depleted_sku"]:
                     prev_depleted[_k] = (pr["dq"] or 0, pr["depleted_sku"])
             c.execute("DELETE FROM shipment_items WHERE shipment_id=?", (pkg_id,))
+            # cycle-88: a sold sticker is one physical item. Some exports list the SAME sticker twice
+            # (same sku AND same product name) — that created a duplicate pick line (e.g. #955 showing
+            # twice). Collapse exact duplicates into one line, keeping the larger quantity. Different
+            # parts of a sticker differ by product name ("Part N"), so they are NOT merged.
+            _seen = {}; _dedup = []
+            for n in group:
+                _sk = (n["sku"] or "").strip(); _dk = (_sk, (n["product_name"] or "").strip())
+                if _sk and _dk in _seen:
+                    _ex = _seen[_dk]
+                    try: _ex["quantity"] = max(int(_ex.get("quantity") or 1), int(n.get("quantity") or 1))
+                    except Exception: pass
+                    continue
+                _seen[_dk] = n; _dedup.append(n)
+            group = _dedup
             for n in group:
                 sku = n["sku"]
                 # Prefer per-row weight from CSV (TikTok); fall back to sku_weights map
