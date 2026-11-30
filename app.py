@@ -7955,6 +7955,75 @@ def api_pick_item_kit_add(item_id):
                     "components":comps,
                     "count":len(comps)+1})
 
+@app.route("/api/pick/item/<int:item_id>/kit-photo", methods=["POST"])
+@req_role("picker","worker","admin","cs")
+def api_pick_item_kit_photo(item_id):
+    """A no-barcode product INSIDE a bundle (cycle-83): photograph it on the move and attach it to
+    the sticker's kit, then keep scanning the rest. If it's the FIRST thing in the bundle it becomes
+    the sticker's primary no-barcode photo (exactly like the plain 'No barcode' pick) and marks the
+    item picked; otherwise it's stored as an EXTRA kit component — a NB- placeholder product that
+    carries the photo (avg_cost 0) — so the box physically has it and it can be named + costed later.
+    No stock moves here; that stays at pack."""
+    f=request.files.get("file")
+    if not f or not f.filename: return jsonify({"ok":False,"error":"Take a photo"})
+    ext=f.filename.rsplit(".",1)[-1].lower() if "." in f.filename else "jpg"
+    if ext not in _STICKER_IMG_EXT: return jsonify({"ok":False,"error":"Use a photo (JPG/PNG/HEIC)"})
+    c=sdb()
+    row=c.execute("""SELECT i.id,i.sku,i.product_name,i.shipment_id,s.status ship_status,s.import_label
+                     FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
+    if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    if (row["ship_status"] or "")=="cancelled":
+        c.close(); return jsonify({"ok":False,"error":"This order was cancelled -- its items can't be picked"})
+    show=row["import_label"]; sticker=(row["sku"] or "").strip(); part=_part_num(row["product_name"] or "")
+    org=current_org(); who=session.get("name","")[:60]; now=datetime.now().isoformat(timespec='seconds')
+    _kit_ensure(c)
+    primary=None
+    if show and sticker:
+        primary=c.execute("""SELECT product_sku FROM show_product_map
+                             WHERE import_label=? AND sticker_sku=? AND part=? AND COALESCE(product_sku,'')<>''""",
+                          (show,sticker,part)).fetchone()
+    has_primary=bool(primary and primary["product_sku"])
+    # Also treat a primary-less photo already stored (empty product_sku + photo) as "first done".
+    photo_primary=c.execute("""SELECT 1 FROM show_product_map
+                               WHERE import_label=? AND sticker_sku=? AND part=? AND COALESCE(photo_url,'')<>''
+                                     AND COALESCE(product_sku,'')=''""",(show,sticker,part)).fetchone() if (show and sticker) else None
+    is_first = not has_primary and not photo_primary
+    def _save(keyname):
+        safe=secure_filename(keyname) or ("s"+(sticker or "x"))
+        if r2:
+            k=f"{org}/stickers/{safe}.{ext}"
+            r2.upload_fileobj(f.stream,R2_BUCKET,k,ExtraArgs={"ContentType":f.mimetype or "image/"+ext}); return k
+        dd=org_path(org,"stickers"); os.makedirs(dd,exist_ok=True); f.save(os.path.join(dd,safe+"."+ext)); return safe+"."+ext
+    if is_first:
+        key=_save("%s-%s-P%d"%(show,sticker,part))
+        if show and sticker:
+            c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_at,mapped_by,photo_url)
+                         VALUES(?,?,?,'',0,?,?,?)
+                         ON CONFLICT(import_label,sticker_sku,part) DO UPDATE SET photo_url=excluded.photo_url,
+                            mapped_at=excluded.mapped_at,mapped_by=excluded.mapped_by""",
+                      (show,sticker,part,now,who,key))
+        c.execute("UPDATE shipment_items SET picked=1, picked_at=CURRENT_TIMESTAMP WHERE id=?",(item_id,))
+        c.execute("""UPDATE shipments SET pick_started_by=?, pick_started_at=CURRENT_TIMESTAMP
+                     WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""",(who,row["shipment_id"]))
+        _oev(c, row["shipment_id"], "item_photo", ("#"+sticker+" " if sticker else "")+"photo (no barcode, bundle)", actor=who)
+        c.commit(); comps=_sticker_kit(c, show, sticker, part); c.close()
+        return jsonify({"ok":True,"picked":1,"primary":True,"no_barcode":True,
+                        "component":{"sku":None,"name":None,"photo":True},
+                        "photo_view_url":(_sticker_photo_viewurl(show,sticker,part) if (show and sticker) else None),
+                        "components":comps})
+    # Extra component → NB- placeholder product carrying the photo, added to the kit.
+    sku="NB-"+secrets.token_hex(5).upper()
+    key=_save("%s-%s-P%d-%s"%(show,sticker,part,sku))
+    c.execute("INSERT INTO products(sku,name,avg_cost,on_hand,image_url) VALUES(?,?,0,0,?)",(sku,"",key))
+    if show and sticker:
+        c.execute("""INSERT INTO show_kit(import_label,sticker_sku,part,component_sku,qty,added_by)
+                     VALUES(?,?,?,?,1,?)""",(show,sticker,part,sku,who))
+        _match_log(c, show, sticker, part, sku, "bundle+photo", who)
+    _oev(c, row["shipment_id"], "item_photo", ("#"+sticker+" " if sticker else "")+"bundle component photo (no barcode)", actor=who)
+    c.commit(); comps=_sticker_kit(c, show, sticker, part); c.close()
+    return jsonify({"ok":True,"picked":1,"primary":False,"no_barcode":True,
+                    "component":{"sku":sku,"name":None,"photo":True},"components":comps})
+
 @app.route("/api/pick/my-stats")
 @req_role("picker", "worker", "admin", "cs")
 def api_pick_my_stats():

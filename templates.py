@@ -5627,6 +5627,7 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
       <div style="font-weight:900;color:#6b21a8;font-size:15px;margin-bottom:4px">🧩 <span id="pbTitle">Bundle — sticker</span></div>
       <div style="font-size:12.5px;color:#6b21a8;margin-bottom:10px" id="pbHint">Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.</div>
       <div id="pbList" style="margin-bottom:10px"></div>
+      <button class="scan-skip" id="pickBundlePhoto" style="border-color:#93c5fd;color:#1e40af;background:#eff6ff;margin-bottom:8px">📷 No barcode — take a photo</button>
       <button class="scan-skip" id="pickBundleDone" style="border-color:#86efac;color:#166534;background:#f0fdf4;margin-bottom:0">✓ Done — bundle complete</button>
     </div>
     <div class="scan-alldone" id="scanAllDone" style="display:none"></div>
@@ -5703,7 +5704,7 @@ var T={en:{
  bundlebtn:'🧩 Bundle — one sticker, several products',bundletitle:'Bundle — sticker',
  bundlehint:'Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.',
  bundledone:'✓ Done — bundle complete',bundlenone:'No products scanned yet.',bundledup:'Already in this bundle',
- bundleempty:'Scan at least one product first'
+ bundleempty:'Scan or photograph at least one product first',bundlephotoitem:'📷 No-barcode product (photo)'
 },es:{
  switchpack:'📦 Cambiar a Empaque',logout:'Salir',step1:'Paso 1',whichshow:'¿Qué show estás recolectando?',
  showhelp:'Elige el show del que recolectarás pedidos. Puedes cambiar después si cambias de mesa.',
@@ -5727,7 +5728,7 @@ var T={en:{
  bundlebtn:'🧩 Bundle — una etiqueta, varios productos',bundletitle:'Bundle — etiqueta',
  bundlehint:'Escanea CADA producto que va en esta etiqueta. Toca Listo cuando el bundle esté completo.',
  bundledone:'✓ Listo — bundle completo',bundlenone:'Aún no se escanean productos.',bundledup:'Ya está en este bundle',
- bundleempty:'Escanea al menos un producto primero'
+ bundleempty:'Escanea o fotografía al menos un producto primero',bundlephotoitem:'📷 Producto sin código (foto)'
 }};
 function t(k){return (T[LANG]&&T[LANG][k])||T.en[k]||k}
 function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);location.reload()}
@@ -6204,9 +6205,9 @@ function doSkipPick(itemId){
 }
 // cycle-74: collect the product PHOTO on the move during picking (no-barcode items). One tap opens
 // the camera; Save uploads + marks picked. Falls back to the file picker if the camera is blocked.
-var _pkStream=null,_pkBlob=null,_pkItem=null;
+var _pkStream=null,_pkBlob=null,_pkItem=null,_pkBundle=false;
 function pkCamStop(){try{if(_pkStream)_pkStream.getTracks().forEach(function(t){t.stop();});}catch(e){}_pkStream=null;}
-function pkCamClose(){pkCamStop();var o=document.getElementById('pkCamOv');if(o)o.style.display='none';var p=document.getElementById('pkPrev');if(p)p.src='';_pkBlob=null;}
+function pkCamClose(){pkCamStop();var o=document.getElementById('pkCamOv');if(o)o.style.display='none';var p=document.getElementById('pkPrev');if(p)p.src='';_pkBlob=null;_pkBundle=false;}
 function doPhotoPick(itemId){
     _pkItem=itemId;_pkBlob=null;
     var ov=document.getElementById('pkCamOv'),vid=document.getElementById('pkVid'),prev=document.getElementById('pkPrev');
@@ -6237,25 +6238,27 @@ function pkUpload(blob,itemId){
   });
   var rt=document.getElementById('pkRetake'); if(rt)rt.addEventListener('click',function(){doPhotoPick(_pkItem);});
   var cc=document.getElementById('pkCancel'); if(cc)cc.addEventListener('click',pkCamClose);
-  var sv=document.getElementById('pkSave'); if(sv)sv.addEventListener('click',function(){var b=_pkBlob,it=_pkItem;pkCamClose();if(b&&it)pkUpload(b,it);});
-  var inp=document.getElementById('pickPhotoInp'); if(inp)inp.addEventListener('change',function(e){var f=e.target.files&&e.target.files[0];e.target.value='';if(f&&_pkItem)pkUpload(f,_pkItem);});
-  var pb=document.getElementById('pickPhotoBtn'); if(pb)pb.addEventListener('click',function(){ if(curItemId)doPhotoPick(curItemId); });
+  var sv=document.getElementById('pkSave'); if(sv)sv.addEventListener('click',function(){var b=_pkBlob,it=_pkItem,bundle=_pkBundle;pkCamClose();if(b&&it){bundle?pkUploadKit(b,it):pkUpload(b,it);}});
+  var inp=document.getElementById('pickPhotoInp'); if(inp)inp.addEventListener('change',function(e){var f=e.target.files&&e.target.files[0];e.target.value='';var bundle=_pkBundle,it=_pkItem;_pkBundle=false;if(f&&it){bundle?pkUploadKit(f,it):pkUpload(f,it);}});
+  var pb=document.getElementById('pickPhotoBtn'); if(pb)pb.addEventListener('click',function(){ _pkBundle=false; if(curItemId)doPhotoPick(curItemId); });
 })();
 // ─── Bundle (kit) mode during picking (cycle-82): one sold sticker that is physically several
 // products. The picker taps 🧩 Bundle, scans each product into the sticker, then taps Done. The
 // first scan becomes the sticker's primary product + marks it picked (like a normal scan); extra
 // scans are stored as kit components so stock comes off every one at pack time.
 var bundleItemId=null, bundleComps=[];
-function _pbRow(name,sku,primary){
+function _pbRow(name,sku,primary,photo){
+  var mark=primary?'★':(photo?'📷':'＋');
+  var label=photo?t('bundlephotoitem'):(name||sku||'?');
   return '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #ede9fe;font-size:13px">'+
-    '<span style="font-weight:900;color:'+(primary?'#166534':'#6b21a8')+'">'+(primary?'★':'＋')+'</span>'+
-    '<span style="flex:1;color:#374151">'+escapeHtml(name||sku||'?')+'</span>'+
-    '<span style="color:#9ca3af;font-size:11px">'+escapeHtml(sku||'')+'</span></div>';
+    '<span style="font-weight:900;color:'+(primary?'#166534':'#6b21a8')+'">'+mark+'</span>'+
+    '<span style="flex:1;color:#374151">'+escapeHtml(label)+'</span>'+
+    '<span style="color:#9ca3af;font-size:11px">'+escapeHtml(photo?'':(sku||''))+'</span></div>';
 }
 function renderBundle(){
   var el=document.getElementById('pbList'); if(!el)return;
   if(!bundleComps.length){ el.innerHTML='<div style="color:#9ca3af;font-size:12.5px;padding:4px 0">'+t('bundlenone')+'</div>'; return; }
-  el.innerHTML=bundleComps.map(function(cx){return _pbRow(cx.name,cx.sku,cx.primary)}).join('');
+  el.innerHTML=bundleComps.map(function(cx){return _pbRow(cx.name,cx.sku,cx.primary,cx.photo)}).join('');
 }
 function enterBundle(itemId){
   bundleItemId=itemId; bundleComps=[];
@@ -6263,6 +6266,7 @@ function enterBundle(itemId){
   document.getElementById('pbTitle').textContent=t('bundletitle')+' '+((it&&it.sku)?('#'+it.sku):'');
   document.getElementById('pbHint').textContent=t('bundlehint');
   document.getElementById('pickBundleDone').textContent=t('bundledone');
+  var _bpp=document.getElementById('pickBundlePhoto'); if(_bpp)_bpp.textContent=t('photonobarcode');
   renderBundle();
   document.getElementById('pickBundlePanel').style.display='block';
   // Hide the plain skip/photo/bundle buttons while bundling so scans clearly go into the bundle.
@@ -6287,8 +6291,23 @@ function doKitAdd(itemId,code){
       var si2=document.getElementById('pickScanInput'); if(si2){try{si2.focus();}catch(e){}}
    }).catch(function(){ sndError(); showToast(t('lookupfailed'),true); });
 }
+// cycle-83: photograph a NO-BARCODE product while bundling and keep going. The first thing in the
+// bundle becomes the sticker's primary no-barcode photo; later ones are extra kit components.
+function pkUploadKit(blob,itemId){
+  var fd=new FormData();fd.append('file',blob,'bundle.jpg');
+  fetch('/api/pick/item/'+itemId+'/kit-photo',{method:'POST',body:fd}).then(function(r){return r.json()}).then(function(d){
+    if(!d.ok){ sndError(); showToast(d.error||'Error',true); return; }
+    bundleComps.push({name:(d.component&&d.component.name)||null,sku:(d.component&&d.component.sku)||null,primary:!!d.primary,photo:true});
+    var it=currentItems.find(function(x){return x.id===itemId});
+    if(it && d.primary){ it.picked=1; it._skipped=true; it._prod=null; it._photo=true; it._bundle=true; }
+    sndCheck(); renderBundle();
+    var si=document.getElementById('pickScanInput'); if(si){try{si.focus();}catch(e){}}
+  }).catch(function(){ sndError(); showToast('Upload failed',true); });
+}
+function doBundlePhoto(itemId){ _pkBundle=true; doPhotoPick(itemId); }
 (function(){
   var bb=document.getElementById('pickBundleBtn'); if(bb)bb.addEventListener('click',function(){ if(curItemId)enterBundle(curItemId); });
+  var bp=document.getElementById('pickBundlePhoto'); if(bp)bp.addEventListener('click',function(){ if(bundleItemId!=null)doBundlePhoto(bundleItemId); });
   var bd=document.getElementById('pickBundleDone'); if(bd)bd.addEventListener('click',function(){
     if(!bundleComps.length){ showToast(t('bundleempty'),true); return; }
     exitBundle(); fixItemId=null; renderItems();

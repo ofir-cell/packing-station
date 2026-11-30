@@ -48,8 +48,8 @@ def test_first_scan_is_primary_and_picks_extra_goes_to_kit(appmod, client):
     kit = c.execute("SELECT component_sku FROM show_kit WHERE import_label=? AND sticker_sku='638' AND part=1",
                     (label,)).fetchall()
     assert [k["component_sku"] for k in kit] == ["K-B"]          # extra is a kit component
-    # picking never moves stock (that happens at pack)
-    assert c.execute("SELECT COUNT(*) n FROM item_kit_depletions").fetchone()["n"] == 0
+    # picking never moves stock for THIS item (that happens at pack)
+    assert c.execute("SELECT COUNT(*) n FROM item_kit_depletions WHERE item_id=?", (iid,)).fetchone()["n"] == 0
     c.close()
 
 
@@ -77,3 +77,53 @@ def test_kit_add_needs_a_code(appmod, client):
     sid, iid = _order(A, "L" + uuid.uuid4().hex[:4], "1", "X Part 1")
     r = client.post("/api/pick/item/%d/kit-add" % iid, json={"code": ""}, headers=hdr).get_json()
     assert r["ok"] is False
+
+
+def test_bundle_mixes_scan_and_no_barcode_photo(appmod, client):
+    """Cycle-83: the real scenario — scan one, photograph a no-barcode one, scan a third, then Done."""
+    import io
+    A = appmod; hdr = _picker(client, A)
+    label = "SUNDAY " + uuid.uuid4().hex[:5]
+    sid, iid = _order(A, label, "638", "BEAUTY Mix Pull Part 1")
+
+    # 1) scan a product → primary
+    r1 = client.post("/api/pick/item/%d/kit-add" % iid, json={"code": "1110001"}, headers=hdr).get_json()
+    assert r1["ok"] and r1["primary"] is True
+
+    # 2) a no-barcode product → photograph it into the SAME sticker (extra component)
+    data = {"file": (io.BytesIO(b"\xff\xd8\xffjpg"), "p.jpg")}
+    r2 = client.post("/api/pick/item/%d/kit-photo" % iid, data=data, headers=hdr,
+                     content_type="multipart/form-data").get_json()
+    assert r2["ok"] and r2["primary"] is False and (r2["component"]["sku"] or "").startswith("NB-")
+
+    # 3) scan a third product → another kit component
+    r3 = client.post("/api/pick/item/%d/kit-add" % iid, json={"code": "2220002"}, headers=hdr).get_json()
+    assert r3["ok"] and r3["primary"] is False
+
+    c = A.sdb(A.DEFAULT_ORG)
+    assert c.execute("SELECT picked FROM shipment_items WHERE id=?", (iid,)).fetchone()["picked"] == 1
+    kit = c.execute("SELECT component_sku FROM show_kit WHERE import_label=? AND sticker_sku='638' AND part=1",
+                    (label,)).fetchall()
+    skus = [k["component_sku"] for k in kit]
+    assert "K-B" in skus and any(s.startswith("NB-") for s in skus) and len(skus) == 2   # photo + third scan
+    prim = c.execute("SELECT product_sku FROM show_product_map WHERE import_label=? AND sticker_sku='638' AND part=1",
+                     (label,)).fetchone()
+    assert prim["product_sku"] == "K-A"               # first scan stays the primary
+    c.close()
+
+
+def test_bundle_first_item_is_no_barcode_photo(appmod, client):
+    """If the FIRST thing in the bundle has no barcode, its photo becomes the sticker's primary and picks it."""
+    import io
+    A = appmod; hdr = _picker(client, A)
+    label = "SUNDAY " + uuid.uuid4().hex[:5]
+    sid, iid = _order(A, label, "40", "Mystery Part 1")
+    data = {"file": (io.BytesIO(b"\xff\xd8\xffjpg"), "p.jpg")}
+    r = client.post("/api/pick/item/%d/kit-photo" % iid, data=data, headers=hdr,
+                    content_type="multipart/form-data").get_json()
+    assert r["ok"] and r["primary"] is True and r["picked"] == 1 and "/live-photo" in (r["photo_view_url"] or "")
+    c = A.sdb(A.DEFAULT_ORG)
+    m = c.execute("SELECT product_sku, photo_url FROM show_product_map WHERE import_label=? AND sticker_sku='40' AND part=1",
+                  (label,)).fetchone()
+    assert m and m["photo_url"] and (m["product_sku"] or "") == ""   # primary no-barcode photo, no product bound
+    c.close()
