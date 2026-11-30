@@ -6090,7 +6090,11 @@ function renderItems(){
     });
     arr.sort(function(a,b){return (a.date-b.date)||(a.part-b.part)||(a.sku-b.sku)||0});
     var shows=[];arr.forEach(function(x){if(shows.indexOf(x.base)<0)shows.push(x.base)});
-    var multi=shows.length>1;
+    // cycle-87: the COMBINED-ORDER / TABLE-SET view is a TikTok thing — it infers each live from a
+    // dated show name in the product. Whatnot never combines lives (one order = one live) and its
+    // mix-pull names are generic ("BEAUTY Mix Pull #955") with no date, so treating each sticker as
+    // its own "show" was wrong. Only treat an order as multi-show when a real dated live is present.
+    var multi=shows.length>1 && arr.some(function(x){return x.date<99999999;});
     var curx=null;
     // Re-scan mode: a tapped item becomes the current target even if it sits later in the order.
     if(fixItemId!=null){ for(var fi=0;fi<arr.length;fi++){ if(arr[fi].it.id===fixItemId){ curx=arr[fi]; break; } } }
@@ -6258,7 +6262,7 @@ function pkUpload(blob,itemId){
         if(!d.ok){ sndError(); showToast(d.error||'Error',true); return; }
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it){ it.picked=1; it._skipped=true; it._prod=null; it._photo=true; }
-        sndClick(); renderItems();
+        fixItemId=null; sndClick(); renderItems();   // cycle-87: clear re-scan pin so it advances to the next item
     }).catch(function(){ sndError(); showToast('Upload failed',true); });
 }
 (function(){
