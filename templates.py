@@ -5624,7 +5624,7 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
     <input id="pickPhotoInp" type="file" accept="image/*" capture="environment" style="display:none">
     <!-- Bundle (kit) mode: this one sticker is physically several products. Scans route here until Done. -->
     <div id="pickBundlePanel" style="display:none;border:2px solid #c4b5fd;background:#faf5ff;border-radius:14px;padding:13px 14px;margin-bottom:10px">
-      <div style="font-weight:900;color:#6b21a8;font-size:15px;margin-bottom:4px">🧩 <span id="pbTitle">Bundle — sticker</span></div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><div style="font-weight:900;color:#6b21a8;font-size:15px;flex:1">🧩 <span id="pbTitle">Bundle — sticker</span></div><button id="pickBundleClose" aria-label="Close bundle" style="border:1px solid #c4b5fd;background:#fff;color:#6b21a8;border-radius:9px;width:32px;height:32px;font-size:18px;font-weight:900;line-height:1;cursor:pointer;font-family:inherit">✕</button></div>
       <div style="font-size:12.5px;color:#6b21a8;margin-bottom:10px" id="pbHint">Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.</div>
       <div id="pbList" style="margin-bottom:10px"></div>
       <button class="scan-skip" id="pickBundlePhoto" style="border-color:#93c5fd;color:#1e40af;background:#eff6ff;margin-bottom:8px">📷 No barcode — take a photo</button>
@@ -6350,6 +6350,8 @@ function doBundlePhoto(itemId){ _pkBundle=true; doPhotoPick(itemId); }
 (function(){
   var bb=document.getElementById('pickBundleBtn'); if(bb)bb.addEventListener('click',function(){ if(curItemId)enterBundle(curItemId); });
   var bp=document.getElementById('pickBundlePhoto'); if(bp)bp.addEventListener('click',function(){ if(bundleItemId!=null)doBundlePhoto(bundleItemId); });
+  // X — opened the bundle by mistake: close it and restore the normal scan/photo/skip buttons.
+  var bx=document.getElementById('pickBundleClose'); if(bx)bx.addEventListener('click',function(){ exitBundle(); renderItems(); });
   var bd=document.getElementById('pickBundleDone'); if(bd)bd.addEventListener('click',function(){
     if(!bundleComps.length){ showToast(t('bundleempty'),true); return; }
     exitBundle(); fixItemId=null; renderItems();
