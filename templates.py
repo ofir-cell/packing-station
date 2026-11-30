@@ -5677,6 +5677,17 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
   <button class="ok" id="cancelOk" data-i18n="gotitscan">Got it — back to scan</button>
 </div>
 
+<!-- Wrong-live alert (cycle-85): scanned a label from a different live than the one selected -->
+<div class="cancel-overlay" id="wrongShowOverlay" style="background:rgba(180,83,9,.97)">
+  <div class="icn">🛑</div>
+  <div class="ttl" data-i18n="wrongshow">WRONG LIVE</div>
+  <div class="sub"><span data-i18n="wrongshowsub">This label is from a different live than the one you picked.</span><br><br>
+    <span data-i18n="wrongshowlabel">Label's live:</span> <b id="wsOrder">—</b><br>
+    <span data-i18n="wrongshowsel">You selected:</span> <b id="wsSel">—</b></div>
+  <button class="ok" id="wsBack" data-i18n="wrongshowback">Back to the live list</button>
+  <button class="ok" id="wsAnyway" style="display:none;background:transparent;border:2px solid #fff;color:#fff;margin-top:10px" data-i18n="wrongshowanyway">Pick it anyway (manager)</button>
+</div>
+
 <div class="toast" id="toast">—</div>
 
 <script>
@@ -5705,7 +5716,10 @@ var T={en:{
  bundlehint:'Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.',
  bundledone:'✓ Done — bundle complete',bundlenone:'No products scanned yet.',bundledup:'Already in this bundle',
  bundleempty:'Scan or photograph at least one product first',bundlephotoitem:'📷 No-barcode product (photo)',
- reopenbundle:'🧩 + Bundle'
+ reopenbundle:'🧩 + Bundle',
+ wrongshow:'WRONG LIVE',wrongshowsub:'This label is from a different live than the one you picked.',
+ wrongshowlabel:"Label's live:",wrongshowsel:'You selected:',wrongshowback:'Back to the live list',
+ wrongshowanyway:'Pick it anyway (manager)',whichlive:'Which live are you working on?'
 },es:{
  switchpack:'📦 Cambiar a Empaque',logout:'Salir',step1:'Paso 1',whichshow:'¿Qué show estás recolectando?',
  showhelp:'Elige el show del que recolectarás pedidos. Puedes cambiar después si cambias de mesa.',
@@ -5730,7 +5744,10 @@ var T={en:{
  bundlehint:'Escanea CADA producto que va en esta etiqueta. Toca Listo cuando el bundle esté completo.',
  bundledone:'✓ Listo — bundle completo',bundlenone:'Aún no se escanean productos.',bundledup:'Ya está en este bundle',
  bundleempty:'Escanea o fotografía al menos un producto primero',bundlephotoitem:'📷 Producto sin código (foto)',
- reopenbundle:'🧩 + Bundle'
+ reopenbundle:'🧩 + Bundle',
+ wrongshow:'LIVE INCORRECTO',wrongshowsub:'Esta etiqueta es de un live distinto al que elegiste.',
+ wrongshowlabel:'Live de la etiqueta:',wrongshowsel:'Elegiste:',wrongshowback:'Volver a la lista de lives',
+ wrongshowanyway:'Recolectar de todos modos (gerente)',whichlive:'¿En qué live estás trabajando?'
 }};
 function t(k){return (T[LANG]&&T[LANG][k])||T.en[k]||k}
 function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);location.reload()}
@@ -5743,10 +5760,13 @@ applyLang();
 // Deep-link: /pick?show=NAME lands straight on the scan screen for that show
 // (used after the table clean-out screen hands off to picking).
 var _urlShow=new URLSearchParams(location.search).get('show')||'';
-var currentShow=_urlShow||localStorage.getItem('pickShow')||'';
+// cycle-85: the picker must always start by choosing which live they're working on — never auto-resume
+// a remembered live. Only an explicit ?show= deep-link (e.g. handed back from table clean-out) resumes.
+var currentShow=_urlShow||'';
 if(_urlShow){try{localStorage.setItem('pickShow',_urlShow);}catch(e){}
   try{history.replaceState(null,'',location.pathname);}catch(e){}}
-var currentDetail=null,currentItems=[],currentGiveaways=[],sessionCount=0,curItemId=null,fixItemId=null;
+else{try{localStorage.removeItem('pickShow');}catch(e){}}
+var currentDetail=null,currentItems=[],currentGiveaways=[],sessionCount=0,curItemId=null,fixItemId=null,bypassShowGuard=false;
 var availableShows=[];
 
 // ─── Audio feedback (Web Audio API). Mobile Safari needs a user gesture to start. ───
@@ -6016,10 +6036,18 @@ function openDetail(sid){
             }
             return;
         }
+        // cycle-85: the picker chose a specific live; a label from a DIFFERENT single-show live
+        // shouldn't silently open. Block it and send them back to the live list. Combined orders
+        // legitimately span several lives, so they're exempt. Managers/admins can override.
+        var _sel=currentShow||'', _ord=s.import_label||'';
+        var _distinct={}; items.forEach(function(it){var b=_showOf(it.product_name).base; if(b)_distinct[b]=1;});
+        var _combined=(d.combined_from&&d.combined_from.length)||Object.keys(_distinct).length>1;
+        if(_sel && _ord && _ord!==_sel && !_combined && !bypassShowGuard){
+            sndError(); showWrongShow(_ord, _sel, sid); return;
+        }
+        bypassShowGuard=false;
         // The scanned tracking number uniquely identifies this exact order in the
-        // database — no guessing needed. We pick whatever the label in hand points
-        // to, regardless of which show was selected. (Show attribution can be wrong
-        // for TikTok, whose one CSV mixes many shows; the tracking never is.)
+        // database. Once past the wrong-live guard we pick whatever the label points to.
         currentDetail=sid;
         currentItems=items;
         currentGiveaways=(d.giveaways||[]).map(function(g){return {id:g.id,prize_name:g.prize_name,winner_username:g.winner_username,brand:g.brand,added:(g.attach_status==='added')}});
@@ -6435,6 +6463,25 @@ document.getElementById('issueSubmit').addEventListener('click',function(){
 document.getElementById('cancelOk').addEventListener('click',function(){
     document.getElementById('cancelOverlay').classList.remove('on');
     switchState('scan');
+});
+// cycle-85: wrong-live guard overlay. Block the order, send the picker back to choose the right live.
+// A manager/admin can override and pick it anyway.
+function showWrongShow(ordShow, selShow, sid){
+    document.getElementById('wsOrder').textContent=ordShow||'—';
+    document.getElementById('wsSel').textContent=selShow||'—';
+    var role=document.body.dataset.role||'';
+    var anyway=document.getElementById('wsAnyway');
+    if(anyway){
+        anyway.style.display=(role==='admin'||role==='manager')?'inline-block':'none';
+        anyway.onclick=function(){ document.getElementById('wrongShowOverlay').classList.remove('on'); bypassShowGuard=true; openDetail(sid); };
+    }
+    document.getElementById('wrongShowOverlay').classList.add('on');
+}
+document.getElementById('wsBack').addEventListener('click',function(){
+    document.getElementById('wrongShowOverlay').classList.remove('on');
+    currentDetail=null; currentItems=[];
+    currentShow=''; try{localStorage.removeItem('pickShow');}catch(e){}   // force re-pick of the live
+    renderTopShow(); loadShows(); switchState('show');
 });
 
 // Admin-only: check + manage machine_mode cookie that controls iPad behaviour.
