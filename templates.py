@@ -5619,8 +5619,16 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
       <button class="scan-skip" id="mmOverride" style="border-color:#fca5a5;color:#b91c1c">Pick it anyway (override)</button>
     </div>
     <button class="scan-skip" id="pickPhotoBtn" style="display:none;border-color:#93c5fd;color:#1e40af;background:#eff6ff">📷 No barcode — take a photo</button>
+    <button class="scan-skip" id="pickBundleBtn" style="display:none;border-color:#ddd6fe;color:#6b21a8;background:#faf5ff">🧩 Bundle — one sticker, several products</button>
     <button class="scan-skip" id="pickSkipBtn" style="display:none"></button>
     <input id="pickPhotoInp" type="file" accept="image/*" capture="environment" style="display:none">
+    <!-- Bundle (kit) mode: this one sticker is physically several products. Scans route here until Done. -->
+    <div id="pickBundlePanel" style="display:none;border:2px solid #c4b5fd;background:#faf5ff;border-radius:14px;padding:13px 14px;margin-bottom:10px">
+      <div style="font-weight:900;color:#6b21a8;font-size:15px;margin-bottom:4px">🧩 <span id="pbTitle">Bundle — sticker</span></div>
+      <div style="font-size:12.5px;color:#6b21a8;margin-bottom:10px" id="pbHint">Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.</div>
+      <div id="pbList" style="margin-bottom:10px"></div>
+      <button class="scan-skip" id="pickBundleDone" style="border-color:#86efac;color:#166534;background:#f0fdf4;margin-bottom:0">✓ Done — bundle complete</button>
+    </div>
     <div class="scan-alldone" id="scanAllDone" style="display:none"></div>
     <div class="items-list" id="itemsList"></div>
   </div>
@@ -5691,7 +5699,11 @@ var T={en:{
  skipnobarcode:'⤼ Skip — no barcode on this product',photonobarcode:'📷 No barcode — take a photo',pickedsofar:'Picked so far',scannedw:'Scanned',leftw:'left',
  needscost:'skipped · needs product & cost',addcostt:'add cost',instockt:'✓ in stock',newprod:'new product',
  allscanned:'All items scanned ✓',costonfile:'cost on file',matchedw:'matched',notrecognized:'Not a known barcode — try again',
- rescanbtn:'✎ Re-scan',fixingnow:'Re-scan this one — the next scan replaces its product'
+ rescanbtn:'✎ Re-scan',fixingnow:'Re-scan this one — the next scan replaces its product',
+ bundlebtn:'🧩 Bundle — one sticker, several products',bundletitle:'Bundle — sticker',
+ bundlehint:'Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.',
+ bundledone:'✓ Done — bundle complete',bundlenone:'No products scanned yet.',bundledup:'Already in this bundle',
+ bundleempty:'Scan at least one product first'
 },es:{
  switchpack:'📦 Cambiar a Empaque',logout:'Salir',step1:'Paso 1',whichshow:'¿Qué show estás recolectando?',
  showhelp:'Elige el show del que recolectarás pedidos. Puedes cambiar después si cambias de mesa.',
@@ -5711,7 +5723,11 @@ var T={en:{
  skipnobarcode:'⤼ Saltar — este producto no tiene código',photonobarcode:'📷 Sin código — toma una foto',pickedsofar:'Recolectados',scannedw:'Escaneados',leftw:'restantes',
  needscost:'saltado · falta producto y costo',addcostt:'agregar costo',instockt:'✓ en stock',newprod:'producto nuevo',
  allscanned:'Todos escaneados ✓',costonfile:'costo registrado',matchedw:'vinculado',notrecognized:'Código no reconocido — intenta de nuevo',
- rescanbtn:'✎ Re-escanear',fixingnow:'Re-escanea este — el próximo escaneo reemplaza su producto'
+ rescanbtn:'✎ Re-escanear',fixingnow:'Re-escanea este — el próximo escaneo reemplaza su producto',
+ bundlebtn:'🧩 Bundle — una etiqueta, varios productos',bundletitle:'Bundle — etiqueta',
+ bundlehint:'Escanea CADA producto que va en esta etiqueta. Toca Listo cuando el bundle esté completo.',
+ bundledone:'✓ Listo — bundle completo',bundlenone:'Aún no se escanean productos.',bundledup:'Ya está en este bundle',
+ bundleempty:'Escanea al menos un producto primero'
 }};
 function t(k){return (T[LANG]&&T[LANG][k])||T.en[k]||k}
 function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);location.reload()}
@@ -6071,10 +6087,15 @@ function renderItems(){
         _curCard.style.display='block'; _row.style.display='flex';
         _skip.textContent=t('skipnobarcode'); _skip.style.display='block';
         var _pph=document.getElementById('pickPhotoBtn'); if(_pph){_pph.textContent=t('photonobarcode');_pph.style.display='block';}
+        var _pbb=document.getElementById('pickBundleBtn'); if(_pbb){_pbb.textContent=t('bundlebtn');_pbb.style.display='block';}
         _all.style.display='none';
+        // If a bundle was open for a different sticker, close it so the panel follows the current item.
+        if(bundleItemId!=null && bundleItemId!==curItemId) exitBundle();
     } else {
         curItemId=null;
         var _pph2=document.getElementById('pickPhotoBtn'); if(_pph2)_pph2.style.display='none';
+        var _pbb2=document.getElementById('pickBundleBtn'); if(_pbb2)_pbb2.style.display='none';
+        if(bundleItemId!=null) exitBundle();
         _curCard.style.display='none'; _row.style.display='none'; _skip.style.display='none'; _hint.style.display='none';
         if(arr.length){ _all.textContent=t('allscanned'); _all.style.display='block'; } else { _all.style.display='none'; }
     }
@@ -6220,6 +6241,59 @@ function pkUpload(blob,itemId){
   var inp=document.getElementById('pickPhotoInp'); if(inp)inp.addEventListener('change',function(e){var f=e.target.files&&e.target.files[0];e.target.value='';if(f&&_pkItem)pkUpload(f,_pkItem);});
   var pb=document.getElementById('pickPhotoBtn'); if(pb)pb.addEventListener('click',function(){ if(curItemId)doPhotoPick(curItemId); });
 })();
+// ─── Bundle (kit) mode during picking (cycle-82): one sold sticker that is physically several
+// products. The picker taps 🧩 Bundle, scans each product into the sticker, then taps Done. The
+// first scan becomes the sticker's primary product + marks it picked (like a normal scan); extra
+// scans are stored as kit components so stock comes off every one at pack time.
+var bundleItemId=null, bundleComps=[];
+function _pbRow(name,sku,primary){
+  return '<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #ede9fe;font-size:13px">'+
+    '<span style="font-weight:900;color:'+(primary?'#166534':'#6b21a8')+'">'+(primary?'★':'＋')+'</span>'+
+    '<span style="flex:1;color:#374151">'+escapeHtml(name||sku||'?')+'</span>'+
+    '<span style="color:#9ca3af;font-size:11px">'+escapeHtml(sku||'')+'</span></div>';
+}
+function renderBundle(){
+  var el=document.getElementById('pbList'); if(!el)return;
+  if(!bundleComps.length){ el.innerHTML='<div style="color:#9ca3af;font-size:12.5px;padding:4px 0">'+t('bundlenone')+'</div>'; return; }
+  el.innerHTML=bundleComps.map(function(cx){return _pbRow(cx.name,cx.sku,cx.primary)}).join('');
+}
+function enterBundle(itemId){
+  bundleItemId=itemId; bundleComps=[];
+  var it=currentItems.find(function(x){return x.id===itemId});
+  document.getElementById('pbTitle').textContent=t('bundletitle')+' '+((it&&it.sku)?('#'+it.sku):'');
+  document.getElementById('pbHint').textContent=t('bundlehint');
+  document.getElementById('pickBundleDone').textContent=t('bundledone');
+  renderBundle();
+  document.getElementById('pickBundlePanel').style.display='block';
+  // Hide the plain skip/photo/bundle buttons while bundling so scans clearly go into the bundle.
+  document.getElementById('pickSkipBtn').style.display='none';
+  document.getElementById('pickPhotoBtn').style.display='none';
+  document.getElementById('pickBundleBtn').style.display='none';
+  var inp=document.getElementById('pickScanInput'); if(inp){try{inp.focus();}catch(e){}}
+}
+function exitBundle(){
+  bundleItemId=null; bundleComps=[];
+  var p=document.getElementById('pickBundlePanel'); if(p)p.style.display='none';
+}
+function doKitAdd(itemId,code){
+  fetch('/api/pick/item/'+itemId+'/kit-add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})})
+   .then(function(r){return r.json()}).then(function(d){
+      if(!d.ok){ sndError(); showToast(d.error||t('notrecognized'),true); var si=document.getElementById('pickScanInput'); if(si)si.focus(); return; }
+      if(d.duplicate){ showToast(t('bundledup'),true); }
+      else { var cp=d.component||{}; bundleComps.push({name:cp.name,sku:cp.sku,primary:!!d.primary}); sndCheck(); }
+      var it=currentItems.find(function(x){return x.id===itemId});
+      if(it && d.primary){ it.picked=1; it._skipped=false; it._prod=d.component?{name:d.component.name,in_stock:d.component.in_stock,cost:d.component.cost,auto:d.auto_created}:null; it._bundle=true; }
+      renderBundle();
+      var si2=document.getElementById('pickScanInput'); if(si2){try{si2.focus();}catch(e){}}
+   }).catch(function(){ sndError(); showToast(t('lookupfailed'),true); });
+}
+(function(){
+  var bb=document.getElementById('pickBundleBtn'); if(bb)bb.addEventListener('click',function(){ if(curItemId)enterBundle(curItemId); });
+  var bd=document.getElementById('pickBundleDone'); if(bd)bd.addEventListener('click',function(){
+    if(!bundleComps.length){ showToast(t('bundleempty'),true); return; }
+    exitBundle(); fixItemId=null; renderItems();
+  });
+})();
 function toggleGiveaway(gid){
     var g=(currentGiveaways||[]).find(function(x){return x.id===gid});
     if(!g)return;
@@ -6273,7 +6347,9 @@ document.getElementById('doneBtn').addEventListener('click',completePick);
   if(inp){ inp.addEventListener('keydown',function(e){
     if(e.key!=='Enter')return; e.preventDefault();
     var v=this.value.trim(); this.value='';
-    if(v && curItemId) doScanPick(curItemId, v);
+    if(!v)return;
+    if(bundleItemId!=null){ doKitAdd(bundleItemId, v); return; }   // cycle-82: scans feed the open bundle
+    if(curItemId) doScanPick(curItemId, v);
   }); }
   var sk=document.getElementById('pickSkipBtn');
   if(sk){ sk.addEventListener('click',function(){ if(curItemId) doSkipPick(curItemId); }); }

@@ -7880,6 +7880,81 @@ def api_pick_item_skip(item_id):
     c.commit(); c.close()
     return jsonify({"ok":True,"picked":1,"needs_product":True})
 
+@app.route("/api/pick/item/<int:item_id>/kit-add", methods=["POST"])
+@req_role("picker","worker","admin","cs")
+def api_pick_item_kit_add(item_id):
+    """BUNDLE during picking (cycle-82): this sold sticker is physically several products — scan
+    each component's barcode and attach it to the sticker's kit. Resolves (show,sticker,part) from
+    the item server-side, so the picker screen only sends the item id + scanned code. The FIRST
+    component becomes the sticker's primary product (show_product_map) and marks the item picked —
+    exactly like a normal pick scan; EXTRA components are stored in show_kit (the same store the Live
+    'This sticker is a bundle' flow feeds), so at pack time stock comes off every component and COGS
+    sums them. Unknown barcodes auto-create a product, like matching. No stock moves here (that's at
+    pack); this only records what's in the box."""
+    d=request.get_json() or {}
+    code=(d.get("code") or "").strip()
+    if not code: return jsonify({"ok":False,"error":"Scan a barcode"})
+    c=sdb()
+    row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,COALESCE(i.picked,0) picked,
+                            s.status ship_status,s.import_label
+                     FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
+    if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    if (row["ship_status"] or "")=="cancelled":
+        c.close(); return jsonify({"ok":False,"error":"This order was cancelled -- its items can't be picked"})
+    label=row["import_label"]; sticker=(row["sku"] or "").strip(); part=_part_num(row["product_name"] or "")
+    prod=c.execute("SELECT * FROM products WHERE barcode=? OR sku=?",(code,code)).fetchone()
+    auto=False
+    if not prod:
+        prod,auto,_=_resolve_or_create_product_by_barcode(c, code, who=session.get("name",""))
+    if not prod:
+        c.close(); return jsonify({"ok":False,"error":"Scan a product barcode","not_found":True})
+    now=datetime.now().isoformat(timespec='seconds'); who=session.get("name","")[:60]
+    _kit_ensure(c)
+    primary=None
+    if label and sticker:
+        primary=c.execute("""SELECT product_sku FROM show_product_map
+                             WHERE import_label=? AND sticker_sku=? AND part=? AND COALESCE(product_sku,'')<>''""",
+                          (label,sticker,part)).fetchone()
+    is_first=not (primary and primary["product_sku"])
+    dup=False
+    if is_first:
+        # First component is the sticker's primary product + marks the item picked (like a normal scan).
+        if label and sticker:
+            c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_at,mapped_by)
+                         VALUES(?,?,?,?,0,?,?)
+                         ON CONFLICT(import_label,sticker_sku,part) DO UPDATE SET
+                            product_sku=excluded.product_sku,mapped_at=excluded.mapped_at,mapped_by=excluded.mapped_by""",
+                      (label,sticker,part,prod["sku"],now,who))
+            _match_log(c, label, sticker, part, prod["sku"], "pick_scan", who)
+        c.execute("UPDATE shipment_items SET picked=1, picked_at=CURRENT_TIMESTAMP WHERE id=?",(item_id,))
+        c.execute("""UPDATE shipments SET pick_started_by=?, pick_started_at=CURRENT_TIMESTAMP
+                     WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""",(who,row["shipment_id"]))
+        _oev(c, row["shipment_id"], "item_scanned",
+             ("#"+sticker+" " if sticker else "")+(prod["name"] or "")+" (bundle)", actor=who)
+    else:
+        # Extra component → kit line. Skip if it's the primary or already a component (no double count).
+        if primary and prod["sku"]==primary["product_sku"]:
+            dup=True
+        elif label and sticker:
+            exists=c.execute("""SELECT 1 FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
+                             (label,sticker,part,prod["sku"])).fetchone()
+            if exists:
+                dup=True
+            else:
+                c.execute("""INSERT INTO show_kit(import_label,sticker_sku,part,component_sku,qty,added_by)
+                             VALUES(?,?,?,?,1,?)""",(label,sticker,part,prod["sku"],who))
+                _match_log(c, label, sticker, part, prod["sku"], "bundle+", who)
+    c.commit()
+    comps=_sticker_kit(c, label, sticker, part)
+    pr=dict(prod); c.close()
+    is_admin=session.get("role")=="admin"
+    return jsonify({"ok":True,"picked":1,"primary":is_first,"duplicate":dup,"auto_created":auto,
+                    "component":{"sku":pr["sku"],"name":pr.get("name"),"image_url":pr.get("image_url"),
+                                 "in_stock":(pr.get("on_hand") or 0)>0,
+                                 "cost":(round(pr["avg_cost"],2) if (is_admin and (pr.get("avg_cost") or 0)) else None)},
+                    "components":comps,
+                    "count":len(comps)+1})
+
 @app.route("/api/pick/my-stats")
 @req_role("picker", "worker", "admin", "cs")
 def api_pick_my_stats():
