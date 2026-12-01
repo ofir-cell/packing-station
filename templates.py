@@ -5958,7 +5958,10 @@ function normalizeTracking(s){
 // Scan input handling — the barcode scanner types into this field and hits Enter
 document.getElementById('scanInput').addEventListener('keydown',function(e){
     if(e.key!=='Enter')return;
-    var code=normalizeTracking(this.value);
+    // cycle-93: send the RAW scan — the server normalizes USPS/HAZMAT barcodes and recovers a
+    // stray extra digit. Slicing to last-22 here dropped the leading digit on HAZMAT labels
+    // whose extra digit sits in the middle, so the order came back "not found".
+    var code=(this.value||'').trim();
     if(!code)return;
     this.value='';
     lookupAndOpen(code);

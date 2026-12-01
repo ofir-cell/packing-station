@@ -5385,14 +5385,21 @@ def _clean_webm(data):
     return data[i:], i
 
 def _resolve_shipment_by_code(c, code):
-    """Resolve ONE shipment row from a scanned/typed code the SAME way the scan
-    lookup does: exact (tracking_code OR shipment_id), then USPS-prefix substring
-    (stored tracking is a substring of the scan), then the rare truncation case
-    (scan is a substring of stored). Returns the sqlite row or None.
-    Shared by api_shipment_lookup and api_upload so packing and scanning never
-    disagree about which shipment a barcode belongs to."""
-    row = c.execute("SELECT * FROM shipments WHERE tracking_code=? OR shipment_id=? LIMIT 1",
-                    (code, code)).fetchone()
+    """Resolve ONE shipment row from a scanned/typed code. Tries, in order: exact
+    (tracking_code OR shipment_id); the USPS IMpb case where the real 22-digit tracking is
+    the LAST 22 of a 23-40 digit barcode (service+ZIP prefix); stored tracking embedded in a
+    longer scan (substring); scan embedded in stored (substring); and finally the stray-digit
+    case (cycle-93). Give it the RAW scan — it normalizes internally — so packing and scanning
+    never disagree about which shipment a barcode belongs to. Returns the sqlite row or None."""
+    code = (code or "").strip()
+    if not code: return None
+    def _exact(v):
+        return c.execute("SELECT * FROM shipments WHERE tracking_code=? OR shipment_id=? LIMIT 1",
+                         (v, v)).fetchone()
+    row = _exact(code)
+    # USPS IMpb: the real 22-digit tracking is the last 22 of a 23-40 digit barcode.
+    if not row and code.isdigit() and 23 <= len(code) <= 40:
+        row = _exact(code[-22:])
     if not row and len(code) > 10:
         row = c.execute("""SELECT * FROM shipments
                            WHERE tracking_code IS NOT NULL AND length(tracking_code) >= 10
@@ -5401,6 +5408,19 @@ def _resolve_shipment_by_code(c, code):
         row = c.execute("""SELECT * FROM shipments
                            WHERE tracking_code IS NOT NULL
                              AND tracking_code LIKE '%' || ? || '%' LIMIT 1""", (code,)).fetchone()
+    # cycle-93: a scanner sometimes injects ONE stray digit into a USPS/HAZMAT barcode
+    # (…5119 77 read as …5119 9 77), which the substring matches above miss because the extra
+    # digit sits in the middle. Try each single-digit DELETION of the scan as an EXACT tracking
+    # match, and accept it only if it resolves to exactly ONE shipment — so a garbled scan can
+    # never silently open the wrong order (Peach's trackings share a long prefix).
+    if not row and code.isdigit() and 12 <= len(code) <= 40:
+        hits = set()
+        for i in range(len(code)):
+            cand = code[:i] + code[i+1:]
+            r = c.execute("SELECT shipment_id FROM shipments WHERE tracking_code=? LIMIT 1", (cand,)).fetchone()
+            if r: hits.add(r["shipment_id"])
+        if len(hits) == 1:
+            row = c.execute("SELECT * FROM shipments WHERE shipment_id=? LIMIT 1", (hits.pop(),)).fetchone()
     return row
 
 
@@ -7040,10 +7060,12 @@ def api_shipment_lookup(code):
     Used by worker page when a barcode is scanned.
     First normalizes USPS IMpb barcodes (23-40 digit numeric → last 22 digits),
     then tries exact match, then substring match as a safety net."""
-    code = _normalize_tracking(code or "")
+    code = (code or "").strip()
     if not re.match(r'^[A-Za-z0-9_\-]{1,64}$', code):
         return jsonify({"ok": False, "error": "Invalid code"})
     c = sdb()
+    # cycle-93: pass the RAW scan to the resolver — it does the IMpb last-22 normalization AND the
+    # stray-digit recovery itself, so a HAZMAT barcode with one extra digit still finds the order.
     row = _resolve_shipment_by_code(c, code)
     # cycle-78: a held shipment must NOT be packed — flash a block on the packer's screen.
     if row and row["hold"] and (row["hold_scope"] or "pack") in ("pack","both"):
