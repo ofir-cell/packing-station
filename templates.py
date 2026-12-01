@@ -4223,6 +4223,8 @@ function renderTable(){
   var DEL={DELIVERED:['#059669','✅ Delivered'],IN_TRANSIT:['#2563eb','✈️ In transit'],OUT_FOR_DELIVERY:['#0891b2','📬 Out for delivery'],PRE_TRANSIT:['#b45309','🚚 Shipped'],EXCEPTION:['#f43f5e','⚠️ Exception'],RETURNED:['#c2410c','↩️ Returned'],UNKNOWN:['#64748b','—']};
   var html='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Shipment</th><th>Buyer</th><th>SKU</th><th>Tracking</th><th>Status</th><th>Ship by</th><th>USPS</th><th>Show date</th></tr></thead><tbody>';
   view.forEach(function(s,i){
+   try{
+    var _st=s.status||'pending';   // cycle-90: a null/blank status must not crash the whole table render
     var trk=s.tracking_code?'<a href="https://tools.usps.com/go/TrackConfirmAction?tLabels='+encodeURIComponent(s.tracking_code)+'" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="col-tracking" style="text-decoration:underline" title="Track on USPS.com">'+escapeHtml(s.tracking_code)+' ↗</a>':'<span class="col-id" style="opacity:.5">—</span>';
     var dv=s.delivery_status?(DEL[s.delivery_status]||['#64748b',s.delivery_status]):null;
     var delCell=dv?'<span style="color:'+dv[0]+';font-weight:600;font-size:12px" title="'+escapeHtml(s.delivery_detail||'')+'">'+dv[1]+'</span>':'<span style="opacity:.4">—</span>';
@@ -4231,15 +4233,16 @@ function renderTable(){
       '<td>'+escapeHtml(s.buyer_name||s.buyer_username||'?')+'</td>'+
       '<td style="font-weight:700">'+escapeHtml(s.stickers||s.total_items||'')+'</td>'+
       '<td>'+trk+'</td>'+
-      '<td>'+((s.status==='pending'&&s.pick_started_by)
+      '<td>'+((_st==='pending'&&s.pick_started_by)
           ? '<span class="status-pill" style="background:#fef3c7;color:#92400e" title="Picking started by '+escapeHtml(s.pick_started_by)+'">picking</span>'+
             '<div style="font-size:11px;color:#92400e;margin-top:3px;white-space:nowrap">'+(s.picked_count!=null?(s.picked_count+'/'+s.active_count+' · '):'')+escapeHtml(s.pick_started_by)+'</div>'
-          : '<span class="status-pill st-'+s.status+'">'+s.status.replace('_',' ')+'</span>')+'</td>'+
+          : '<span class="status-pill st-'+_st+'">'+_st.replace('_',' ')+'</span>')+'</td>'+
       '<td>'+shipByCell(s)+'</td>'+
       '<td>'+delCell+'</td>'+
       '<td style="color:var(--text-dim)">'+fmtDate(s.show_date||s.imported_at)+'</td>'+
     '</tr>'+
     '<tr class="detail" data-detail="'+i+'" style="display:none"><td colspan="8"><div class="detail-inner" id="detail-'+i+'">Loading…</div></td></tr>';
+   }catch(e){ try{console.error('ship row',i,e);}catch(_){} }   // cycle-90: skip a bad row, never blank the table
   });
   html+='</tbody></table></div>';
   lw.innerHTML=bar+html;
