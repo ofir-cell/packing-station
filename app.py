@@ -3029,12 +3029,11 @@ def _show_platform(c, label):
 
 def _show_needs_cleanout(c, label):
     """True when this show has orders to pick but the table was never cleaned out for it.
-    The table-cleanout step is required for TikTok LIVE shows only; Whatnot shows are
-    exempt (no per-show table reset is wanted there)."""
+    The table-cleanout step is required before picking any LIVE show — TikTok and Whatnot
+    alike (cycle-92: Whatnot used to be exempt, but it has cancelled/failed orders on the
+    table too, so it runs the same pre-live cleanout loop now)."""
     if not label: return False
     _cleanout_ensure(c)
-    # Whatnot shows are exempt from the mandatory cleanout gate (TikTok-only).
-    if _show_platform(c, label)=="whatnot": return False
     r=c.execute("SELECT cleanout_at FROM show_state WHERE import_label=?",(label,)).fetchone()
     if r and (r["cleanout_at"] or ""): return False   # already cleaned out
     # Only gate shows that actually have pickable work.
@@ -6479,15 +6478,31 @@ def api_shipments_import():
     skipped = 0
     failed_dropped = 0
     cancelled_inline = []  # cancelled rows in a TO SHIP file (rare)
+    # cycle-92: a Whatnot "failed" row is usually a payment that FAILED then RETRIED and SUCCEEDED
+    # on a second order for the same sticker (same product, new order id) — that completed order
+    # still ships, so the failed row is just a dead attempt and we drop it. But a failed sticker
+    # with NO surviving (non-failed, non-cancelled) order for the same product truly fell through,
+    # and its item is sitting on the table → route it to Table Cleanup like a cancellation.
+    _survivor_stickers = set()
+    for n in norm:
+        _st = (n.get("status") or "").lower()
+        if _st != "failed" and not _st.startswith("cancel") and n.get("package_id"):
+            _nm = (n.get("product_name") or "").strip()
+            if _nm: _survivor_stickers.add(_nm)
     for n in norm:
         pkg = n["package_id"]
         if not pkg:
             skipped += 1
             continue
-        # Whatnot "failed" orders never completed — don't import them at all (no shipment,
-        # no cleanup item). Only genuine cancellations route to Table Cleanup.
         if n["status"].lower() == "failed":
-            failed_dropped += 1
+            _nm = (n.get("product_name") or "").strip()
+            if _nm and _nm in _survivor_stickers:
+                failed_dropped += 1            # superseded by a completed order for this sticker → drop
+                continue
+            # truly dead — no completed order for this sticker → send to Table Cleanup
+            n = dict(n); n["status"] = "cancelled"
+            n["cancel_reason"] = n.get("cancel_reason") or "payment failed — no completed order"
+            cancelled_inline.append(n)
             continue
         if n["status"].lower().startswith("cancel"):
             cancelled_inline.append(n)
@@ -7695,11 +7710,11 @@ def api_pick_get(sid):
     if label:
         c2 = sdb()
         try:
-            # Whatnot shows are exempt from BOTH cleanup gates (cancelled-items and
-            # table-cleanout) — those steps are for TikTok LIVE shows only.
-            _is_whatnot = (_show_platform(c2, label) == "whatnot")
+            # cycle-92: the cancelled-items cleanup gate applies to every live (TikTok and
+            # Whatnot) — a cancelled/failed order's product is on the table and must be cleared
+            # before picking, so the floor never hunts for an order that fell through.
             cp = _cleanup_progress(label)
-            if not cp["is_clean"] and not _is_whatnot and not (force and role in ("admin", "cs")):
+            if not cp["is_clean"] and not (force and role in ("admin", "cs")):
                 cleanup_blocked = True
             cleanup_info = cp
             # Clean-out gate — a NEW show must have the table cleared before picking starts.
@@ -8390,22 +8405,20 @@ def api_shows():
             hidden_older += 1
             continue
         cp = _cleanup_progress(d["name"])
-        _whatnot_only = ((d.get("platform_count") or 0) == 1 and (d.get("platform") or "").lower() == "whatnot")
-        # Whatnot shows are exempt from the picker-side cleanup gate: report clean so the
-        # pill and the hard-block don't appear. The /admin/cleanup management screen (a
-        # separate endpoint) still shows real cancelled-item data if any exists.
+        # cycle-92: Whatnot is no longer exempt — the cleanup pill and cleanout prompt show for
+        # every live with cancelled/failed items, same as TikTok.
         d["cleanup"] = {
-            "is_clean": True if _whatnot_only else cp["is_clean"],
+            "is_clean": cp["is_clean"],
             "groups_total": cp["total_groups"],
             "groups_done": cp["groups_done"],
-            "groups_pending": 0 if _whatnot_only else cp["groups_pending"],
+            "groups_pending": cp["groups_pending"],
         }
         st = done_map.get(d["name"])
         d["done"] = bool(st and st.get("done"))
         d["done_by"] = st.get("done_by") if st else None
         d["done_at"] = st.get("done_at") if st else None
         d["cleanout_at"] = (st.get("cleanout_at") if st else None)
-        d["needs_cleanout"] = bool((d.get("pending") or 0) > 0 and not (st and st.get("cleanout_at")) and not _whatnot_only)
+        d["needs_cleanout"] = bool((d.get("pending") or 0) > 0 and not (st and st.get("cleanout_at")))
         out.append(d)
     # The Shows board passes ?meta=1 to also learn whether a wider window would reveal more
     # (so it can show/hide "Load more"). Every other caller still gets the bare array as before.

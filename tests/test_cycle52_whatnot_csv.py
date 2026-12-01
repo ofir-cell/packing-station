@@ -64,6 +64,39 @@ def test_failed_rows_dropped_cancelled_kept(appmod, client):
     c.close()
 
 
+def test_failed_with_completed_twin_ships_failed_without_twin_cleans_up(appmod, client):
+    """Cycle-92: a Whatnot 'failed' is usually a payment retry that succeeded on a second order
+    for the SAME sticker — that completed order ships, so the failed row is dropped. A failed
+    sticker with NO completed twin truly fell through → Table Cleanup."""
+    A = appmod; hdr = _admin(client, A)
+    label = "WN " + uuid.uuid4().hex[:5]
+    t = uuid.uuid4().hex[:5]
+    # #72: failed then completed (same sticker, two order ids) → the completed one must ship
+    f72, ok72 = "O72f" + t, "O72ok" + t
+    # #38: failed only, no completed twin → cleanup
+    f38 = "O38f" + t
+    r = _post(client, hdr, _csv([
+        {"order_id": f72, "shipment_id": "", "product_name": "BEAUTY Mix Pull #72",
+         "product_quantity": "1", "original_item_price": "5", "tracking_code": "",
+         "shipping_address": "Kyla T, 1 St, NY", "cancelled_or_failed": "failed"},
+        {"order_id": ok72, "shipment_id": "P" + ok72, "product_name": "BEAUTY Mix Pull #72",
+         "product_quantity": "1", "original_item_price": "5", "tracking_code": "9300" + ok72,
+         "shipping_address": "Kyla T, 1 St, NY", "cancelled_or_failed": ""},
+        {"order_id": f38, "shipment_id": "", "product_name": "BEAUTY Mix Pull #38",
+         "product_quantity": "1", "original_item_price": "3", "tracking_code": "",
+         "shipping_address": "Crystal B, 2 St, NY", "cancelled_or_failed": "failed"},
+    ]), label)
+    assert r["ok"]
+    c = A.sdb(A.DEFAULT_ORG)
+    # #72 completed order is live and pickable
+    assert c.execute("SELECT status FROM shipments WHERE shipment_id=?", ("P" + ok72,)).fetchone()["status"] == "pending"
+    # the failed #72 attempt was dropped — no synthetic cancel shipment for it
+    assert c.execute("SELECT COUNT(*) n FROM shipments WHERE shipment_id=?", ("cancel_" + f72,)).fetchone()["n"] == 0
+    # #38 (failed, no twin) became a cancelled shipment → Table Cleanup
+    assert c.execute("SELECT status FROM shipments WHERE shipment_id=?", ("cancel_" + f38,)).fetchone()["status"] == "cancelled"
+    c.close()
+
+
 def test_whatnot_label_stored_and_reprinted(appmod, client):
     A = appmod; hdr = _admin(client, A)
     label = "WN " + uuid.uuid4().hex[:5]

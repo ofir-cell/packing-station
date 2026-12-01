@@ -1,5 +1,6 @@
-"""Cycle-11: Whatnot shows are exempt from the cancelled-items cleanup gate too.
-TikTok shows still blocked. The gate is checked via the real /api/pick route."""
+"""Cycle-11 / cycle-92: Whatnot runs the SAME cleanup loop as TikTok. Whatnot has cancelled/failed
+orders whose product sits on the table, so a cancelled item blocks picking until it's cleared, and
+the show needs a cleanout before the live — exactly like TikTok. The gate is checked via /api/pick."""
 import uuid
 
 
@@ -13,15 +14,15 @@ def _show_with_cancelled(c, label, platform, batch, picked=0):
     return sid
 
 
-def test_whatnot_cancelled_items_do_not_block_pick(appmod, admin, sdb):
+def test_whatnot_cancelled_items_now_block_pick(appmod, admin, sdb):
     c = sdb()
     lbl = "WN Live " + uuid.uuid4().hex[:5]
     sid = _show_with_cancelled(c, lbl, "whatnot", "csv-import")
     c.close()
     r = admin.get("/api/pick/" + sid).get_json()
     assert r["ok"] is True
-    assert r["cleanup_blocked"] is False            # exempt — not blocked
-    assert r["cleanup"]["has_cancellations"] is True  # data stays honest
+    assert r["cleanup_blocked"] is True             # cycle-92: Whatnot gated like TikTok
+    assert r["cleanup"]["has_cancellations"] is True
 
 
 def test_tiktok_cancelled_items_still_block_pick(appmod, admin, sdb):
@@ -68,7 +69,7 @@ def test_mark_cleared_then_finish_lets_picking_start(appmod, admin, sdb):
     assert admin.get("/api/pick/" + sid).get_json()["cleanup_blocked"] is False
 
 
-def test_shows_list_marks_whatnot_clean(appmod, admin, sdb):
+def test_shows_list_marks_whatnot_dirty_when_cancellations(appmod, admin, sdb):
     c = sdb()
     lbl = "WN Shows " + uuid.uuid4().hex[:5]
     _show_with_cancelled(c, lbl, "whatnot", "csv-import")
@@ -76,5 +77,5 @@ def test_shows_list_marks_whatnot_clean(appmod, admin, sdb):
     shows = admin.get("/api/shows").get_json()
     row = next((d for d in shows if d["name"] == lbl), None)
     assert row is not None
-    assert row["cleanup"]["is_clean"] is True       # no dirty pill / no hard block
-    assert row["needs_cleanout"] is False
+    assert row["cleanup"]["is_clean"] is False      # cycle-92: dirty pill shows for Whatnot too
+    assert row["needs_cleanout"] is True
