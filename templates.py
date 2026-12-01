@@ -6264,9 +6264,20 @@ function doPhotoPick(itemId){
     prev.style.display='none';vid.style.display='block';
     document.getElementById('pkShot').style.display='';document.getElementById('pkSave').style.display='none';document.getElementById('pkRetake').style.display='none';
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){document.getElementById('pickPhotoInp').click();return;}
+    // cycle-91: iOS Safari renders the camera <video> BLACK unless the element is already laid out
+    // when the stream binds AND play() is called explicitly. Previously we set srcObject while the
+    // overlay was still display:none and never called play(), so the packer saw a black preview and
+    // had to guess the shot. Show the overlay first, drop any leftover stream, then bind + play.
+    pkCamStop();
+    ov.style.display='flex';
+    vid.setAttribute('playsinline','');vid.setAttribute('webkit-playsinline','');vid.muted=true;
     navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false}).then(function(s){
-        _pkStream=s;vid.srcObject=s;ov.style.display='flex';
-    }).catch(function(){document.getElementById('pickPhotoInp').click();});
+        _pkStream=s; vid.srcObject=s;
+        var _play=function(){ try{var p=vid.play(); if(p&&p.catch)p.catch(function(){});}catch(e){} };
+        vid.onloadedmetadata=_play; _play();
+        // Safety net: if the preview is still black after a moment (no frame size), retry play once.
+        setTimeout(function(){ if(ov.style.display!=='none' && (!vid.videoWidth||vid.paused)) _play(); }, 700);
+    }).catch(function(){ ov.style.display='none'; document.getElementById('pickPhotoInp').click(); });
 }
 function pkUpload(blob,itemId){
     var fd=new FormData();fd.append('file',blob,'pick.jpg');
