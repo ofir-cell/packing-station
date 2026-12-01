@@ -4175,13 +4175,16 @@ function loadShipments(){
     var withTracking=rows.filter(function(s){return s.tracking_code}).length;
     var packed=rows.filter(function(s){return s.status==='packed'||s.status==='shipped'}).length;
     var picked=rows.filter(function(s){return s.status==='picked'||s.status==='packed'||s.status==='shipped'}).length;
+    // cycle-89: what's still OUTSTANDING for this live — not picked yet, and not packed yet.
+    var notPicked=rows.filter(function(s){return s.status==='pending'}).length;
+    var notPacked=rows.filter(function(s){return s.status==='pending'||s.status==='picked'}).length;
     document.getElementById('stats').innerHTML=
       '<div class="stat"><div class="lbl">Total</div><div class="val">'+total+'</div><div class="sub">shipments imported</div></div>'+
-      '<div class="stat '+(withWeight===total?'good':'warn')+'"><div class="lbl">With expected weight</div><div class="val">'+withWeight+'</div><div class="sub">'+(total?Math.round(100*withWeight/total):0)+'% of total</div></div>'+
-      '<div class="stat '+(missing===0?'good':'warn')+'"><div class="lbl">Missing weight data</div><div class="val">'+missing+'</div><div class="sub">need SKU weight set</div></div>'+
-      '<div class="stat"><div class="lbl">With tracking</div><div class="val">'+withTracking+'</div><div class="sub">label generated</div></div>'+
+      '<div class="stat '+(notPicked===0?'good':'warn')+'" onclick="setFilter(\\'notpicked\\')" style="cursor:pointer" title="Show only orders not picked yet"><div class="lbl">Not picked</div><div class="val">'+notPicked+'</div><div class="sub">still on the table</div></div>'+
+      '<div class="stat '+(notPacked===0?'good':'warn')+'" onclick="setFilter(\\'notpacked\\')" style="cursor:pointer" title="Show only orders not packed yet"><div class="lbl">Not packed</div><div class="val">'+notPacked+'</div><div class="sub">no packing video yet</div></div>'+
       '<div class="stat"><div class="lbl">Picked</div><div class="val">'+picked+'</div><div class="sub">collected off the table</div></div>'+
-      '<div class="stat good"><div class="lbl">Packed</div><div class="val">'+packed+'</div><div class="sub">already weighed</div></div>';
+      '<div class="stat good"><div class="lbl">Packed</div><div class="val">'+packed+'</div><div class="sub">already weighed</div></div>'+
+      '<div class="stat '+(missing===0?'good':'warn')+'"><div class="lbl">Missing weight data</div><div class="val">'+missing+'</div><div class="sub">need SKU weight set</div></div>';
 
     // Store rows and render with the current status filter.
     window._allRows=rows;
@@ -4197,11 +4200,14 @@ function renderTable(){
   if(rows.length===0){lw.innerHTML='<div class="empty"><div class="empty-icon">📦</div>No shipments imported yet. Click "＋ Import" to start.</div>';return}
   var counts={all:rows.length,
     pending:rows.filter(function(s){return s.status==='pending'}).length,
+    notpicked:rows.filter(function(s){return s.status==='pending'}).length,
+    pickednotpacked:rows.filter(function(s){return s.status==='picked'}).length,
+    notpacked:rows.filter(function(s){return s.status==='pending'||s.status==='picked'}).length,
     packed:rows.filter(function(s){return s.status==='packed'}).length,
     shipped:rows.filter(function(s){return s.status==='shipped'}).length,
     cancelled:rows.filter(function(s){return s.status==='cancelled'}).length,
     pdel:rows.filter(function(s){return s.status==='pending'&&_MOVING.indexOf(s.delivery_status)>=0}).length};
-  var fb=[['all','All'],['pending','Pending'],['packed','Packed'],['shipped','Shipped'],['cancelled','Cancelled'],['pdel','⚠️ Pending but moving/delivered']];
+  var fb=[['all','All'],['notpicked','Not picked'],['pickednotpacked','Picked · not packed'],['notpacked','Not packed'],['packed','Packed'],['shipped','Shipped'],['cancelled','Cancelled'],['pdel','⚠️ Pending but moving/delivered']];
   var bar='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">'+fb.map(function(f){
     var a=_statusFilter===f[0];
     return '<button onclick="setFilter(\\''+f[0]+'\\')" style="background:'+(a?'var(--brand)':'var(--surface)')+';color:'+(a?'#f6f7f9':'var(--text-muted)')+';border:1px solid var(--border);border-radius:8px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit">'+f[1]+' ('+(counts[f[0]]||0)+')</button>';
@@ -4209,6 +4215,9 @@ function renderTable(){
   var view=rows.filter(function(s){
     if(_statusFilter==='all')return true;
     if(_statusFilter==='pdel')return s.status==='pending'&&_MOVING.indexOf(s.delivery_status)>=0;
+    if(_statusFilter==='notpicked')return s.status==='pending';                         // cycle-89
+    if(_statusFilter==='pickednotpacked')return s.status==='picked';                     // picked, awaiting pack
+    if(_statusFilter==='notpacked')return s.status==='pending'||s.status==='picked';     // anything not packed/shipped
     return s.status===_statusFilter;
   });
   var DEL={DELIVERED:['#059669','✅ Delivered'],IN_TRANSIT:['#2563eb','✈️ In transit'],OUT_FOR_DELIVERY:['#0891b2','📬 Out for delivery'],PRE_TRANSIT:['#b45309','🚚 Shipped'],EXCEPTION:['#f43f5e','⚠️ Exception'],RETURNED:['#c2410c','↩️ Returned'],UNKNOWN:['#64748b','—']};
