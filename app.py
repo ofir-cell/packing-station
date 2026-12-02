@@ -574,6 +574,9 @@ def pdb_init():
         updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY(org_id, order_id)
     )""")
+    # Old orders keep their raw JSON zlib-compressed here (raw is then ''); see _tt_prune_raw.
+    try: c.execute("ALTER TABLE tiktok_orders ADD COLUMN raw_z BLOB")
+    except sqlite3.OperationalError: pass
     # Real LIVE sessions from TikTok's Analytics API (name + start/end window). Orders are
     # bound to a session by time, so every live's orders — regular and sample — group together.
     c.execute("""CREATE TABLE IF NOT EXISTS tiktok_live_sessions(
@@ -764,6 +767,8 @@ def cleanup_all_orgs():
         except Exception as e: print("Cleanup error for",org,":",e,flush=True)
     try: total["tiktok_purged_shops"]=_tt_retention_purge()
     except Exception as e: print("TikTok retention purge error:",e,flush=True)
+    try: total["storage"]=storage_maintenance()
+    except Exception as e: print("Storage maintenance error:",e,flush=True)
     return total
 
 def cleanup_loop():
@@ -16613,7 +16618,7 @@ def _tt_refresh_stored_statuses(org, limit=1500):
             for o in ((res.get("data") or {}).get("orders") or []):
                 checked+=1; oid=str(o.get("id") or "")
                 if not oid: continue
-                c.execute("UPDATE tiktok_orders SET status=?, raw=?, updated_at=? WHERE org_id=? AND order_id=?",
+                c.execute("UPDATE tiktok_orders SET status=?, raw=?, raw_z=NULL, updated_at=? WHERE org_id=? AND order_id=?",
                           ((o.get("status") or o.get("order_status") or "").upper(), json.dumps(o)[:40000], now, org, oid))
                 updated+=1
         c.commit()
@@ -19309,6 +19314,300 @@ def _tt_retention_purge():
         except Exception as e: _tt_log("retention purge failed %s/%s: %r"%(org,shop_id,e))
     return len(rows)
 
+# ── STORAGE HYGIENE (disk growth on the /data volume) ─────────────────────────
+# On Dec 2 2026 the 1 GB volume filled and SQLite threw "disk I/O error". Almost all of
+# /data is two SQLite files; media already lives in R2. The growth comes from raw TikTok
+# JSON kept forever in platform.db (tiktok_events.payload per webhook, tiktok_orders.raw
+# per order), and nothing ever gave freed pages back to the filesystem. This block:
+#   1. prunes old webhook events and compresses old raw orders (hourly cleanup loop);
+#   2. returns free pages to the filesystem (incremental vacuum, once a DB is compacted);
+#   3. alerts when the volume passes 70% / 85%;
+#   4. gives the platform owner a read-only storage report and two explicit one-off
+#      actions (compact a DB, archive the pre-multitenant leftovers to R2).
+# Nothing here deletes warehouse data: shipments, items, scans and logs are untouched.
+TT_EVENTS_RETENTION_DAYS=int(os.environ.get("TT_EVENTS_RETENTION_DAYS","30"))
+TT_RAW_COMPRESS_DAYS=int(os.environ.get("TT_RAW_COMPRESS_DAYS","60"))
+DISK_ALERT_LEVELS=(70,85)                      # percent of the volume used
+DISK_ALERT_RESET_PCT=65                        # re-arm the alerts once usage drops below this
+_STORAGE_BATCH=500
+_STORAGE_MAX_ROWS_PER_RUN=20000                # keep each hourly pass short (locks are per batch)
+_INCR_VACUUM_MIN_FREE_PAGES=2560               # ~10 MB at 4 KB pages
+
+def _storage_db_paths():
+    """[(label, path)] for every SQLite file the app writes: platform + each org's DBs."""
+    out=[("platform",PLATFORM_DB)]
+    for org in list_org_ids():
+        out.append((org+"/shipments",shipments_db_path(org)))
+        out.append((org+"/giveaways",giveaway_db_path(org)))
+    return [(l,p) for l,p in out if os.path.exists(p)]
+
+def _tt_prune_raw(now=None, max_rows=_STORAGE_MAX_ROWS_PER_RUN):
+    """Delete TikTok webhook events older than TT_EVENTS_RETENTION_DAYS and zlib-compress
+    the raw JSON of orders older than TT_RAW_COMPRESS_DAYS (raw -> '' , raw_z = compressed).
+    Compressed orders stay fully readable through _tt_stored_orders (regroup / export).
+    Batched with a commit per batch so the platform DB is never locked for long."""
+    import zlib
+    now=now or datetime.utcnow()
+    ev_cutoff=(now-timedelta(days=TT_EVENTS_RETENTION_DAYS)).strftime('%Y-%m-%d %H:%M:%S')
+    raw_cutoff_dt=now-timedelta(days=TT_RAW_COMPRESS_DAYS)
+    raw_cutoff_ts=int((raw_cutoff_dt-datetime(1970,1,1)).total_seconds())
+    raw_cutoff_iso=raw_cutoff_dt.strftime('%Y-%m-%d %H:%M:%S')
+    out={"events_deleted":0,"orders_compressed":0,"bytes_before":0,"bytes_after":0}
+    c=pdb()
+    try:
+        while out["events_deleted"]<max_rows:
+            n=c.execute("""DELETE FROM tiktok_events WHERE id IN (
+                             SELECT id FROM tiktok_events WHERE received_at < ? LIMIT ?)""",
+                        (ev_cutoff,_STORAGE_BATCH)).rowcount
+            c.commit()
+            out["events_deleted"]+=n
+            if n<_STORAGE_BATCH: break
+        while out["orders_compressed"]<max_rows:
+            rows=c.execute("""SELECT org_id, order_id, raw FROM tiktok_orders
+                              WHERE COALESCE(raw,'')<>''
+                                AND ((create_time>0 AND create_time < ?)
+                                     OR (COALESCE(create_time,0)=0 AND created_at < ?))
+                              LIMIT ?""",(raw_cutoff_ts,raw_cutoff_iso,_STORAGE_BATCH)).fetchall()
+            if not rows: break
+            for r in rows:
+                raw=r["raw"] or ""
+                z=zlib.compress(raw.encode("utf-8"),6)
+                c.execute("UPDATE tiktok_orders SET raw_z=?, raw='' WHERE org_id=? AND order_id=?",
+                          (sqlite3.Binary(z),r["org_id"],r["order_id"]))
+                out["bytes_before"]+=len(raw.encode("utf-8")); out["bytes_after"]+=len(z)
+            c.commit()
+            out["orders_compressed"]+=len(rows)
+            if len(rows)<_STORAGE_BATCH: break
+    finally:
+        c.close()
+    if out["events_deleted"] or out["orders_compressed"]:
+        print("[storage] pruned %d TikTok events, compressed %d raw orders (%.1f MB -> %.1f MB)"%(
+              out["events_deleted"],out["orders_compressed"],out["bytes_before"]/1e6,out["bytes_after"]/1e6),flush=True)
+    return out
+
+def _db_page_info(path):
+    """page_size / page_count / freelist_count / auto_vacuum for one DB file (read-only)."""
+    c=sqlite3.connect("file:"+path+"?mode=ro",uri=True,timeout=10.0)
+    try:
+        g=lambda p:c.execute("PRAGMA "+p).fetchone()[0]
+        ps=g("page_size"); pc=g("page_count"); fl=g("freelist_count"); av=g("auto_vacuum")
+    finally:
+        c.close()
+    return {"page_size":ps,"pages":pc,"free_pages":fl,"free_bytes":fl*ps,
+            "auto_vacuum":{0:"none",1:"full",2:"incremental"}.get(av,str(av))}
+
+def _incremental_vacuum_all():
+    """Give free pages back to the filesystem for every DB already in incremental
+    auto-vacuum mode (set once by the compact action). A no-op for the others."""
+    freed=0
+    for label,path in _storage_db_paths():
+        try:
+            info=_db_page_info(path)
+            if info["auto_vacuum"]!="incremental" or info["free_pages"]<_INCR_VACUUM_MIN_FREE_PAGES: continue
+            c=sqlite3.connect(path,timeout=10.0)
+            try:
+                c.execute("PRAGMA busy_timeout=60000")
+                c.execute("PRAGMA incremental_vacuum(%d)"%int(info["free_pages"])).fetchall()
+                c.commit()
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                c.close()
+            freed+=info["free_bytes"]
+        except Exception as e:
+            print("[storage] incremental vacuum %s failed: %r"%(label,e),flush=True)
+    if freed: print("[storage] incremental vacuum returned %.1f MB"%(freed/1e6),flush=True)
+    return freed
+
+def _disk_usage(path=None):
+    st=os.statvfs(path or DATA_DIR)
+    total=st.f_blocks*st.f_frsize; free=st.f_bavail*st.f_frsize; used=total-free
+    return {"total":total,"used":used,"free":free,"pct":round(100.0*used/total,1) if total else 0.0}
+
+def _disk_alert_check(usage=None):
+    """Alert once per level crossed (70%, 85%); re-arms below DISK_ALERT_RESET_PCT.
+    The last level alerted lives in a marker file so the 4 workers / restarts agree.
+    Email goes to DISK_ALERT_EMAIL (falls back to BACKUP_ALERT_EMAIL); always logged."""
+    u=usage or _disk_usage()
+    marker=os.path.join(DATA_DIR,".disk_alert_level")
+    try: last=int(open(marker).read().strip() or 0)
+    except Exception: last=0
+    level=max([l for l in DISK_ALERT_LEVELS if u["pct"]>=l] or [0])
+    if u["pct"]<DISK_ALERT_RESET_PCT and last:
+        try: _atomic_write(marker,"0")
+        except Exception: pass
+        return None
+    if level<=last: return None
+    try: _atomic_write(marker,str(level))
+    except Exception: pass
+    msg="Data volume is %.1f%% full (%.0f MB used of %.0f MB, %.0f MB free)."%(
+        u["pct"],u["used"]/1e6,u["total"]/1e6,u["free"]/1e6)
+    print("[disk] WARNING "+msg,flush=True)
+    to=(os.environ.get("DISK_ALERT_EMAIL") or os.environ.get("BACKUP_ALERT_EMAIL") or "").strip()
+    if to:
+        try: _send_email(to,"[WMS] Disk %d%% full"%level,
+                         "<p>%s</p><p>Open /api/ops/storage as the platform owner to see what is using it.</p>"%str(_mescape(msg)))
+        except Exception as e: print("[disk] alert email failed:",e,flush=True)
+    return level
+
+def storage_maintenance():
+    """Hourly (from cleanup_all_orgs): prune, return free pages, check the volume."""
+    out={}
+    try: out["prune"]=_tt_prune_raw()
+    except Exception as e: print("[storage] prune error:",repr(e),flush=True)
+    try: out["vacuum_freed"]=_incremental_vacuum_all()
+    except Exception as e: print("[storage] vacuum error:",repr(e),flush=True)
+    try: out["alert"]=_disk_alert_check()
+    except Exception as e: print("[storage] disk check error:",repr(e),flush=True)
+    return out
+
+def _storage_tables(path):
+    """Per-table bytes for one DB: dbstat when compiled in, else summed column lengths."""
+    c=sqlite3.connect("file:"+path+"?mode=ro",uri=True,timeout=10.0)
+    try:
+        try:
+            rows=c.execute("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name ORDER BY 2 DESC").fetchall()
+            counts={}
+            for (n,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                try: counts[n]=c.execute('SELECT COUNT(*) FROM "%s"'%n.replace('"','""')).fetchone()[0]
+                except Exception: pass
+            return {"method":"dbstat","tables":[{"name":n,"bytes":int(b or 0),"rows":counts.get(n)} for n,b in rows]}
+        except sqlite3.OperationalError:
+            pass
+        res=[]
+        for (n,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall():
+            qn=n.replace('"','""')
+            cols=[r[1] for r in c.execute('PRAGMA table_info("%s")'%qn).fetchall()]
+            if not cols: continue
+            agg=c.execute('SELECT COUNT(*),'+','.join('SUM(LENGTH(CAST("%s" AS BLOB)))'%x.replace('"','""') for x in cols)
+                          +' FROM "%s"'%qn).fetchone()
+            per={cols[i]:int(agg[i+1] or 0) for i in range(len(cols))}
+            res.append({"name":n,"rows":agg[0],"bytes":sum(per.values()),
+                        "largest_columns":sorted(per.items(),key=lambda kv:-kv[1])[:3]})
+        res.sort(key=lambda r:-r["bytes"])
+        return {"method":"column_lengths","tables":res}
+    finally:
+        c.close()
+
+def _storage_files(limit=40):
+    """Largest files under DATA_DIR (bytes), plus per-top-folder totals."""
+    files=[]; folders={}
+    for root,dirs,fs in os.walk(DATA_DIR):
+        rel=os.path.relpath(root,DATA_DIR)
+        top=rel.split(os.sep)[0] if rel!="." else "."
+        for f in fs:
+            try: sz=os.path.getsize(os.path.join(root,f))
+            except OSError: continue
+            folders[top]=folders.get(top,0)+sz
+            files.append((os.path.normpath(os.path.join(rel,f)),sz))
+    files.sort(key=lambda x:-x[1])
+    return {"largest":[{"path":p,"bytes":s} for p,s in files[:limit]],
+            "folders":dict(sorted(folders.items(),key=lambda kv:-kv[1]))}
+
+@app.route("/api/ops/storage")
+@req_super
+def api_ops_storage():
+    """Platform owner only, read-only. What is using the data volume: disk usage, the
+    largest files, and per DB its free pages and (with ?tables=1) per-table bytes.
+    ?tables=1 reads each DB in full, so it can take a while on the big platform DB."""
+    want_tables=request.args.get("tables")=="1"
+    dbs=[]
+    for label,path in _storage_db_paths():
+        d={"db":label,"bytes":os.path.getsize(path)}
+        try: d.update(_db_page_info(path))
+        except Exception as e: d["error"]=str(e)[:200]
+        if want_tables:
+            try: d.update(_storage_tables(path))
+            except Exception as e: d["tables_error"]=str(e)[:200]
+        dbs.append(d)
+    return jsonify({"ok":True,"disk":_disk_usage(),"files":_storage_files(),"databases":dbs,
+                    "retention":{"tiktok_events_days":TT_EVENTS_RETENTION_DAYS,
+                                 "tiktok_raw_compress_days":TT_RAW_COMPRESS_DAYS},
+                    "compact":_compact_status_read()})
+
+_COMPACT_STATUS=os.path.join(DATA_DIR,".compact_status.json")
+
+def _compact_status_read():
+    try:
+        with open(_COMPACT_STATUS) as fh: return json.load(fh)
+    except Exception: return None
+
+def _compact_db(label, path):
+    """VACUUM one DB and switch it to incremental auto-vacuum, so later deletes can be
+    given back hourly. Blocks writers to that DB while it runs: run it outside packing
+    hours. Status is kept in a file so any worker can report it."""
+    def _st(**k):
+        try: _atomic_write(_COMPACT_STATUS,json.dumps(dict(k,db=label)))
+        except Exception: pass
+    before=os.path.getsize(path); t0=time.time()
+    _st(state="running",started_utc=datetime.utcnow().isoformat()+"Z",bytes_before=before)
+    try:
+        with _flock("storage_compact"):
+            c=sqlite3.connect(path,timeout=60.0)
+            try:
+                c.execute("PRAGMA busy_timeout=120000")
+                c.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                c.execute("VACUUM")
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            finally:
+                c.close()
+        after=os.path.getsize(path)
+        _st(state="done",finished_utc=datetime.utcnow().isoformat()+"Z",bytes_before=before,
+            bytes_after=after,seconds=round(time.time()-t0,1))
+        print("[storage] compacted %s: %.1f MB -> %.1f MB in %.0fs"%(label,before/1e6,after/1e6,time.time()-t0),flush=True)
+    except Exception as e:
+        _st(state="failed",error=str(e)[:300],bytes_before=before)
+        print("[storage] compact %s failed: %r"%(label,e),flush=True)
+
+@app.route("/api/ops/storage/compact", methods=["POST"])
+@req_super
+def api_ops_storage_compact():
+    """Platform owner only. Body {"db": "platform" | "<org>/shipments" | "<org>/giveaways"}.
+    Starts a VACUUM of that DB in the background (check GET /api/ops/storage → compact).
+    Refuses when the volume lacks room for the rewrite (needs ~1.5x the DB size free)."""
+    want=((request.get_json(silent=True) or {}).get("db") or "").strip()
+    paths=dict(_storage_db_paths())
+    if want not in paths: return jsonify({"ok":False,"error":"Unknown db","dbs":sorted(paths)}),400
+    st=_compact_status_read()
+    if st and st.get("state")=="running":
+        return jsonify({"ok":False,"error":"A compact is already running","compact":st}),409
+    size=os.path.getsize(paths[want]); free=_disk_usage()["free"]
+    if free < size*1.5:
+        return jsonify({"ok":False,"error":"Not enough free space for a safe compact",
+                        "db_bytes":size,"free_bytes":free}),409
+    plog(session.get("user",""),"storage_compact","",want)
+    threading.Thread(target=_compact_db,args=(want,paths[want]),daemon=True,name="compact").start()
+    return jsonify({"ok":True,"started":want,"db_bytes":size})
+
+_LEGACY_ROOT_FILES=("shipments.db","shipments.db-wal","shipments.db-shm",
+                    "giveaways.db","giveaways.db-wal","giveaways.db-shm","packing_log.csv")
+
+@app.route("/api/ops/storage/archive-legacy", methods=["POST"])
+@req_super
+def api_ops_storage_archive_legacy():
+    """Platform owner only. Copies the pre-multitenant files left at the root of /data
+    (unused since the July migration to orgs/) to R2 under archive/legacy-root/, checks
+    each upload's size, and only then removes the local copy. Refuses unless the founding
+    org's migration marker exists and R2 is configured."""
+    if not r2: return jsonify({"ok":False,"error":"R2 is not configured"}),409
+    if STAGING_SAFE: return jsonify({"ok":False,"error":"Disabled in staging safe mode"}),409
+    if not os.path.exists(org_path(DEFAULT_ORG,".migrated")):
+        return jsonify({"ok":False,"error":"Founding org has no migration marker; not touching root files"}),409
+    done=[]; errors=[]
+    for name in _LEGACY_ROOT_FILES:
+        p=os.path.join(DATA_DIR,name)
+        if not os.path.isfile(p): continue
+        key="archive/legacy-root/"+name
+        try:
+            size=os.path.getsize(p)
+            with open(p,"rb") as fh: r2.put_object(Bucket=R2_BUCKET,Key=key,Body=fh.read())
+            got=r2.head_object(Bucket=R2_BUCKET,Key=key).get("ContentLength")
+            if got!=size: raise IOError("size mismatch local=%s r2=%s"%(size,got))
+            os.remove(p); done.append({"file":name,"bytes":size,"r2_key":key})
+        except Exception as e:
+            errors.append({"file":name,"error":str(e)[:200]})
+    plog(session.get("user",""),"storage_archive_legacy","",json.dumps([d["file"] for d in done]))
+    return jsonify({"ok":not errors,"archived":done,"errors":errors})
+
 @app.route("/api/tiktok/forget", methods=["POST"])
 @req_role("admin")
 def api_tiktok_forget():
@@ -19643,14 +19942,18 @@ def _tt_stored_orders(org):
     export and regroup-from-stored). Reads tiktok_orders.raw, oldest first."""
     c=pdb()
     try:
-        rows=c.execute("SELECT raw FROM tiktok_orders WHERE org_id=? ORDER BY create_time ASC",(org,)).fetchall()
+        rows=c.execute("SELECT raw, raw_z FROM tiktok_orders WHERE org_id=? ORDER BY create_time ASC",(org,)).fetchall()
     except Exception:
         rows=[]
     c.close()
+    import zlib
     out=[]
     for r in rows:
         try:
-            o=json.loads((r["raw"] if not isinstance(r,str) else r) or "")
+            raw=r["raw"] or ""
+            if not raw and r["raw_z"]:
+                raw=zlib.decompress(bytes(r["raw_z"])).decode("utf-8")
+            o=json.loads(raw or "")
             if o: out.append(o)
         except Exception:
             pass
