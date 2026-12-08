@@ -4,7 +4,7 @@
 Production web app for packing video recording & lookup.
 """
 import os,csv,json,hashlib,hmac,base64,secrets,time,threading,re,sys,sqlite3,fcntl,io
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 from functools import wraps
 from contextlib import contextmanager
 from flask import Flask,request,jsonify,send_file,redirect,session,Response,has_request_context,g
@@ -33,7 +33,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
     ONBOARDING_HTML, ANNOUNCEMENTS_HTML,
     CUSTOMERS_HTML, SHIPMENTS_ADMIN_HTML, SKU_LOOKUP_HTML, REPRINT_HTML, SHOWS_HTML, PICK_HTML,
     ISSUES_HTML, CLEANUP_HTML, SHIPPING_STATUS_HTML, PERMISSIONS_HTML, ACCESS_HTML,
-    INVENTORY_HTML, PURCHASING_HTML, STOCKTAKE_HTML, AUDIT_HTML, ROSTER_HTML, MYSCHEDULE_HTML, MYAVAIL_HTML, PROFIT_HTML, INBOUND_HTML, PRESHOW_HTML, HOSTS_HTML, PACKER_HTML, SETTINGS_HTML, GEO_HTML,
+    INVENTORY_HTML, PURCHASING_HTML, STOCKTAKE_HTML, AUDIT_HTML, PAGEVIEWS_HTML, ROSTER_HTML, MYSCHEDULE_HTML, MYAVAIL_HTML, PROFIT_HTML, INBOUND_HTML, PRESHOW_HTML, HOSTS_HTML, PACKER_HTML, SETTINGS_HTML, GEO_HTML,
     PICKER_HTML, REPEAT_HTML, DATACHECK_HTML, VIDEOS_HTML, _staging_banner,
     OPERATIONS_HTML, ORGANIZATIONS_HTML, SUPPORT_HTML, PLATFORM_SUPPORT_HTML,
     GUIDES_HTML, GUIDES_ADMIN_HTML,
@@ -4332,6 +4332,124 @@ def _security_headers(resp):
         pass
     return resp
 
+# ── Temporary page-view log (HTML screens only) ───────────────────────────────
+# PAGE_VIEW_LOG_UNTIL is an ISO date (YYYY-MM-DD), UTC. Logging is on through
+# that date and off when the variable is unset, not a date, or in the past.
+# The operator sets it (for a two-week look at which screens are opened); this
+# code never sets it. Each row is only ts, the Flask url rule, role, and the
+# session username — no URL, query string, or body — in that org's shipments.db.
+# A failure here is swallowed so a page still renders.
+_PAGE_VIEWS_READY=set()
+_PAGE_VIEW_SKIP_PREFIXES=("/api/","/m/api/","/static/","/m/static/","/guide-asset/")
+_PAGE_VIEW_SKIP_PATHS={"/health","/healthz","/favicon.ico","/robots.txt"}
+# The five screens this log exists to judge. Kept on the report even at zero.
+_PAGE_VIEW_WATCH=(
+    ("/admin/equipment","Equipment"),
+    ("/admin/geo-analytics","Geography"),
+    ("/leaderboard","Leaderboard"),
+    ("/admin/repeat-customers","Repeat Customers"),
+    ("/admin/data-check","Data check"),
+)
+_PAGE_VIEWS_DDL="""CREATE TABLE IF NOT EXISTS page_views(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    route TEXT NOT NULL,
+    role TEXT,
+    user_id TEXT
+)"""
+
+def _page_view_log_until():
+    """The UTC date in PAGE_VIEW_LOG_UNTIL, or None when logging must stay off."""
+    raw=(os.environ.get("PAGE_VIEW_LOG_UNTIL") or "").strip()
+    if len(raw)<10: return None
+    try: return datetime.strptime(raw[:10],"%Y-%m-%d").date()
+    except ValueError: return None
+
+def _page_view_logging_on():
+    """True only through the end of PAGE_VIEW_LOG_UNTIL (UTC). Unset or past = off."""
+    until=_page_view_log_until()
+    if until is None: return False
+    return datetime.now(timezone.utc).date()<=until
+
+def _page_view_should_log(resp):
+    """A real HTML page open: GET, 2xx, text/html, not an API, static file, or health check."""
+    if not _page_view_logging_on() or resp is None: return False
+    if request.method!="GET": return False
+    path=(request.path or "").rstrip("/") or "/"
+    if path in _PAGE_VIEW_SKIP_PATHS: return False
+    if path.startswith(_PAGE_VIEW_SKIP_PREFIXES) or (path+"/").startswith(_PAGE_VIEW_SKIP_PREFIXES):
+        return False
+    ep=request.endpoint or ""
+    if ep=="static" or ep.endswith(".static"): return False
+    if request.url_rule is None: return False
+    code=getattr(resp,"status_code",0) or 0
+    if code<200 or code>=300: return False
+    try: mime=(resp.mimetype or "").lower()
+    except Exception: mime=(resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    return mime=="text/html"
+
+def _record_page_view(org, route, role, user_id):
+    """One cheap insert into this org's shipments.db. Creates the table the first time.
+    Gives up immediately if the file is missing or the write lock is busy — never waits
+    out the normal 60s busy timeout, and never creates a database that isn't there yet."""
+    path=shipments_db_path(org)
+    if not os.path.isfile(path): return
+    c=sqlite3.connect(path, timeout=0.2)
+    try:
+        c.execute("PRAGMA busy_timeout=200")
+        if org not in _PAGE_VIEWS_READY:
+            c.execute(_PAGE_VIEWS_DDL)
+            _PAGE_VIEWS_READY.add(org)
+        c.execute("INSERT INTO page_views(ts,route,role,user_id) VALUES(?,?,?,?)",
+                  (datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                   (route or "")[:200], (role or "")[:40], (user_id or "")[:80]))
+        c.commit()
+    finally:
+        c.close()
+
+@app.after_request
+def _log_page_view(resp):
+    try:
+        if _page_view_should_log(resp):
+            org=current_org()
+            if org and request.url_rule is not None:
+                # url_rule.rule is the pattern (/admin/equipment), not the URL or query string.
+                # user_id stores the username: accounts are keyed by username, not a number.
+                _record_page_view(org, request.url_rule.rule,
+                                  session.get("role") or "",
+                                  session.get("user") or "")
+    except Exception:
+        pass
+    return resp
+
+def _page_view_counts(org):
+    """(by_route, by_role) for this org only. Empty when the table was never created."""
+    try:
+        c=sdb(org)
+    except Exception:
+        return [],[]
+    try:
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='page_views'").fetchone():
+            return [],[]
+        by_route=[dict(r) for r in c.execute(
+            "SELECT route, COUNT(*) AS n FROM page_views GROUP BY route ORDER BY n DESC, route").fetchall()]
+        by_role=[dict(r) for r in c.execute(
+            "SELECT COALESCE(role,'') AS role, COUNT(*) AS n FROM page_views GROUP BY role ORDER BY n DESC, role").fetchall()]
+        return by_route, by_role
+    except Exception:
+        return [],[]
+    finally:
+        try: c.close()
+        except Exception: pass
+
+def _page_view_status():
+    until=_page_view_log_until()
+    if _page_view_logging_on():
+        return "Logging is on through %s (UTC). It turns itself off the next day." % until.isoformat()
+    if until:
+        return "Logging is off — %s (UTC) is in the past. Counts below are what was recorded while it was on." % until.isoformat()
+    return "Logging is off. Set PAGE_VIEW_LOG_UNTIL to an ISO date (YYYY-MM-DD, UTC) to record page opens through that day."
+
 # ── Native iOS client ─────────────────────────────────────────────────────────
 # The iPhone app (LiveOpsHub iOS) sends X-Client: lohub-ios/<version>. For that client an
 # auth failure must be a JSON status, not a redirect to the HTML login page.
@@ -4418,7 +4536,7 @@ def _touch_last_login(username):
 _MANAGER_BLOCK_PREFIXES = ("/billing", "/api/billing", "/setup", "/api/setup",
                            "/api/org/branding", "/api/orgs", "/api/users", "/api/permissions",
                            # sensitive admin + financial surfaces -- managers must not reach these
-                           "/api/audit-log", "/admin/audit", "/api/profit", "/admin/profit",
+                           "/api/audit-log", "/admin/audit", "/admin/page-views", "/api/profit", "/admin/profit",
                            "/admin/settings", "/admin/data-check", "/admin/hosts",
                            "/api/commission-config", "/api/host-override", "/api/weight-config",
                            "/api/equipment", "/api/admin")
@@ -7460,6 +7578,7 @@ _SEARCH_PAGES = [
     ("Company setup", "Brand & company", "🚀", "/setup", "setup company brand logo color", True),
     ("Settings", "Org configuration", "⚙️", "/admin/settings", "settings config users permissions", True),
     ("Audit log", "Activity history", "🧾", "/admin/audit", "audit log history activity", True),
+    ("Page views", "Which screens were opened", "📊", "/admin/page-views", "page views screens usage", True),
 ]
 
 @app.route("/api/search")
@@ -8644,6 +8763,7 @@ PAGES = [
     ("apikeys","/admin/api-keys","API keys","Settings"),
     ("audit","/admin/audit","Audit log","Settings"),
     ("datacheck","/admin/data-check","Data check","Settings"),
+    ("pageviews","/admin/page-views","Page views","Settings"),
 ]
 # Default access per screen (cycle-76) — the baseline the access matrix starts from. A role sees a
 # screen if it's in this default set, OR the admin explicitly GRANTED it, and it isn't blocked.
@@ -8667,6 +8787,7 @@ PAGE_DEFAULTS = {
     "leaderboard":{"admin","cs","worker","picker"},
     "users":{"admin"}, "badges":{"admin"}, "setup":{"admin"}, "settings":{"admin"},
     "permissions":{"admin"}, "access":{"admin"}, "apikeys":{"admin"}, "audit":{"admin"}, "datacheck":{"admin"},
+    "pageviews":{"admin"},
 }
 # Screens that are always reachable (personal / never-lockout) — never in the matrix.
 PAGE_ALWAYS = {"home","me","onboarding","documents","announcements"}
@@ -13819,6 +13940,39 @@ def api_audit_log():
 def audit_page():
     return AUDIT_HTML.replace("__NAME__",esc(session.get("name",""))).replace(
         "__NAVBAR__",_navbar("audit")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
+
+@app.route("/admin/page-views")
+@req_true_admin
+def page_views_page():
+    """Admin-only counts of HTML page opens. This session's org only — no org param."""
+    org=session.get("org") or current_org()
+    if not org: return _role_fail()
+    try: by_route, by_role=_page_view_counts(org)
+    except Exception: by_route, by_role=[],[]
+    counts={r["route"]: int(r["n"]) for r in by_route}
+    def _rows(pairs, attr, label_of):
+        if not pairs:
+            return '<tr><td colspan="2" class="muted">None yet.</td></tr>'
+        out=[]
+        for r in pairs:
+            label=label_of(r)
+            out.append('<tr %s="%s"><td>%s</td><td class="n">%d</td></tr>' % (
+                attr, esc(label), esc(label), int(r["n"])))
+        return "".join(out)
+    watch=[]
+    for route, label in _PAGE_VIEW_WATCH:
+        watch.append('<tr data-route="%s"><td>%s</td><td class="muted">%s</td><td class="n">%d</td></tr>' % (
+            esc(route), esc(label), esc(route), counts.get(route, 0)))
+    total=sum(counts.values())
+    status=_page_view_status()+" %d page open%s recorded." % (total, "" if total==1 else "s")
+    return (PAGEVIEWS_HTML
+        .replace("__NAME__", esc(session.get("name","")))
+        .replace("__NAVBAR__", _navbar("pageviews"))
+        .replace("__NAVBAR_CSS__", _NAVBAR_CSS)
+        .replace("__STATUS__", esc(status))
+        .replace("__WATCH__", "".join(watch))
+        .replace("__BY_ROUTE__", _rows(by_route, "data-route", lambda r: r["route"] or ""))
+        .replace("__BY_ROLE__", _rows(by_role, "data-role", lambda r: r["role"] or "—")))
 
 # ══════════════════════════════════════════════════════════
 # ROSTER — schedule hosts + assistants across the live channels 24/7.
