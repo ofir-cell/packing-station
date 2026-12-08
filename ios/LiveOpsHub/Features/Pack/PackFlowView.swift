@@ -202,7 +202,9 @@ struct PackFlowView: View {
         do {
             let path = "/api/shipment/" + Self.sanitize(raw)
             let r: ShipmentLookup = try await APIClient.shared.get(path)
-            guard r.ok, r.shipment != nil else { throw APIError.server(r.error ?? "Shipment not found") }
+            guard r.ok, r.shipment != nil else {
+                throw APIError.server(r.message ?? r.error ?? "Shipment not found")
+            }
             if let st = r.shipment?.status?.lowercased(), st == "cancelled" {
                 throw APIError.server("This order is cancelled — don't ship it.")
             }
