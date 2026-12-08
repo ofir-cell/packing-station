@@ -5587,7 +5587,10 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
   <style>
   .scan-cur{background:#fff;border:2px solid var(--brand,#d9748f);border-radius:20px;padding:20px 18px;text-align:center;box-shadow:0 10px 30px rgba(217,116,143,.14);margin:4px 0 14px}
   .scan-big{font-size:64px;font-weight:900;line-height:1;color:var(--brand-ink,#b25570);font-variant-numeric:tabular-nums}
-  .scan-part{display:inline-block;margin-top:9px;background:#ede9fe;color:#6d28d9;font-weight:900;font-size:13px;padding:4px 12px;border-radius:20px;letter-spacing:.5px}
+  .scan-part{display:block;margin-top:12px}
+  /* cycle-94: big, colour-coded PART chip — colour per part number (red=1, green=2, yellow=3…) */
+  .part-chip-big{display:inline-block;font-weight:900;font-size:34px;line-height:1;padding:10px 22px;border-radius:16px;letter-spacing:1px;box-shadow:0 4px 14px rgba(0,0,0,.18);text-transform:uppercase}
+  .part-chip-sm{display:inline-block;font-weight:900;font-size:13px;line-height:1;padding:3px 9px;border-radius:7px;letter-spacing:.5px;margin-right:8px;vertical-align:middle}
   .scan-nm{margin-top:10px;font-size:16px;font-weight:700;color:var(--text,#1a2130)}
   .scan-hint{background:#eef2ff;border:1px solid #c7d2fe;color:#3730a3;border-radius:12px;padding:10px 14px;font-size:13px;font-weight:600;margin-bottom:10px}
   .scan-row{display:flex;align-items:center;gap:10px;background:#fff;border:2px solid var(--brand,#d9748f);border-radius:16px;padding:15px 18px;margin-bottom:10px}
@@ -6090,6 +6093,30 @@ function _showOf(name){
 }
 function _partOf(name){var m=(name||'').match(/Part\\s*(\\d+)/i);return m?parseInt(m[1]):9999}
 function _skuNum(s){var m=(s||'').toString().match(/\\d+/);return m?parseInt(m[0]):999999}
+// cycle-94: PART must be instantly recognizable on the floor — fixed colour per part number so a
+// picker learns "red = Part 1, green = Part 2, yellow = Part 3…" and never confuses parts. The
+// order is constant; past the list it cycles so there's always a colour.
+var PART_COLORS=[
+  {bg:'#dc2626',fg:'#ffffff'},  // 1 red
+  {bg:'#16a34a',fg:'#ffffff'},  // 2 green
+  {bg:'#f5c518',fg:'#1a1a1a'},  // 3 yellow (dark text for contrast)
+  {bg:'#2563eb',fg:'#ffffff'},  // 4 blue
+  {bg:'#7c3aed',fg:'#ffffff'},  // 5 purple
+  {bg:'#ea580c',fg:'#ffffff'},  // 6 orange
+  {bg:'#0d9488',fg:'#ffffff'},  // 7 teal
+  {bg:'#db2777',fg:'#ffffff'}   // 8 pink
+];
+function partColor(n){ var i=((n-1)%PART_COLORS.length+PART_COLORS.length)%PART_COLORS.length; return PART_COLORS[i]; }
+// A big, colour-coded "PART N" chip for the current-item card.
+function partChipBig(n){
+  var c=partColor(n);
+  return '<span class="part-chip-big" style="background:'+c.bg+';color:'+c.fg+'">PART '+n+'</span>';
+}
+// A small colour-coded chip for the picked-so-far rows (same colour per part).
+function partChipSmall(n){
+  var c=partColor(n);
+  return '<span class="part-chip-sm" style="background:'+c.bg+';color:'+c.fg+'">P'+n+'</span>';
+}
 function renderItems(){
     var active=currentItems.filter(function(i){return !i.cancelled});
     var gvs=currentGiveaways||[];
@@ -6130,7 +6157,7 @@ function renderItems(){
         var cit=curx.it; curItemId=cit.id;
         document.getElementById('scanBig').textContent=cit.sku||'?';
         var _pb=document.getElementById('scanPart');
-        if(curx.part<9999){ _pb.textContent='PART '+curx.part; _pb.style.display='inline-block'; } else { _pb.style.display='none'; }
+        if(curx.part<9999){ _pb.innerHTML=partChipBig(curx.part); _pb.style.display='block'; } else { _pb.style.display='none'; _pb.innerHTML=''; }
         document.getElementById('scanNm').innerHTML=renderProductName(cit.product_name||'');
         if(_inp)_inp.placeholder=t('scanproduct');
         _hint.textContent=(fixItemId!=null)?t('fixingnow'):t('scanhint'); _hint.style.display='block';
@@ -6158,6 +6185,7 @@ function renderItems(){
             var it=x.it, p=it._prod, sk=it._skipped;
             var tag= sk ? ('<span class="scan-tag warn">'+t('addcostt')+'</span>') : ((p&&p.in_stock)?('<span class="scan-tag ok">'+t('instockt')+'</span>'):(p&&p.auto?('<span class="scan-tag warn">'+t('newprod')+'</span>'):''));
             var title= (!sk && p && p.name) ? escapeHtml(p.name) : renderProductName(it.product_name||'');
+            var _dp=_partOf(it.product_name); if(_dp<9999) title=partChipSmall(_dp)+title;   // cycle-94: colour-coded part
             var sub= sk ? t('needscost') : (p ? ('✓ '+t('matchedw')+(p.cost!=null?(' · '+t('costonfile')):'')) : '✓');
             var fixb='<button class="scan-fix" data-fix="'+it.id+'" style="margin-left:8px;border:1px solid var(--border,#e9e3e6);background:#fff;border-radius:9px;padding:6px 10px;font-weight:800;font-size:12px;color:var(--brand-ink,#b25570);cursor:pointer;font-family:inherit;white-space:nowrap">'+t('rescanbtn')+'</button>';
             var bndb='<button class="scan-bundle" data-bundle="'+it.id+'" style="margin-left:6px;border:1px solid #c4b5fd;background:#faf5ff;border-radius:9px;padding:6px 10px;font-weight:800;font-size:12px;color:#6b21a8;cursor:pointer;font-family:inherit;white-space:nowrap">'+t('reopenbundle')+'</button>';
