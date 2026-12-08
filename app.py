@@ -56,6 +56,9 @@ DEFAULT_ORG=os.environ.get("DEFAULT_ORG","5sec")
 # sentinel org so they never touch any customer's operational data — including
 # the founding tenant (5sec), which is just a normal customer.
 PLATFORM_ORG="__platform__"
+# Tenant ids are a single path segment. The same grammar _create_tenant enforces.
+# Anything else (slashes, "..", empty) must never reach a filesystem path.
+_ORG_ID_RE=re.compile(r'^[a-z0-9][a-z0-9\-]{1,30}$')
 DATA_DIR=os.environ.get("DATA_DIR",os.path.join(os.path.expanduser("~"),"PackingStationData"))
 ORGS_DIR=os.path.join(DATA_DIR,"orgs")   # every tenant gets a private folder here
 # ── Staging / test mode ────────────────────────────────────────────────
@@ -113,10 +116,22 @@ USERS_FILE=os.path.join(DATA_DIR,"users.json")       # control plane
 STATIONS_FILE=os.path.join(DATA_DIR,"stations.json") # control plane
 PLATFORM_DB=os.path.join(DATA_DIR,"platform.db")     # control plane (organizations)
 
+def _safe_org_segment(org):
+    """True when org can be one directory name under ORGS_DIR. Rejects traversal."""
+    s=str(org or "")
+    if not s or s in (".",".."):
+        return False
+    if any(c in s for c in ("/","\\","\x00")):
+        return False
+    return s==os.path.basename(s)
+
 def org_path(org,*parts):
-    """Absolute path inside a tenant's private folder. org is REQUIRED."""
+    """Absolute path inside a tenant's private folder. org is REQUIRED and must be
+    one path segment, so a value that reaches here can never traverse out of ORGS_DIR."""
     if not org:
         raise RuntimeError("org_path() called without an org — tenant isolation bug")
+    if not _safe_org_segment(org):
+        raise RuntimeError("org_path() rejected an unsafe org id")
     return os.path.join(ORGS_DIR,str(org),*parts)
 
 def current_org():
@@ -616,9 +631,42 @@ _apikey_lastuse={}               # throttle last_used_at writes (hash -> ts)
 def _apikey_hash(raw):
     return hashlib.sha256(("gwn-apikey:"+(raw or "")).encode()).hexdigest()
 
+def _org_id_safe(org):
+    """True when org matches the tenant-id grammar (no traversal, not the platform sentinel)."""
+    return bool(org) and org!=PLATFORM_ORG and bool(_ORG_ID_RE.match(org))
+
+def _known_tenant_org(org):
+    """True when org is a real tenant this process may open on disk.
+    Membership in `organizations` (or the founding DEFAULT_ORG) plus the id grammar.
+    A missing, blank, or unknown binding is NOT a tenant — callers must refuse it
+    rather than fall back to another org."""
+    o=(org or "").strip()
+    if not _org_id_safe(o):
+        return False
+    try:
+        c=pdb()
+        try:
+            row=c.execute("SELECT 1 FROM organizations WHERE org_id=?",(o,)).fetchone()
+        finally:
+            c.close()
+    except Exception:
+        return o==DEFAULT_ORG
+    return bool(row) or o==DEFAULT_ORG
+
+def _caller_tenant_org():
+    """Org of the signed-in user. Never read from the request body, query, or a header."""
+    try:
+        o=(session.get("org") or "").strip()
+    except Exception:
+        return None
+    return o if _known_tenant_org(o) else None
+
 def _apikey_identity():
     """Resolve the Authorization: Bearer <key> header to a live api_keys row.
-    Returns dict {id,label,org,scopes:set} or None. Never raises."""
+    Returns dict {id,label,org,scopes:set} or None. Never raises.
+    The org is the one stored on the key (set from the creator's session at mint
+    time). It is used only when it is a known tenant; a key with no binding, or
+    with an org that could traverse a path, does not authenticate."""
     sig=(request.headers.get("Authorization","") or "").strip()
     if not sig.lower().startswith("bearer "): return None
     raw=sig[7:].strip()
@@ -627,17 +675,33 @@ def _apikey_identity():
     try:
         c=pdb()
         row=c.execute("SELECT * FROM api_keys WHERE key_hash=? AND COALESCE(revoked,0)=0",(h,)).fetchone()
-        if not row: c.close(); return None
+        if not row:
+            c.close(); return None
+        org=(row["org"] or "").strip()
+        ident_id=row["id"]; label=row["label"]; scopes=row["scopes"]
+        c.close()
+        # Refuse before last_used and before any tenant path is opened.
+        if not _known_tenant_org(org):
+            return None
         # Throttle the last_used write to at most once / 60s per key (avoid a write per request).
         now=time.time()
         if now-_apikey_lastuse.get(h,0)>60:
             _apikey_lastuse[h]=now
-            try: c.execute("UPDATE api_keys SET last_used_at=? WHERE id=?",
-                           (datetime.now().isoformat(timespec="seconds"),row["id"])); c.commit()
+            try:
+                c2=pdb()
+                c2.execute("UPDATE api_keys SET last_used_at=? WHERE id=?",
+                           (datetime.now().isoformat(timespec="seconds"),ident_id))
+                c2.commit(); c2.close()
             except Exception: pass
-        c.close()
-        return {"id":row["id"],"label":row["label"],"org":row["org"],
-                "scopes":set(s.strip() for s in (row["scopes"] or "").split(",") if s.strip())}
+        # Key-only calls have no session org. Pin the key's org so a later
+        # current_org()/org_path() stays inside the tenant the key was issued for.
+        try:
+            if has_request_context() and not session.get("org"):
+                g.org=org
+        except Exception:
+            pass
+        return {"id":ident_id,"label":label,"org":org,
+                "scopes":set(s.strip() for s in (scopes or "").split(",") if s.strip())}
     except Exception:
         return None
 
@@ -655,10 +719,12 @@ def _gen_apikey():
 def _read_org_for(scope, *roles):
     """Resolve the org to read for an API read endpoint that accepts BOTH a staff session and a
     scoped key. Returns the org_id to query, or None if neither is authorized. Callers return a
-    JSON 401 on None (never an HTML login redirect — these are API routes)."""
+    JSON 401 on None (never an HTML login redirect — these are API routes).
+    A scoped key wins over a session cookie and can only name the org stored on the key."""
     ident=_apikey_identity()
     if ident and _apikey_has(ident,scope):
-        return ident["org"]
+        org=ident.get("org")
+        return org if _known_tenant_org(org) else None
     if session.get("user") and (not roles or any(r in session_roles() for r in roles)):
         return session.get("org", DEFAULT_ORG)
     return None
@@ -14901,7 +14967,6 @@ def api_billing_requests():
 # ══════════════════════════════════════════════════════════
 # PLATFORM / TENANT MANAGEMENT — super-admin only (control plane)
 # ══════════════════════════════════════════════════════════
-_ORG_ID_RE=re.compile(r'^[a-z0-9][a-z0-9\-]{1,30}$')
 
 @app.route("/api/orgs")
 @req_super
@@ -21536,10 +21601,16 @@ def _returns_key_can_write():
     return _apikey_has(ident,"returns:write")
 
 def _rdb():
-    """DB connection for the returns API. A scoped key → its bound org; the legacy AI key → the
-    default org; a logged-in user → their session org."""
+    """DB connection for the returns API. A scoped key always opens the org it was
+    issued for, even when a staff session cookie is also present. The legacy global
+    returns key (an env var, not an api_keys row) stays on the founding tenant.
+    A logged-in user with no scoped key uses their session org."""
     ident=_returns_scoped_ident()
-    if ident and "user" not in session: return sdb(ident["org"])
+    if ident:
+        org=ident.get("org")
+        if not _known_tenant_org(org):
+            raise RuntimeError("api key org is not a known tenant")
+        return sdb(org)
     _,is_ai=_returns_actor()
     return sdb(DEFAULT_ORG if (is_ai and "user" not in session) else None)
 
@@ -21628,16 +21699,25 @@ def api_returns_photo(cid):
 @app.route("/return-photo/<int:pid>")
 def return_photo(pid):
     # A logged-in user OR the Returns AI assistant (bearer key) may fetch — so the AI can see the
-    # photos, not just the metadata. Anyone else is rejected.
-    actor,is_ai=_returns_actor()
-    if not actor and "user" not in session: return ("",401)
-    c=_rdb(); r=c.execute("SELECT photo_key FROM return_photos WHERE id=?",(pid,)).fetchone(); c.close()
+    # photos, not just the metadata. Anyone else is rejected. A scoped key reads files only
+    # inside the org the key was issued for.
+    ident=_returns_scoped_ident()
+    if ident:
+        org=(ident.get("org") or "").strip()
+        if not _known_tenant_org(org):
+            return ("",401)
+    else:
+        actor,is_ai=_returns_actor()
+        if not actor and "user" not in session: return ("",401)
+        org=DEFAULT_ORG if (is_ai and "user" not in session) else current_org()
+        if not org: return ("",401)
+    c=sdb(org); r=c.execute("SELECT photo_key FROM return_photos WHERE id=?",(pid,)).fetchone(); c.close()
     key=r["photo_key"] if r else None
     if not key: return ("",404)
     if r2 and "/" in key:
         try: return redirect(r2.generate_presigned_url("get_object",Params={"Bucket":R2_BUCKET,"Key":key},ExpiresIn=R2_PRESIGN_TTL))
         except Exception: return ("",404)
-    p=org_path(current_org(),"returns",key)
+    p=org_path(org,"returns",key)
     return send_file(p) if os.path.exists(p) else ("",404)
 
 def _ret_case_dict(c, row, full=False):
@@ -21893,8 +21973,14 @@ def _tickets_actor():
     return (None, False, None)
 
 def _tdb(ident):
-    """DB for the tickets API: the AI key → its bound org; a staff session → their org."""
-    return sdb(ident["org"] if ident else None)
+    """DB for the tickets API. A scoped key opens only the org stored on the key;
+    a staff session opens their own org. Never a path from the request."""
+    if ident:
+        org=ident.get("org")
+        if not _known_tenant_org(org):
+            raise RuntimeError("api key org is not a known tenant")
+        return sdb(org)
+    return sdb()
 
 def _req_tickets(scope):
     """Gate a tickets request. AI key needs `scope`; a staff session needs an admin/cs/manager role.
@@ -22529,19 +22615,31 @@ def api_keys_page():
 @app.route("/api/apikeys")
 @req_true_admin
 def api_apikeys_list():
+    org=_caller_tenant_org()
+    if not org:
+        return jsonify({"ok":False,"error":"Your account is not bound to a tenant."}),403
     c=pdb()
     rows=c.execute("""SELECT id,prefix,label,org,scopes,revoked,created_by,created_at,last_used_at
-                      FROM api_keys ORDER BY id DESC""").fetchall()
+                      FROM api_keys WHERE org=? ORDER BY id DESC""",(org,)).fetchall()
     c.close()
     return jsonify({"ok":True,"keys":[dict(r) for r in rows]})
 
 @app.route("/api/apikeys", methods=["POST"])
 @req_true_admin
 def api_apikeys_create():
-    """Mint a scoped key. The raw key is returned ONCE — only its hash is stored."""
-    d=request.get_json() or {}
+    """Mint a scoped key for the signed-in tenant. The raw key is returned ONCE.
+    The org is always the caller's session org. A body org that names another
+    tenant — or anything that is not that org — is rejected."""
+    org=_caller_tenant_org()
+    if not org:
+        return jsonify({"ok":False,"error":"Your account is not bound to a tenant."}),403
+    d=request.get_json(silent=True) or {}
+    if not isinstance(d,dict): d={}
+    supplied=d.get("org",None)
+    if supplied not in (None,""):
+        if not isinstance(supplied,str) or supplied.strip()!=org:
+            return jsonify({"ok":False,"error":"A key can only be created for your own account."}),403
     label=(d.get("label") or "").strip()[:80] or "AI key"
-    org=(d.get("org") or current_org()).strip()
     scopes=d.get("scopes") or ["tickets:read","tickets:write","customers:read","returns:read"]
     if isinstance(scopes,str): scopes=[s.strip() for s in scopes.split(",") if s.strip()]
     # Never let a key be minted with money/send powers — those stay human.
@@ -22558,7 +22656,16 @@ def api_apikeys_create():
 @app.route("/api/apikeys/<int:kid>/revoke", methods=["POST"])
 @req_true_admin
 def api_apikeys_revoke(kid):
-    c=pdb(); c.execute("UPDATE api_keys SET revoked=1 WHERE id=?",(kid,)); c.commit(); c.close()
+    org=_caller_tenant_org()
+    if not org:
+        return jsonify({"ok":False,"error":"Your account is not bound to a tenant."}),403
+    c=pdb()
+    row=c.execute("SELECT id FROM api_keys WHERE id=? AND org=?",(kid,org)).fetchone()
+    if not row:
+        c.close()
+        return jsonify({"ok":False,"error":"Not found"}),404
+    c.execute("UPDATE api_keys SET revoked=1 WHERE id=? AND org=?",(kid,org))
+    c.commit(); c.close()
     return jsonify({"ok":True})
 
 # ══════════════════════════════════════════════════════════
