@@ -15581,15 +15581,15 @@ load();
 </body></html>'''
 
 
-RETURNS_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+RETURNS_HTML = '''<!DOCTYPE html><html lang="en" dir="ltr"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Returns</title>
 __NAVBAR_CSS__
 <style>
 body{margin:0;background:var(--bg,#f5f3ff);font-family:'DM Sans',-apple-system,Segoe UI,Roboto,sans-serif;color:var(--text,#1a2130)}
-.wrap{max-width:920px;margin:0 auto;padding:18px 14px 70px}
+.wrap{max-width:920px;margin:0 auto;padding:18px 14px 80px}
 h1{font-size:22px;font-weight:900;margin:0 0 10px}
 .tabs{display:flex;gap:8px;margin-bottom:14px}
-.tab{padding:10px 16px;border:1.5px solid var(--border,#e4e7ec);border-radius:12px;background:#fff;font-weight:800;font-size:15px;cursor:pointer}
+.tab{display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;min-width:44px;min-height:44px;padding:10px 16px;border:1.5px solid var(--border,#e4e7ec);border-radius:12px;background:#fff;font-weight:800;font-size:15px;cursor:pointer;text-decoration:none;color:inherit}
 .tab.on{background:#eef2ff;border-color:#c7d2fe;color:#4338ca}
 .card{background:#fff;border:1px solid var(--border,#e4e7ec);border-radius:16px;padding:16px;margin-bottom:14px}
 label{font-size:11px;font-weight:800;color:#6b7280;text-transform:uppercase;letter-spacing:.5px}
@@ -15627,15 +15627,20 @@ tr.row{cursor:pointer}tr.row:hover td{background:#faf8ff}tr.urgent td{background
 .log{font-size:12.5px;color:#374151;border-left:2px solid #e9d5ff;padding:3px 0 3px 12px;margin-bottom:6px}
 .log .who{color:#6d28d9;font-weight:800}
 .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
-.acts button{flex:1;min-width:120px;padding:12px;border:1.5px solid var(--border,#e4e7ec);border-radius:12px;background:#fff;font-weight:800;font-size:14px;cursor:pointer}
+.acts button{flex:1;min-width:44px;min-height:44px;padding:12px;border:1.5px solid var(--border,#e4e7ec);border-radius:12px;background:#fff;font-weight:800;font-size:14px;cursor:pointer}
 .acts .green{border-color:#a7f3d0;color:#166534;background:#ecfdf5}
+.shelf-go{display:flex;align-items:center;justify-content:center;min-width:44px;min-height:52px;text-decoration:none;box-sizing:border-box;margin-top:8px}
+.langbtn{min-width:44px;min-height:44px;border-radius:12px;border:1.5px solid var(--border,#e4e7ec);background:#fff;font-weight:800;cursor:pointer;font-size:14px}
 .muted{color:#6b7280}.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:12px 20px;border-radius:12px;font-weight:700;display:none;z-index:50}
 .hidden{display:none}
 </style></head><body>
 __NAVBAR__
 <div class="wrap">
-  <h1>↩︎ Returns</h1>
-  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabQ">📦 Queue</button></div>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+    <h1>↩︎ Returns</h1>
+    <button class="langbtn" id="langBtn" type="button">ES</button>
+  </div>
+  <div class="tabs"><button class="tab on" id="tabRec" type="button">↩︎ Receive</button><button class="tab" id="tabQ" type="button">📦 Queue</button><a class="tab" id="tabShelf" href="/admin/returns/shelf">Return to shelf</a></div>
 
   <!-- RECEIVE -->
   <div id="vRec">
@@ -15663,6 +15668,30 @@ __NAVBAR__
 <script>
 function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function toast(m){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(function(){t.style.display='none'},2200)}
+var LANG=localStorage.getItem('lang')||'en';
+var RT={en:{
+  shelfTab:'Return to shelf',
+  onshelf:'on shelf',
+  putonshelf:'Put on shelf',
+  other:'Other warehouse actions',
+  discard:'Discard',
+  reship:'Reship'
+},es:{
+  shelfTab:'Devolver al estante',
+  onshelf:'en el estante',
+  putonshelf:'Poner en el estante',
+  other:'Otras acciones de almacén',
+  discard:'Descartar',
+  reship:'Reenviar'
+}};
+function t(k){return (RT[LANG]&&RT[LANG][k])||RT.en[k]||k}
+function applyLang(){
+  var b=document.getElementById('langBtn'); if(b) b.textContent=(LANG==='en'?'ES':'EN');
+  var tab=document.getElementById('tabShelf'); if(tab) tab.textContent=t('shelfTab');
+  document.documentElement.lang=LANG; document.documentElement.dir='ltr';
+}
+function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);applyLang(); if(OPEN_ID) openCase(OPEN_ID);}
+var OPEN_ID=null;
 function fmtTags(v){ // ai_tags may arrive as a JSON-string array, a real array, or a comma string
   if(!v)return ''; var arr=v;
   if(typeof v==='string'){ var t=v.trim(); if(t.charAt(0)==='['){try{arr=JSON.parse(t)}catch(e){arr=t.split(',')}}else{arr=t.split(',')} }
@@ -15762,13 +15791,21 @@ function openCase(id){
     var gal=(c.photos||[]).map(function(p){return '<img src="'+p.view_url+'" title="'+esc(p.label)+'">'}).join('')||'<span class="muted">No photos</span>';
     var decChips=DEC.map(function(x){return '<span class="chip'+(c.decision===x?' on':'')+'" data-d="'+x+'">'+x.replace(/_/g,' ')+'</span>'}).join('');
     var log=(c.log||[]).map(function(l){return '<div class="log"><span class="who">'+esc(l.actor)+'</span> '+esc(l.action)+(l.new_value?(' → <b>'+esc(l.new_value)+'</b>'):'')+' <span class="muted">· '+esc((l.at||'').replace('T',' ').slice(5,16))+'</span></div>'}).join('');
-    var items=(c.items||[]).map(function(it){return '<div class="kv"><span>'+esc((it.sku||'')+' '+(it.product_name||''))+'</span><b>'+esc(it.condition||'—')+' · ×'+(it.qty_received||0)+'</b></div>'}).join('');
+    var items=(c.items||[]).map(function(it){
+      var got=+it.qty_received||0, done=+it.restocked_qty||0;
+      var evs=(c.restocks||[]).filter(function(ev){return ev.item_id===it.id}).map(function(ev){
+        return '<div class="muted" style="font-size:12px;padding:0 0 4px">'+esc(ev.restocked_by||'')+' · '+esc(String(ev.restocked_at||'').replace('T',' ').slice(0,16))+'</div>';
+      }).join('');
+      var cond=it.condition?(esc(it.condition)+' · '):'';
+      return '<div class="kv"><span>'+esc((it.sku||'')+' '+(it.product_name||''))+'</span><b>'+cond+done+'/'+got+' '+esc(t('onshelf'))+'</b></div>'+evs;
+    }).join('');
     document.getElementById('vDet').innerHTML=
       '<button class="chip" id="backBtn" style="margin-bottom:10px">← Queue</button>'+
       '<div class="card"><h1 style="font-size:19px">Case #'+c.id+' <span class="st '+esc(c.status)+'">'+esc(c.status)+'</span></h1>'+
-        '<div class="muted" style="font-size:13px">'+esc((c.customer_username||'')+' · '+(c.platform||'')+' · order '+(c.platform_order_no||c.order_id||'—')+' · '+(c.import_label||''))+'</div>'+
+        '<div class="muted" style="font-size:13px">'+esc([c.customer_username,c.platform,(c.platform_order_no||c.order_id)?('order '+(c.platform_order_no||c.order_id)):'',c.import_label].filter(Boolean).join(' · '))+'</div>'+
         '<div class="gal">'+gal+'</div></div>'+
-      '<div class="block"><h3>Items returned</h3>'+(items||'<span class="muted">—</span>')+'</div>'+
+      '<div class="block"><h3>Items returned</h3>'+(items||'<span class="muted">—</span>')+
+        '<a class="btn shelf-go" href="/admin/returns/shelf/'+c.id+'">'+esc(t('putonshelf'))+'</a></div>'+
       '<div class="block ai"><h3>🤖 AI Chief of Staff</h3>'+
         '<div class="kv"><span>Order #</span><b>'+esc(c.platform_order_no||'—')+'</b></div>'+
         '<div class="kv"><span>Platform request</span><b>'+esc(c.platform_request_id||'—')+'</b></div>'+
@@ -15779,8 +15816,8 @@ function openCase(id){
       '<div class="block"><h3>Decision</h3><div class="chips" id="decChips">'+decChips+'</div></div>'+
       '<div class="block"><h3>Timeline</h3>'+(log||'<span class="muted">—</span>')+
         '<div style="display:flex;gap:8px;margin-top:8px"><input id="noteIn" placeholder="Add a note…" style="flex:1;border:1.5px solid var(--border,#e4e7ec);border-radius:10px;padding:8px"><button class="chip" id="noteBtn">Add</button></div></div>'+
-      '<label>Warehouse action</label><div class="acts"><button class="green" data-a="restocked">✓ Restocked</button><button data-a="discarded">🗑 Discarded</button><button data-a="reshipped">📮 Reshipped</button></div>';
-    show('vDet');
+      '<label>'+esc(t('other'))+'</label><div class="acts"><button type="button" data-a="discarded">'+esc(t('discard'))+'</button><button type="button" data-a="reshipped">'+esc(t('reship'))+'</button></div>';
+    show('vDet'); OPEN_ID=c.id;
     document.getElementById('backBtn').onclick=function(){document.getElementById('tabQ').click();};
     document.querySelectorAll('#decChips .chip').forEach(function(ch){ch.onclick=function(){
       var dec=this.getAttribute('data-d');
@@ -15794,7 +15831,180 @@ function openCase(id){
        .then(function(r){return r.json()}).then(function(x){if(x.ok){toast('✓ '+a);openCase(id);}else toast(x.error||'Failed');});};});
   });
 }
+document.getElementById('langBtn').onclick=toggleLang;
+applyLang();
 document.getElementById('recTrk').focus();
+</script>
+</body></html>'''
+
+
+# Returned to shelf — scan each returned unit back into stock. One scan = one unit.
+RETURN_SHELF_HTML = '''<!DOCTYPE html><html lang="en" dir="ltr"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Return to shelf</title>
+__NAVBAR_CSS__
+<style>
+body{margin:0;background:#f5f3ff;font-family:'DM Sans',-apple-system,Segoe UI,Roboto,sans-serif;color:#1a2130}
+.wrap{max-width:720px;margin:0 auto;padding:18px 14px 120px}
+h1{font-size:22px;font-weight:900;margin:0}
+.sub{color:#6b7280;font-size:14px;margin:6px 0 14px;line-height:1.4}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.langbtn,.back{min-width:44px;min-height:44px;border-radius:12px;border:1.5px solid #e4e7ec;background:#fff;font-weight:800;cursor:pointer;font-size:14px;padding:0 14px;color:#1a2130;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box}
+.card{background:#fff;border:1px solid #e4e7ec;border-radius:16px;padding:14px 16px;margin-bottom:12px}
+.scan{display:flex;gap:8px;align-items:center;border:2px solid #4f46e5;border-radius:14px;padding:12px 14px;margin:8px 0;min-height:44px}
+.scan input{flex:1;border:0;outline:0;font-size:18px;font-weight:800;color:#4f46e5;font-family:'SF Mono',Menlo,monospace;background:transparent;min-height:44px}
+.hint{color:#6b7280;font-size:13px;font-weight:700}
+.line{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid #f0edf6;font-size:15px}
+.line b{font-weight:900}
+.who{color:#6b7280;font-size:13px;padding:0 0 6px}
+.msg{border-radius:14px;padding:14px 16px;font-weight:800;font-size:16px;margin:8px 0 12px;display:none}
+.msg.bad{display:block;background:#fee2e2;color:#991b1b}
+.msg.good{display:block;background:#dcfce7;color:#166534}
+.case{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid #f0edf6}
+.case a{min-width:44px;min-height:44px;padding:10px 14px;border-radius:12px;background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;font-weight:900;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box}
+.dock{position:fixed;left:0;right:0;bottom:0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(to top,#f5f3ff 75%,rgba(245,243,255,0))}
+.dock button{width:100%;max-width:720px;margin:0 auto;display:flex;align-items:center;justify-content:center;min-height:52px;min-width:44px;border:0;border-radius:14px;background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;font-weight:900;font-size:18px;cursor:pointer}
+.muted{color:#6b7280}
+.st{font-size:11px;font-weight:800;border-radius:20px;padding:2px 9px;background:#e0e7ff;color:#3730a3}
+</style></head><body>
+__NAVBAR__
+<div class="wrap">
+  <div class="row">
+    <a class="back" id="backLink" href="/admin/returns">Back</a>
+    <button class="langbtn" id="langBtn" type="button">ES</button>
+  </div>
+  <h1 id="title">Return to shelf</h1>
+  <div class="sub" id="sub">Scan the product barcode. Each scan puts one unit back on the shelf.</div>
+  <div class="msg" id="msg" role="status"></div>
+  <div id="body"></div>
+</div>
+<div class="dock" id="dock" style="display:none"><button type="button" id="goBtn">Put on shelf</button></div>
+<script>
+var CASE_ID=__CASE_ID__;
+var LANG=localStorage.getItem('lang')||'en';
+var T={en:{
+  title:'Return to shelf',
+  sub:'Scan the product barcode. Each scan puts one unit back on the shelf. Approving a return does not change stock.',
+  back:'Back to returns',
+  put:'Put on shelf',
+  scanPh:'Scan barcode',
+  waiting:'Waiting for scan',
+  ready:'Scanner ready',
+  onshelf:'on shelf',
+  emptyList:'No returns are waiting for the shelf.',
+  open:'Open',
+  added:'Put 1 on the shelf',
+  wrong_barcode:'That barcode is not on this return.',
+  nothing_left:'Nothing left to put on the shelf for this return.',
+  empty:'Scan a product barcode.',
+  not_found:'Return not found.',
+  failed:'Could not save. Try the scan again.',
+  allDone:'Every returned unit is on the shelf.'
+},es:{
+  title:'Devolver al estante',
+  sub:'Escanea el código del producto. Cada escaneo devuelve una unidad al estante. Aprobar una devolución no cambia el inventario.',
+  back:'Volver a devoluciones',
+  put:'Poner en el estante',
+  scanPh:'Escanear código',
+  waiting:'Esperando escaneo',
+  ready:'Escáner listo',
+  onshelf:'en el estante',
+  emptyList:'No hay devoluciones esperando el estante.',
+  open:'Abrir',
+  added:'1 unidad en el estante',
+  wrong_barcode:'Ese código no está en esta devolución.',
+  nothing_left:'No queda nada por poner en el estante de esta devolución.',
+  empty:'Escanea el código del producto.',
+  not_found:'Devolución no encontrada.',
+  failed:'No se pudo guardar. Intenta el escaneo de nuevo.',
+  allDone:'Todas las unidades devueltas están en el estante.'
+}};
+function tr(k){return (T[LANG]&&T[LANG][k])||T.en[k]||k}
+function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function applyLang(){
+  document.documentElement.lang=LANG; document.documentElement.dir='ltr';
+  document.getElementById('langBtn').textContent=(LANG==='en'?'ES':'EN');
+  document.getElementById('title').textContent=tr('title');
+  document.getElementById('sub').textContent=tr('sub');
+  document.getElementById('backLink').textContent=tr('back');
+  document.getElementById('goBtn').textContent=tr('put');
+  document.title=tr('title');
+  var ph=document.getElementById('scan'); if(ph) ph.placeholder=tr('scanPh');
+}
+function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);applyLang();paintMsg(); if(CASE_ID) loadCase(); else loadList();}
+var LAST={code:'',bad:false,extra:null};
+function showMsg(code, bad, extra){
+  LAST={code:code,bad:!!bad,extra:extra||null};
+  paintMsg();
+}
+function paintMsg(){
+  if(!LAST.code) return;
+  var el=document.getElementById('msg'); if(!el) return;
+  var text=tr(LAST.code);
+  var ex=LAST.extra;
+  if(ex && ex.name) text=tr('added')+' — '+ex.name+' ('+ex.restocked_qty+'/'+ex.returned_qty+')';
+  el.textContent=text; el.className='msg '+(LAST.bad?'bad':'good');
+}
+function whenLabel(s){return String(s||'').replace('T',' ').slice(0,16)}
+function focusScan(){var s=document.getElementById('scan'); if(s){try{s.focus()}catch(e){}}}
+function loadList(){
+  document.getElementById('dock').style.display='none';
+  fetch('/api/returns/to-shelf').then(function(r){return r.json()}).then(function(d){
+    var rows=d.returns||[];
+    if(!rows.length){document.getElementById('body').innerHTML='<div class="card muted">'+esc(tr('emptyList'))+'</div>';return}
+    document.getElementById('body').innerHTML='<div class="card">'+rows.map(function(c){
+      var sh=c.shelf||{restocked:0,returned:0};
+      var name=esc(c.customer_username||c.customer_name||('#'+c.id));
+      return '<div class="case"><div><b>#'+c.id+'</b> '+name+'<div class="muted">'+sh.restocked+'/'+sh.returned+' '+esc(tr('onshelf'))+' · <span class="st">'+esc(c.status||'')+'</span></div></div>'+
+        '<a href="/admin/returns/shelf/'+c.id+'">'+esc(tr('put'))+'</a></div>';
+    }).join('')+'</div>';
+  }).catch(function(){showMsg('failed',true)});
+}
+function renderCase(c){
+  var lines=(c.items||[]).map(function(it){
+    var got=+it.qty_received||0, done=+it.restocked_qty||0;
+    var evs=(c.restocks||[]).filter(function(ev){return ev.item_id===it.id}).map(function(ev){
+      return '<div class="who">'+esc(ev.restocked_by||'')+' · '+esc(whenLabel(ev.restocked_at))+'</div>';
+    }).join('');
+    return '<div class="line"><span>'+esc((it.sku||'')+' '+(it.product_name||''))+'</span><b>'+done+'/'+got+' '+esc(tr('onshelf'))+'</b></div>'+evs;
+  }).join('');
+  var sh=c.shelf||{restocked:0,returned:0};
+  var doneAll=sh.returned>0 && sh.restocked>=sh.returned;
+  document.getElementById('body').innerHTML=
+    '<div class="card"><div class="muted">#'+c.id+' · '+esc(c.status||'')+' · '+esc(c.customer_username||c.customer_name||'')+'</div>'+
+    (lines||'<div class="muted">—</div>')+
+    (doneAll?('<div class="msg good" style="display:block">'+esc(tr('allDone'))+'</div>'):'')+
+    '<label class="hint">'+esc(tr('waiting'))+'</label>'+
+    '<div class="scan"><span>🔳</span><input id="scan" autocomplete="off" autocorrect="off" spellcheck="false" inputmode="none" placeholder="'+esc(tr('scanPh'))+'"></div>'+
+    '<div class="hint">'+esc(tr('ready'))+'</div></div>';
+  document.getElementById('dock').style.display='block';
+  var inp=document.getElementById('scan');
+  inp.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();submitScan();}});
+  focusScan();
+}
+function loadCase(){
+  fetch('/api/returns/'+CASE_ID).then(function(r){return r.json()}).then(function(d){
+    if(!d.ok){showMsg('not_found',true);document.getElementById('body').innerHTML='';document.getElementById('dock').style.display='none';return}
+    renderCase(d.case);
+  }).catch(function(){showMsg('failed',true)});
+}
+var BUSY=false;
+function submitScan(){
+  if(BUSY) return;
+  var inp=document.getElementById('scan'); if(!inp) return;
+  var code=(inp.value||'').trim();
+  if(!code){showMsg('empty',true);focusScan();return}
+  BUSY=true;
+  fetch('/api/returns/'+CASE_ID+'/shelf',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({barcode:code})})
+    .then(function(r){return r.json()}).then(function(d){
+      BUSY=false; inp.value='';
+      if(d.ok){showMsg('added',false,d);loadCase();}
+      else{showMsg(d.code||'failed',true);focusScan();}
+    }).catch(function(){BUSY=false;showMsg('failed',true);focusScan();});
+}
+document.getElementById('langBtn').onclick=toggleLang;
+document.getElementById('goBtn').onclick=submitScan;
+applyLang();
+if(CASE_ID) loadCase(); else loadList();
 </script>
 </body></html>'''
 
