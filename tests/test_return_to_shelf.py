@@ -61,7 +61,14 @@ def test_approving_a_return_does_not_change_stock(appmod, client, monkeypatch):
     assert d["ok"]
     monkeypatch.setenv("RETURNS_AI_KEY", "secret-ai-key")
     ai = A.app.test_client()
-    ai_r = ai.patch("/api/returns/%d" % cid, json={"decision": "restock", "status": "decided"},
+    # The AI key used to set decision itself. That is now refused. The proposal
+    # it writes instead must not move stock either — only a shelf scan does.
+    denied = ai.patch("/api/returns/%d" % cid, json={"decision": "restock", "status": "decided"},
+                      headers={"Authorization": "Bearer secret-ai-key"})
+    assert denied.status_code == 403
+    ai_r = ai.patch("/api/returns/%d" % cid, json={"ai_decision": "restock",
+                                                  "ai_decision_reason": "sealed",
+                                                  "status": "decided"},
                     headers={"Authorization": "Bearer secret-ai-key"}).get_json()
     assert ai_r["ok"]
     # Discard and reship marks are not inventory either.
