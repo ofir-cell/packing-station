@@ -89,7 +89,7 @@ def test_rendered_pages_meet_the_design_standards(client, appmod):
     _session(client, appmod, "admin", "admin")
     pages = [
         "/home",
-        "/dashboard",
+        "/now",
         "/admin/inventory",
         "/pick",
         "/admin/returns",
