@@ -29,7 +29,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
     LOGIN_HTML, STATION_HTML, WORKER_HTML, DASH_HTML, USERS_HTML,
     ANALYTICS_HTML, GIVEAWAY_DASH_HTML, GIVEAWAY_DETAIL_HTML,
     BADGE_LOGIN_HTML, USERS_BADGES_HTML,
-    ME_HTML, LEADERBOARD_HTML, HOME_HTML, DOCUMENTS_HTML, WELCOME_HTML,
+    ME_HTML, LEADERBOARD_HTML, HOME_HTML, NOW_HTML, DOCUMENTS_HTML, WELCOME_HTML,
     ONBOARDING_HTML, ANNOUNCEMENTS_HTML,
     CUSTOMERS_HTML, SHIPMENTS_ADMIN_HTML, SKU_LOOKUP_HTML, REPRINT_HTML, SHOWS_HTML, PICK_HTML,
     ISSUES_HTML, CLEANUP_HTML, SHIPPING_STATUS_HTML, PERMISSIONS_HTML, ACCESS_HTML,
@@ -2073,7 +2073,7 @@ def org_get(org_id):
     c.close()
     return dict(row) if row else {"org_id": org_id or DEFAULT_ORG,
         "company_name": (org_id or DEFAULT_ORG), "brand_mark": (org_id or "BRAND")[:12].upper(),
-        "brand_sub": "Employee Hub", "brand_color": "#4f46e5", "logo_url": ""}
+        "brand_sub": "Employee Hub", "brand_color": "#d9748f", "logo_url": ""}
 
 # ── PLANS / BILLING ───────────────────────────────────────────────────────────
 # Sales-led: a prospect leaves details, sales talks to them, then a super-admin opens
@@ -2172,7 +2172,7 @@ def org_is_active(org_id):
 def brand_for_session(org_id):
     """Shape an org's branding for session['brand'] (consumed by templates._brand)."""
     if org_id==PLATFORM_ORG:
-        return {"mark":"LiveOpsHub","sub":"Platform","color":"#6366f1","logo_url":"",
+        return {"mark":"LiveOpsHub","sub":"Platform","color":"#d9748f","logo_url":"",
                 "company":"LiveOpsHub","org_id":PLATFORM_ORG}
     o = org_get(org_id)
     # Fallbacks are derived from the tenant's OWN company name — never another
@@ -2180,7 +2180,7 @@ def brand_for_session(org_id):
     _co = o.get("company_name") or (org_id or DEFAULT_ORG)
     return {"mark": o.get("brand_mark") or _co[:12].upper(),
             "sub": o.get("brand_sub") or "Employee Hub",
-            "color": o.get("brand_color") or "#4f46e5",
+            "color": o.get("brand_color") or "#d9748f",
             "logo_url": o.get("logo_url") or "",
             "company": _co,
             "org_id": o.get("org_id") or DEFAULT_ORG}
@@ -4199,13 +4199,26 @@ def _page_access_gate():
     try:
         if "user" not in session: return
         role=session.get("role","")
-        if not role or role=="superadmin": return
+        g.classic_menu=_classic_menu_pref() if role and role!="superadmin" else True
+        if not role or role=="superadmin":
+            g.route_pages=set()
+            return
         p=request.path or "/"
         if p.startswith(("/static/","/guide-asset/","/api/")): return
         org=session.get("org",DEFAULT_ORG)
         roles=session_roles()
-        # Nav visibility (cycle-76): a page shows if ANY of the user's roles may open it (default OR grant, minus block).
+        # Nav visibility follows the route's own role check, plus an explicit grant,
+        # minus an explicit deny. Managers see the admin screens req_role already opens.
+        route_ok=set()
+        for (k,u,l,grp) in PAGES:
+            if _route_visible(roles, k, u, org):
+                route_ok.add(k)
+        route_ok.add("now")
+        g.route_pages=route_ok
         allowed=set(k for (k,u,l,grp) in PAGES if any(_page_allowed(r,k,org) for r in roles))
+        allowed |= route_ok
+        if roles:
+            allowed=set(k for k in allowed if not all(_page_denied(r,k,org) for r in roles))
         g.allowed_pages=allowed
         g.blocked_pages=set(k for (k,u,l,grp) in PAGES if k not in allowed)
         # Route 403 is DENY-ONLY: block a direct hit only when the screen is explicitly denied for
@@ -4258,7 +4271,7 @@ _BROADCAST_SHIM=("<script>(function(){if(window.__bcastOn)return;window.__bcastO
     "ov.style.display='flex';try{if(navigator.vibrate)navigator.vibrate([200,100,200]);}catch(e){}};"
     "var seen=0;try{seen=parseInt(localStorage.getItem('bcastSeen')||'0',10)||0;}catch(e){}"
     "function pop(b){var ov=document.createElement('div');var secs=10;"
-    "ov.style.cssText='position:fixed;inset:0;z-index:2147483645;background:rgba(79,70,229,.97);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px';"
+    "ov.style.cssText='position:fixed;inset:0;z-index:2147483645;background:rgba(191,74,105,.97);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px';"
     "ov.innerHTML='<div style=\"font-size:46px\">\\uD83D\\uDCE3</div><div style=\"font-size:24px;font-weight:900;line-height:1.3;margin:10px 0 14px;max-width:720px\">'+be(b.message)+'</div>'"
     "+'<div style=\"font-size:13px;opacity:.85;font-weight:700\">\\u2014 '+be(b.created_by||'')+'</div>'"
     "+'<div id=\"_bcSecs\" style=\"margin-top:18px;font-size:12px;opacity:.7;font-weight:800;letter-spacing:1px\">closing in '+secs+'s\\u2026</div>';"
@@ -4297,8 +4310,8 @@ def _security_headers(resp):
         "default-src 'self'; "
         # one pinned file only: the 2FA enrollment QR code (ME_HTML) — without it the QR never renders
         "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; "
         "img-src 'self' data: blob: https:; "
         "media-src 'self' blob: https:; "
         "connect-src 'self' https:; "
@@ -4421,7 +4434,11 @@ _MANAGER_BLOCK_PREFIXES = ("/billing", "/api/billing", "/setup", "/api/setup",
                            "/api/audit-log", "/admin/audit", "/api/profit", "/admin/profit",
                            "/admin/settings", "/admin/data-check", "/admin/hosts",
                            "/api/commission-config", "/api/host-override", "/api/weight-config",
-                           "/api/equipment", "/api/admin")
+                           "/api/equipment", "/api/admin",
+                           # Pages whose APIs are admin-only. The HTML routes used to elevate a
+                           # manager, then the page crashed parsing the text "Access denied".
+                           "/users", "/admin/permissions", "/admin/equipment",
+                           "/admin/access", "/admin/api-keys")
 def _manager_blocked(path):
     p = path or ""
     return any(p == bp or p.startswith(bp + "/") or p == bp for bp in _MANAGER_BLOCK_PREFIXES) \
@@ -4857,6 +4874,141 @@ def home_page():
         .replace("__NAVBAR__", _navbar("home"))
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
+_NOW_HUMAN_TICKETS = ("new", "ai_ready", "customer_replied", "needs_owner")
+
+def _shelf_waiting_count(c):
+    """Count returns that still have units off the shelf. The endpoint lives on
+    preview/dec9; on main the route is absent and this returns None so the card is omitted."""
+    try:
+        if not any(r.rule == "/api/returns/to-shelf" for r in app.url_map.iter_rules()):
+            return None
+        row = c.execute("""SELECT COUNT(*) n FROM return_cases
+            WHERE COALESCE(voided,0)=0 AND EXISTS (
+              SELECT 1 FROM return_items i
+              WHERE i.case_id=return_cases.id
+                AND COALESCE(i.qty_received,0) > COALESCE(i.restocked_qty,0))""").fetchone()
+        return int(row["n"] or 0)
+    except Exception:
+        return None
+
+def _now_snapshot():
+    """Read-only counts for the Now queue. No writes, no new status rules."""
+    roles = set(session_roles())
+    org = session.get("org", DEFAULT_ORG)
+    def can(key):
+        url = _PATH_TO_PAGE.get(key) if False else ""
+        for k, u, l, grp in PAGES:
+            if k == key:
+                url = u
+                break
+        return _route_visible(list(roles), key, url, org)
+    c = sdb()
+    pick = pack = hold = 0
+    boxes = []
+    tickets = 0
+    low = 0
+    shelf = None
+    try:
+        pick = c.execute("SELECT COUNT(*) n FROM shipments WHERE status='pending' AND COALESCE(hold,0)=0").fetchone()["n"] or 0
+        pack = c.execute("SELECT COUNT(*) n FROM shipments WHERE status='picked' AND COALESCE(hold,0)=0").fetchone()["n"] or 0
+        hold = c.execute("SELECT COUNT(*) n FROM shipments WHERE COALESCE(hold,0)=1").fetchone()["n"] or 0
+    except Exception:
+        pass
+    try:
+        boxes = [dict(r) for r in c.execute("""
+            SELECT s.shipment_id, s.tracking_code, s.buyer_name, e.actor
+            FROM order_events e
+            JOIN shipments s ON s.shipment_id=e.shipment_id
+            WHERE e.action='pack_started'
+              AND COALESCE(s.packed_at,'')=''
+              AND COALESCE(s.status,'') NOT IN ('packed','shipped','cancelled','giveaway')
+              AND e.id=(SELECT MAX(e2.id) FROM order_events e2
+                        WHERE e2.shipment_id=e.shipment_id AND e2.action='pack_started')
+            ORDER BY e.actor, e.at DESC LIMIT 40""").fetchall()]
+    except Exception:
+        boxes = []
+    shelf = _shelf_waiting_count(c)
+    try:
+        tickets = c.execute(
+            "SELECT COUNT(*) n FROM tickets WHERE COALESCE(voided,0)=0 AND status IN (%s)"
+            % ",".join("?" * len(_NOW_HUMAN_TICKETS)), _NOW_HUMAN_TICKETS).fetchone()["n"] or 0
+    except Exception:
+        tickets = 0
+    try:
+        low = c.execute("""SELECT COUNT(*) n FROM products
+            WHERE (COALESCE(reorder_point,0)>0 AND COALESCE(on_hand,0)<=reorder_point) OR COALESCE(on_hand,0)<0""").fetchone()["n"] or 0
+    except Exception:
+        low = 0
+    c.close()
+    floor = roles & {"admin", "manager", "cs"}
+    worker_only = (not floor) and bool(roles & {"worker", "picker"})
+    if worker_only:
+        me = session.get("name") or session.get("user") or ""
+        boxes = [b for b in boxes if (b.get("actor") or "") == me]
+    cards = []
+    def card(href, key, label, count, dkey, detail):
+        cards.append('<a class="now-card" href="%s"><span class="now-k" data-i18n="%s">%s</span>'
+                     '<b class="now-n">%s</b><span class="now-d" data-i18n="%s">%s</span></a>'
+                     % (esc(href), key, esc(label), int(count or 0), dkey, esc(detail)))
+    if can("shipments") or can("pick"):
+        href = "/admin/shipments" if can("shipments") else "/pick"
+        card(href, "now_pick", "Waiting to pick", pick, "now_pick_d", "Orders not picked yet")
+    if can("shipments") or worker_only or can("pack"):
+        href = "/admin/shipments" if can("shipments") else "/"
+        card(href, "now_pack", "Waiting to pack", pack, "now_pack_d", "Picked, not packed yet")
+    if can("control"):
+        card("/admin/control", "now_hold", "On hold", hold, "now_hold_d", "Orders a manager stopped")
+    if floor or worker_only:
+        href = "/admin/shipments" if can("shipments") else "/"
+        if not boxes:
+            inner = '<p class="now-empty" data-i18n="now_boxes_empty">No open box right now</p>'
+        else:
+            by = {}
+            for b in boxes:
+                by.setdefault(b.get("actor") or "Unknown", []).append(b)
+            bits = []
+            for actor, rs in by.items():
+                lis = "".join('<li><span>%s</span><span>%s</span></li>' % (
+                    esc(r.get("tracking_code") or r.get("shipment_id")), esc(r.get("buyer_name") or "")) for r in rs[:8])
+                bits.append('<div class="now-worker"><b>%s</b><ul>%s</ul></div>' % (esc(actor), lis))
+            inner = "".join(bits)
+        cards.append('<section class="now-card now-wide"><div class="now-k" data-i18n="now_boxes">Open boxes</div>'
+                     '<p class="now-d" data-i18n="now_boxes_d">Packs started and not finished</p>%s'
+                     '<a class="now-go" href="%s" data-i18n="now_open">Open the list</a></section>'
+                     % (inner, esc(href)))
+    if shelf is not None and can("returns"):
+        card("/admin/returns", "now_shelf", "Back on the shelf", shelf, "now_shelf_d", "Returns waiting to be put away")
+    if can("cshub"):
+        card("/admin/cs", "now_tickets", "CS Hub", tickets, "now_tickets_d", "Tickets that need a person")
+    if can("inventory"):
+        card("/admin/inventory", "now_low", "Low stock", low, "now_low_d", "At or below the reorder point")
+    return "".join(cards)
+
+@app.route("/now")
+@req_login
+def now_page():
+    if session.get("role") == "superadmin":
+        return redirect("/admin/organizations")
+    return (NOW_HTML
+        .replace("__CARDS__", _now_snapshot())
+        .replace("__NAVBAR__", _navbar("now"))
+        .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
+
+@app.route("/api/me/menu", methods=["POST"])
+@req_login
+def api_me_menu():
+    """Per-user menu choice. classic true keeps the old sidebar."""
+    classic = bool((request.get_json(silent=True) or {}).get("classic"))
+    session["classic_menu"] = classic
+    u = session.get("user")
+    try:
+        with update_json(USERS_FILE) as users:
+            if u in users:
+                users[u]["classic_menu"] = classic
+    except Exception:
+        pass
+    return jsonify({"ok": True, "classic": classic})
+
 def _autodone_show(c, label, by="auto"):
     """Mark a show DONE automatically once there's nothing left to pack (no pending and
     no picked-but-unpacked orders). Idempotent; no-op if the show is empty or still has work."""
@@ -5096,10 +5248,9 @@ def pack_start():
     return redirect("/")
 
 @app.route("/dashboard")
-@req_role("admin","cs")
 def dashboard():
-    disp="flex" if session.get("role")=="admin" else "none"
-    return DASH_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__ADMIN_VIS__",disp).replace("__NAVBAR__",_navbar("dash")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
+    """Search Recordings moved to Packing Videos. Old bookmarks redirect."""
+    return redirect("/admin/videos", code=301)
 
 @app.route("/users")
 @req_role("admin")
@@ -7443,7 +7594,7 @@ def api_customers_search():
 _SEARCH_PAGES = [
     # (title, sub, icon, url, keywords, admin_only)
     ("Home", "Dashboard", "🏠", "/home", "home dashboard start", False),
-    ("Operations", "Orders, packing, giveaways", "📦", "/operations", "operations orders packing pack ship board", False),
+    ("Now", "What needs attention", "🏠", "/now", "now home today queue attention", False),
     ("Shipments", "All orders & packing status", "📦", "/admin/shipments", "shipments orders packages tracking packing", False),
     ("Shows", "Live shows & imports", "🎬", "/admin/shows", "shows live import csv", False),
     ("Customers", "Buyer profiles & history", "🧑", "/customers", "customers buyers clients", False),
@@ -7492,15 +7643,21 @@ def api_global_search():
 
     if len(ql) >= 2:
         c = sdb(org)
-        # 2) Orders / tracking — match tracking, shipment id, buyer, recipient
+        # 2) Orders — order id, tracking, shipment id, customer name
         try:
             orders = c.execute("""
-                SELECT shipment_id, tracking_code, buyer_username, buyer_name, status, import_label
-                FROM shipments
-                WHERE LOWER(tracking_code) LIKE ? OR LOWER(shipment_id) LIKE ?
-                   OR LOWER(buyer_username) LIKE ? OR LOWER(buyer_name) LIKE ?
-                ORDER BY imported_at DESC LIMIT 6
-            """, (like, like, like, like)).fetchall()
+                SELECT s.shipment_id, s.tracking_code, s.buyer_username, s.buyer_name, s.status, s.import_label,
+                       MAX(i.order_id) AS order_id
+                FROM shipments s
+                LEFT JOIN shipment_items i ON i.shipment_id=s.shipment_id
+                WHERE LOWER(COALESCE(s.tracking_code,'')) LIKE ?
+                   OR LOWER(COALESCE(s.shipment_id,'')) LIKE ?
+                   OR LOWER(COALESCE(s.buyer_username,'')) LIKE ?
+                   OR LOWER(COALESCE(s.buyer_name,'')) LIKE ?
+                   OR LOWER(COALESCE(i.order_id,'')) LIKE ?
+                GROUP BY s.shipment_id
+                ORDER BY MAX(s.imported_at) DESC LIMIT 6
+            """, (like, like, like, like, like)).fetchall()
         except Exception:
             orders = []
         if orders:
@@ -7508,8 +7665,10 @@ def api_global_search():
             for o in orders:
                 o = dict(o)
                 who = o.get("buyer_name") or o.get("buyer_username") or "Order"
+                if o.get("order_id") and ql in (o.get("order_id") or "").lower():
+                    who = o.get("order_id")
                 sub = " · ".join(x for x in [o.get("import_label"), (o.get("status") or "").title(),
-                                             (o.get("tracking_code") or "")[:22]] if x)
+                                             o.get("order_id"), (o.get("tracking_code") or "")[:22]] if x)
                 url = ("/customers?u=" + o["buyer_username"]) if o.get("buyer_username") else "/admin/shipments"
                 items.append({"title": who, "sub": sub, "icon": "📦", "url": url})
             groups.append({"type": "orders", "label": "Orders", "items": items})
@@ -7532,15 +7691,44 @@ def api_global_search():
 
         # 4) Products / SKU
         try:
-            prods = c.execute("""SELECT sku, name FROM products
-                                 WHERE LOWER(sku) LIKE ? OR LOWER(name) LIKE ?
-                                 ORDER BY name LIMIT 6""", (like, like)).fetchall()
+            prods = c.execute("""SELECT sku, name, barcode FROM products
+                                 WHERE LOWER(COALESCE(sku,'')) LIKE ? OR LOWER(COALESCE(name,'')) LIKE ?
+                                    OR LOWER(COALESCE(barcode,'')) LIKE ?
+                                 ORDER BY name LIMIT 6""", (like, like, like)).fetchall()
         except Exception:
             prods = []
-        if prods:
-            items = [{"title": (dict(p).get("name") or p["sku"]), "sub": "SKU " + (p["sku"] or ""),
-                      "icon": "🏷️", "url": "/inventory?focus=" + (p["sku"] or "")} for p in prods]
+        # Product rows open Inventory. Skip them for a role that route would turn away
+        # (customer service can search orders and returns, not the catalog editor).
+        roles = list(session.get("roles") or [session.get("role")])
+        if prods and _route_visible(roles, "inventory", "/admin/inventory", org):
+            items = [{"title": (dict(p).get("name") or p["sku"]),
+                      "sub": "SKU " + (p["sku"] or "") + ((" · " + p["barcode"]) if p["barcode"] else ""),
+                      "icon": "🏷️", "url": "/admin/inventory"} for p in prods]
             groups.append({"type": "products", "label": "Products", "items": items})
+
+        # Returns — tracking, order number, customer name. Same org database as the rest.
+        try:
+            rets = c.execute("""
+                SELECT id, tracking_in, customer_name, customer_username, order_id, platform_order_no, status
+                FROM return_cases
+                WHERE COALESCE(voided,0)=0 AND (
+                    LOWER(COALESCE(tracking_in,'')) LIKE ?
+                    OR LOWER(COALESCE(order_id,'')) LIKE ?
+                    OR LOWER(COALESCE(platform_order_no,'')) LIKE ?
+                    OR LOWER(COALESCE(customer_name,'')) LIKE ?
+                    OR LOWER(COALESCE(customer_username,'')) LIKE ?)
+                ORDER BY id DESC LIMIT 6
+            """, (like, like, like, like, like)).fetchall()
+        except Exception:
+            rets = []
+        if rets:
+            items = []
+            for r in rets:
+                r = dict(r)
+                title = r.get("customer_name") or r.get("customer_username") or ("Return #%s" % r["id"])
+                sub = " · ".join(x for x in [r.get("status"), r.get("order_id") or r.get("platform_order_no"), r.get("tracking_in")] if x)
+                items.append({"title": title, "sub": sub, "icon": "↩", "url": "/admin/returns"})
+            groups.append({"type": "returns", "label": "Returns", "items": items})
 
         # 5) Shows (distinct import labels)
         try:
@@ -8677,6 +8865,92 @@ _API_ADMIN_PAGE = {"/api/users":"users","/api/permissions":"permissions","/api/b
 # so they're no longer here; the admin is always allowed everything, so the owner can't be locked out.
 _PAGE_NEVER_BLOCK = set(PAGE_ALWAYS)
 _PATH_TO_PAGE = {url: key for (key, url, label, grp) in PAGES}
+# Roles named on each screen's @req_role. "login" means any signed-in user.
+# A manager also sees a screen whose route lists admin, unless the path is manager-blocked.
+PAGE_ROUTE_ROLES = {
+    "live": {"admin","cs","worker","picker","host"},
+    "matchlog": {"admin","cs"},
+    "scanit": {"admin","cs","host","manager"},
+    "preshow": {"admin","cs","worker","picker"},
+    "pack": {"worker","picker"},
+    "pick": {"picker","worker","admin","cs"},
+    "shows": {"admin","cs"},
+    "combine": {"admin","cs"},
+    "tiktok": {"admin"},
+    "shipments": {"admin","cs"},
+    "shipstatus": {"admin","cs"},
+    "track": {"admin","cs","manager","worker","picker"},
+    "cleanup": {"admin","cs","worker","picker"},
+    "issues": {"admin","cs"},
+    "giveaway": {"admin","cs"},
+    "inbound": {"admin","cs"},
+    "customers": {"admin","cs"},
+    "videos": {"admin","cs"},
+    "returns": {"admin","cs","worker","picker","manager"},
+    "cshub": {"admin","cs","manager"},
+    "control": {"admin","manager","cs"},
+    "inventory": {"admin"},
+    "productcleanup": {"admin","cs"},
+    "purchasing": {"admin","cs","manager"},
+    "sku_lookup": {"admin","cs"},
+    "reprint": {"admin","cs","manager","worker","picker"},
+    "stocktake": {"admin","cs"},
+    "packer": {"admin","cs"},
+    "hosts": {"admin"},
+    "profit": {"admin"},
+    "geo": {"admin","cs"},
+    "analytics": {"admin","cs"},
+    "repeat": {"admin","cs"},
+    "hires": {"admin","cs"},
+    "equipment": {"admin","cs"},
+    "guides": {"login"},
+    "support": {"admin","cs"},
+    "leaderboard": {"login"},
+    "users": {"admin"},
+    "badges": {"admin"},
+    "setup": {"admin"},
+    "settings": {"admin"},
+    "permissions": {"admin"},
+    "access": {"admin"},
+    "apikeys": {"admin"},
+    "audit": {"admin"},
+    "datacheck": {"admin"},
+}
+
+def _classic_menu_pref():
+    """New menu is the default for admin and manager. Everyone else keeps the
+    classic sidebar until they opt in. A saved per-user flag wins over the default."""
+    flag = session.get("classic_menu", None)
+    if flag is True or flag is False:
+        return bool(flag)
+    try:
+        rec = (ldj(USERS_FILE) or {}).get(session.get("user")) or {}
+        if "classic_menu" in rec:
+            return bool(rec["classic_menu"])
+    except Exception:
+        pass
+    roles = set(session_roles())
+    return not (("admin" in roles) or ("manager" in roles))
+
+def _route_visible(roles, key, url, org):
+    """Would this user get past @req_role for this screen, and not an explicit deny?"""
+    roles = [r for r in (roles or []) if r]
+    if not roles:
+        return False
+    if all(_page_denied(r, key, org) for r in roles):
+        return False
+    if "admin" in roles:
+        return True
+    rr = PAGE_ROUTE_ROLES.get(key) or set()
+    if "login" in rr:
+        return True
+    if any(r in rr for r in roles):
+        return True
+    if "manager" in roles and "admin" in rr and not _manager_blocked(url):
+        return True
+    if any(_page_granted(r, key, org) for r in roles):
+        return True
+    return False
 
 def _access(org=None):
     """This org's access config: {'roles': {custom_key:{base,label}}, 'blocked': {role_key:[pages]}}.
@@ -12113,7 +12387,7 @@ OPS_GROUPS = [
         ("🔢", "Stock Take", "Count & reconcile stock", "/admin/stocktake", False),
         ("🧹", "Table Cleanup", "Clear tables between shows", "/admin/cleanup", False),
         ("🚧", "Picking / Packing Issues", "Flagged / unresolved orders", "/admin/issues", False),
-        ("🎥", "Search Recordings", "Find a packing video", "/dashboard", False),
+        ("🎥", "Packing Videos", "Find a packing video", "/admin/videos", False),
         ("🔎", "Customer Lookup", "Orders & history by buyer", "/customers", False),
         ("🔁", "Repeat Customers", "Returning buyers & loyalty", "/admin/repeat-customers", False),
     ]),
@@ -12147,15 +12421,9 @@ def _render_operations(role):
     return tabs_html, panels_html
 
 @app.route("/operations")
-@req_role("admin", "cs")
 def operations_page():
-    tabs, panels = _render_operations(session.get("role", ""))
-    return (OPERATIONS_HTML
-        .replace("__NAME__", esc(session.get("name", "")))
-        .replace("__NAVBAR__", _navbar("operations"))
-        .replace("__NAVBAR_CSS__", _NAVBAR_CSS)
-        .replace("__OPS_TABS__", tabs)
-        .replace("__OPS_PANELS__", panels))
+    """Operations hub moved to the Now queue."""
+    return redirect("/now", code=301)
 
 @app.route("/admin/settings")
 @req_role("admin")
@@ -12187,14 +12455,14 @@ def equipment_page():
     return EQUIPMENT_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__NAVBAR__",_navbar("equipment")).replace("__NAVBAR_CSS__",_NAVBAR_CSS).replace("__ROLE__",session.get("role",""))
 
 @app.route("/admin/live")
-@req_role("admin","cs","worker","picker")
+@req_role("admin","cs","worker","picker","host")
 def live_page():
     return LIVE_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__NAVBAR__",_navbar("live")).replace("__NAVBAR_CSS__",_NAVBAR_CSS).replace("__ROLE__",session.get("role",""))
 
 @app.route("/admin/match-live")
-@req_role("admin","cs","worker","picker","host")
 def match_live_page():
-    return LIVE_MATCH_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__NAVBAR__",_navbar("matchlive")).replace("__NAVBAR_CSS__",_NAVBAR_CSS).replace("__ROLE__",session.get("role",""))
+    """Live Match moved into Live mode. /api/live/match stays."""
+    return redirect("/admin/live", code=301)
 
 @app.route("/admin/match-log")
 @req_role("admin","cs")
@@ -12332,11 +12600,9 @@ def api_picker_analytics():
                     "shift":_worker_shift_days(picker,frm,to)})
 
 @app.route("/admin/picker-analytics")
-@req_role("admin","cs")
 def picker_analytics_page():
-    # Picker + Packer analytics were merged into one "Warehouse Analytics" screen.
-    # Keep this route alive so old links/bookmarks land on the unified page.
-    return redirect("/admin/packer-analytics")
+    """Picker analytics lives on Warehouse Analytics. /api/picker-analytics stays."""
+    return redirect("/admin/packer-analytics", code=301)
 
 # ── REPEAT CUSTOMERS — buyers with more than one order ──
 @app.route("/api/repeat-customers")
@@ -12394,7 +12660,7 @@ def api_org_branding_set():
     sub = _clean_name(d.get("brand_sub"), 40)
     color = (d.get("brand_color") or "").strip()
     logo = (d.get("logo_url") or "").strip()
-    if not re.match(r'^#[0-9a-fA-F]{6}$', color): color = "#4f46e5"
+    if not re.match(r'^#[0-9a-fA-F]{6}$', color): color = "#d9748f"
     # Only allow https logo URLs (or empty) to avoid mixed-content / javascript: URIs.
     if logo and not re.match(r'^https://', logo): logo = ""
     if len(logo) > 500: logo = logo[:500]
@@ -12816,7 +13082,7 @@ def admin_employee_card(username):
     users=ldj(USERS_FILE)
     info=users.get(u)
     if not info or info.get("org",DEFAULT_ORG)!=session.get("org",DEFAULT_ORG):
-        return _tt_page("User not found","No user '"+esc(u)+"'.<br><br><a href='/users' style='color:#4f46e5;font-weight:700'>← Back to Users</a>"),404
+        return _tt_page("User not found","No user '"+esc(u)+"'.<br><br><a href='/users' style='color:#bf4a69;font-weight:700'>← Back to Users</a>"),404
     name=info.get("name") or u
     roles=[info.get("role")]+list(info.get("extra_roles") or [])
     role_html="".join("<span class='rb'>"+esc(role_label(r))+"</span>" for r in roles if r)
@@ -12838,15 +13104,15 @@ def admin_employee_card(username):
 .wrap{max-width:760px;margin:0 auto;padding:20px 16px 80px}.bk{color:#6b7280;font-size:13px;text-decoration:none}
 .card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:22px;margin-top:12px;box-shadow:0 2px 10px rgba(20,27,38,.05)}
 .hd{display:flex;align-items:center;gap:16px}
-.av{width:66px;height:66px;border-radius:16px;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800}
+.av{width:66px;height:66px;border-radius:16px;background:#bf4a69;color:#fff;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800}
 .nm{font-size:22px;font-weight:800}.un{color:#9aa1ab;font-size:14px}
-.rb{display:inline-block;background:#eef2ff;color:#4338ca;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;margin:6px 6px 0 0}
+.rb{display:inline-block;background:#fdecef;color:#8e3450;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;margin:6px 6px 0 0}
 .meta{display:flex;gap:22px;flex-wrap:wrap;margin-top:14px;color:#6b7280;font-size:13px}.meta b{color:#1a2130}
 .sts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:16px}
-.st{background:#f8f9fc;border-radius:12px;padding:16px;text-align:center}.sv{font-size:28px;font-weight:800}.sl{font-size:12px;color:#6b7280;margin-top:3px}.ss{font-size:11px;color:#9aa1ab}
-.cta{display:inline-block;margin-top:18px;background:#4f46e5;color:#fff;padding:12px 18px;border-radius:12px;font-weight:700;text-decoration:none}
+.st{background:#f8f9fc;border-radius:12px;padding:16px;text-align:center}.sv{font-size:28px;font-weight:800}.sl{font-size:12px;color:#6b7280;margin-top:3px}.ss{font-size:12px;color:#9aa1ab}
+.cta{display:inline-block;margin-top:18px;background:#bf4a69;color:#fff;padding:12px 18px;border-radius:12px;font-weight:700;text-decoration:none}
 .nohire{margin-top:18px;color:#9aa1ab;font-size:13px}
-.acts{margin-top:18px;display:flex;gap:10px;flex-wrap:wrap}.acts a{font-size:13px;font-weight:700;color:#4f46e5;text-decoration:none;border:1px solid #ddd6fe;border-radius:10px;padding:9px 14px}
+.acts{margin-top:18px;display:flex;gap:10px;flex-wrap:wrap}.acts a{font-size:13px;font-weight:700;color:#bf4a69;text-decoration:none;border:1px solid #f3c3d0;border-radius:10px;padding:9px 14px}
 </style></head><body>__NAVBAR__
 <div class="wrap">
 <a class="bk" href="/users">← Back to Users</a>
@@ -12925,7 +13191,7 @@ def _equipment_email_html(stations, pullers):
     for it in eq["items"]:
         qty='<b>%d×</b> '%it["qty"]
         if it["link"]:
-            name='<a href="%s" style="color:#4f46e5;font-weight:700;text-decoration:none">%s %s →</a>'%(esc(it["link"]),it["emoji"],esc(it["name"]))
+            name='<a href="%s" style="color:#bf4a69;font-weight:700;text-decoration:none">%s %s →</a>'%(esc(it["link"]),it["emoji"],esc(it["name"]))
         else:
             name='%s <b>%s</b>'%(it["emoji"],esc(it["name"]))
         rows+=('<tr><td style="padding:8px 0;font-size:14px;color:#1a2130">%s%s'
@@ -12944,18 +13210,18 @@ def _send_tenant_welcome(to_email, company, contact_name, admin_user, admin_pw, 
     first = (contact_name or "").split()[0] if contact_name else "there"
     subject = "Your %s workspace is ready 🎉" % (company or "LiveOpsHub")
     html = ("""<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:520px;margin:0 auto;background:#f5f3ff;padding:24px;border-radius:16px">
-  <div style="text-align:center;font-weight:900;color:#4f46e5;font-size:20px;letter-spacing:.5px;margin-bottom:6px">LiveOpsHub</div>
+  <div style="text-align:center;font-weight:900;color:#bf4a69;font-size:20px;letter-spacing:.5px;margin-bottom:6px">LiveOpsHub</div>
   <div style="background:#fff;border-radius:14px;padding:26px">
     <h2 style="margin:0 0 10px;color:#141b26">Welcome, %s! 🎉</h2>
     <p style="font-size:15px;color:#3a4252;line-height:1.6;margin:0 0 18px">Your <b>%s</b> workspace is set up and ready. Here are your login details — please sign in and change your password right away.</p>
     <div style="background:#f8fafc;border:1px solid #e4e7ec;border-radius:12px;padding:16px;font-size:14px;color:#1a2130;line-height:2">
       <div>Username: <b>%s</b></div>
-      <div>Temporary password: <b style="font-family:monospace;background:#eef2ff;padding:2px 8px;border-radius:6px">%s</b></div>
+      <div>Temporary password: <b style="font-family:monospace;background:#fdecef;padding:2px 8px;border-radius:6px">%s</b></div>
     </div>
     <div style="text-align:center;margin:22px 0 8px">
-      <a href="%s" style="background:#4f46e5;color:#fff;text-decoration:none;font-weight:800;font-size:15px;padding:14px 34px;border-radius:12px;display:inline-block">Log in to your workspace →</a>
+      <a href="%s" style="background:#bf4a69;color:#fff;text-decoration:none;font-weight:800;font-size:15px;padding:14px 34px;border-radius:12px;display:inline-block">Log in to your workspace →</a>
     </div>
-    <p style="font-size:12px;color:#94a3b8;text-align:center;margin:12px 0 0">If the button doesn't work, open: <a href="%s" style="color:#6366f1">%s</a></p>
+    <p style="font-size:12px;color:#94a3b8;text-align:center;margin:12px 0 0">If the button doesn't work, open: <a href="%s" style="color:#bf4a69">%s</a></p>
   </div>
   %s
 </div>""" % (esc(first), esc(company or "your"), esc(admin_user), esc(admin_pw),
@@ -12976,7 +13242,7 @@ def _send_hire_invite(to_email, full_name, invite_url, lang="en"):
     Returns (ok, error). Bilingual (en/es). Uses the tenant's brand name + colour."""
     b=session.get("brand") or {}
     company=b.get("company") or b.get("mark") or "our team"
-    color=b.get("color") or "#4f46e5"
+    color=b.get("color") or "#d9748f"
     first=(full_name or "").split()[0] if full_name else ("there" if lang!="es" else "")
     if lang=="es":
         subject="¡Bienvenido/a a %s! 🎉"%company
@@ -13012,7 +13278,7 @@ def _send_hire_invite(to_email, full_name, invite_url, lang="en"):
       <h1 style="margin:0 0 10px;font-size:24px;font-weight:800;color:#3a2b28">%s</h1>
       <p style="margin:0 0 20px;font-size:15px;line-height:1.65;color:#6b5b56">%s</p>
       <div style="background:#fdf2ec;border-radius:14px;padding:16px 18px;margin:0 0 24px">
-        <div style="font-size:11px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:%s;margin-bottom:6px">%s</div>
+        <div style="font-size:12px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:%s;margin-bottom:6px">%s</div>
         %s
       </div>
       <div style="text-align:center;margin:8px 0 22px">
@@ -16785,7 +17051,7 @@ def _label_print_page(url, title="Shipping label", subtitle=""):
 body{margin:0;background:#0c0f16;color:#e4e8f1;font-family:-apple-system,'Segoe UI',sans-serif}
 .bar{display:flex;gap:14px;align-items:center;justify-content:center;padding:16px;flex-wrap:wrap}
 .bar .ttl{font-weight:800}.trk{font-family:monospace;color:#a5b4fc}
-.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff}
+.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:#bf4a69;color:#fff}
 .sheet{width:4in;height:6in;margin:10px auto 30px;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:4px}
 .sheet img{max-width:100%;max-height:100%;display:block}
 .sheet iframe{width:4in;height:6in;border:0}
@@ -16811,7 +17077,7 @@ def _multi_label_print_page(items, title="Shipping labels"):
 *{box-sizing:border-box}
 body{margin:0;background:#0c0f16;color:#e4e8f1;font-family:-apple-system,'Segoe UI',sans-serif}
 .bar{position:sticky;top:0;display:flex;gap:14px;align-items:center;justify-content:center;padding:16px;background:#0c0f16;border-bottom:1px solid rgba(255,255,255,.08)}
-.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff}
+.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:#bf4a69;color:#fff}
 .sheet{width:4in;height:6in;margin:14px auto;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:4px;page-break-after:always}
 .sheet img{max-width:100%;max-height:100%;display:block}
 .sheet iframe{width:4in;height:6in;border:0}
@@ -16882,7 +17148,7 @@ body{margin:0;background:#0c0f16;color:#e4e8f1;font-family:-apple-system,'Segoe 
 .bar{display:flex;gap:12px;align-items:center;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.08)}
 .bar .ttl{font-weight:800;margin-right:auto}
 .btn{border:none;border-radius:10px;padding:11px 22px;font-size:15px;font-weight:800;cursor:pointer;color:#fff;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
-.btn.print{background:linear-gradient(135deg,#4f46e5,#7c3aed)}
+.btn.print{background:#bf4a69}
 .btn.save{background:#1f2733;border:1px solid rgba(255,255,255,.16)}
 iframe{flex:1;width:100%;border:0;background:#fff}
 </style></head><body>
@@ -21107,11 +21373,11 @@ h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bot
 .lbl{font-size:12px;font-weight:700;color:#6b7280;min-width:120px}
 code{background:#f3f4f6;border:1px solid #e5e7eb;border-radius:7px;padding:5px 9px;font-size:13px;word-break:break-all}
 .btn{display:inline-block;background:linear-gradient(135deg,#ff0050,#ee1d52);color:#fff;border:none;border-radius:10px;padding:11px 18px;font-size:14px;font-weight:800;cursor:pointer;text-decoration:none}
-.btn.g{background:#eef2ff;color:#4338ca}
+.btn.g{background:#fdecef;color:#8e3450}
 .pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700}
 .pill.ok{background:#dcfce7;color:#166534}.pill.off{background:#fee2e2;color:#991b1b}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #f0f1f4}
-th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
+th{color:#6b7280;font-weight:700;font-size:12px;text-transform:uppercase}
 .mut{color:#9aa1ab;font-size:13px}
 .copy{cursor:pointer;background:#fff;border:1px solid #d1d5db;border-radius:7px;padding:4px 8px;font-size:12px}
 </style></head><body>__NAVBAR__
@@ -21135,7 +21401,7 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
   <div class="row">
     <span class="lbl">Status</span>
     <span id="ingState" class="pill ok">checking…</span>
-    <button id="pauseBtn" class="btn g" style="margin-left:4px">…</button>
+    <button id="pauseBtn" class="btn g" style="margin-left:4px" aria-label="Pause ingestion">Pause</button>
   </div>
   <div class="mut" id="pauseMsg" style="margin-top:6px">When paused, TikTok keeps broadcasting and orders keep arriving — but nothing is loaded into shows until you resume. Nothing is lost; a Sync after resuming brings them in.</div>
   <div class="row" style="margin-top:14px;border-top:1px solid #f0f1f4;padding-top:14px">
@@ -21323,11 +21589,11 @@ if(sbtn)sbtn.onclick=function(){
    .then(function(r){return r.json();}).then(function(d){
      sbtn.disabled=false;sbtn.textContent=old;
      if(!d.ok){sm.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'failed')+'</span>'+
-        (d.raw?'<pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:11px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw,null,2))+'</pre>':'');return;}
+        (d.raw?'<pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:12px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw,null,2))+'</pre>':'');return;}
      var norm=(d.normalized||[]).map(function(s){return '• '+esc(s&&s.name||'(no name)')+'  ['+esc(s&&s.start||'?')+'→'+esc(s&&s.end||'?')+']';}).join('<br>');
      sm.innerHTML='<span style="color:#166534">✓ Pulled '+d.fetched+' live session(s), stored '+d.stored+'.</span>'+
        (norm?'<div style="margin-top:6px">'+norm+'</div>':'')+
-       (d.raw_sample?'<details style="margin-top:8px"><summary style="cursor:pointer;color:#4338ca;font-weight:700">Raw sample (confirm fields)</summary><pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:11px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw_sample,null,2))+'</pre></details>':'');
+       (d.raw_sample?'<details style="margin-top:8px"><summary style="cursor:pointer;color:#8e3450;font-weight:700">Raw sample (confirm fields)</summary><pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:12px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw_sample,null,2))+'</pre></details>':'');
    }).catch(function(){sbtn.disabled=false;sbtn.textContent=old;sm.innerHTML='<span style="color:#b91c1c">Network error</span>';});
 };
 if(IS_STAGING){document.getElementById('impBox').style.display='block';
@@ -21367,7 +21633,7 @@ function dvRender(d){
   box.innerHTML=DV.map(function(x){var n=(d[x[0]]||0);
     var inner='<div style="background:'+x[2]+';color:'+x[3]+';border-radius:12px;padding:12px 16px;min-width:110px'+(x[4]?';cursor:pointer;transition:transform .1s" onmouseover="this.style.transform=\\'translateY(-2px)\\'" onmouseout="this.style.transform=\\'\\'':'"')+'>'+
       '<div style="font-size:26px;font-weight:900;line-height:1">'+n+'</div>'+
-      '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.4px;font-weight:700;margin-top:4px">'+x[1]+(x[4]?' ↗':'')+'</div></div>';
+      '<div style="font-size:12px;text-transform:uppercase;letter-spacing:.4px;font-weight:700;margin-top:4px">'+x[1]+(x[4]?' ↗':'')+'</div></div>';
     return x[4]?('<a href="/shipping-status?status='+x[4]+'" style="text-decoration:none" title="See these in the shipments screen">'+inner+'</a>'):inner;}).join('');
 }
 function dvLoad(){var box=document.getElementById('dvCards');box.innerHTML='<span class="mut">Loading…</span>';
@@ -21401,9 +21667,9 @@ body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,sans-serif;background:
 h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bottom:16px}
 .chips{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
 .chip{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:10px 16px;min-width:110px}
-.chip .v{font-size:24px;font-weight:900;line-height:1}.chip .l{font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-top:4px}
+.chip .v{font-size:24px;font-weight:900;line-height:1}.chip .l{font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-top:4px}
 .chip.bad .v{color:#dc2626}
-.btn{display:inline-block;background:#eef2ff;color:#4338ca;border:none;border-radius:10px;padding:9px 15px;font-size:13px;font-weight:800;cursor:pointer;text-decoration:none}
+.btn{display:inline-block;background:#fdecef;color:#8e3450;border:none;border-radius:10px;padding:9px 15px;font-size:13px;font-weight:800;cursor:pointer;text-decoration:none}
 .show{background:#fff;border:1px solid #e5e7eb;border-left:4px solid #22c55e;border-radius:14px;padding:16px 18px;margin-bottom:12px}
 .show.flag{border-left-color:#dc2626;background:#fff7f7}
 .show h3{margin:0 0 2px;font-size:16px;font-weight:800}
@@ -21413,12 +21679,12 @@ h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bot
 .prod{background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:4px 10px;font-size:12px}
 .prod b{color:#334155}
 .prod.store{background:#fef9c3;border-color:#fde68a}
-.tgl{background:none;border:none;color:#4338ca;font-weight:700;font-size:12.5px;cursor:pointer;padding:4px 0}
+.tgl{background:none;border:none;color:#8e3450;font-weight:700;font-size:12.5px;cursor:pointer;padding:4px 0}
 table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #f0f1f4;vertical-align:top}
-th{color:#6b7280;font-weight:700;font-size:10.5px;text-transform:uppercase}
-.sb{display:inline-block;background:#fef08a;color:#854d0e;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:800}
-.pt{display:inline-block;background:#e0e7ff;color:#3730a3;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:800}
+th{color:#6b7280;font-weight:700;font-size:12px;text-transform:uppercase}
+.sb{display:inline-block;background:#fef08a;color:#854d0e;border-radius:6px;padding:1px 6px;font-size:12px;font-weight:800}
+.pt{display:inline-block;background:#f8e4ea;color:#8e3450;border-radius:6px;padding:1px 6px;font-size:12px;font-weight:800}
 .mut{color:#9aa1ab}
 </style></head><body>__NAVBAR__
 <div class="wrap">
