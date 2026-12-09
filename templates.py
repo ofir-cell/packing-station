@@ -15728,6 +15728,7 @@ __NAVBAR__
 </div>
 <div class="toast" id="toast"></div>
 <script>
+var ROLE="__ROLE__";
 function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function toast(m){var t=document.getElementById('toast');t.textContent=m;t.style.display='block';setTimeout(function(){t.style.display='none'},2200)}
 var LANG=localStorage.getItem('lang')||'en';
@@ -15852,6 +15853,14 @@ function openCase(id){
     var c=d.case;
     var gal=(c.photos||[]).map(function(p){return '<img src="'+p.view_url+'" title="'+esc(p.label)+'">'}).join('')||'<span class="muted">No photos</span>';
     var decChips=DEC.map(function(x){return '<span class="chip'+(c.decision===x?' on':'')+'" data-d="'+x+'">'+x.replace(/_/g,' ')+'</span>'}).join('');
+    var sugHtml='';
+    if(c.ai_decision){
+      var canAccept=!c.decision && (ROLE==='admin'||ROLE==='cs'||ROLE==='manager');
+      sugHtml='<div class="kv"><span>Suggestion · Sugerencia</span><b>'+esc(String(c.ai_decision).replace(/_/g,' '))+'</b></div>'+
+        (c.ai_decision_reason?('<div class="kv"><span>Reason · Motivo</span><b style="max-width:62%;text-align:right">'+esc(c.ai_decision_reason)+'</b></div>'):'')+
+        (c.decision===c.ai_decision?'<div class="muted">Accepted · Aceptada</div>':'')+
+        (canAccept?'<button class="chip" id="accSug" type="button" style="margin-top:8px">Accept suggestion · Aceptar sugerencia</button>':'');
+    }
     var log=(c.log||[]).map(function(l){return '<div class="log"><span class="who">'+esc(l.actor)+'</span> '+esc(l.action)+(l.new_value?(' → <b>'+esc(l.new_value)+'</b>'):'')+' <span class="muted">· '+esc((l.at||'').replace('T',' ').slice(5,16))+'</span></div>'}).join('');
     var items=(c.items||[]).map(function(it){
       var got=+it.qty_received||0, done=+it.restocked_qty||0;
@@ -15874,7 +15883,8 @@ function openCase(id){
         '<div class="kv"><span>Refund · deadline</span><b>'+esc((c.refund_amount?('$'+c.refund_amount):'—')+' · '+(c.platform_deadline||'—'))+'</b></div>'+
         (c.rts_reason?('<div class="kv"><span>RTS reason</span><b style="max-width:62%;text-align:right">'+esc(c.rts_reason)+'</b></div>'):'')+
         (fmtTags(c.ai_tags)?('<div class="kv" style="align-items:center"><span>AI tags</span><span>'+fmtTags(c.ai_tags)+'</span></div>'):'')+
-        '<div class="kv"><span>Summary</span><b style="max-width:62%;text-align:right">'+esc(c.ai_summary||'(awaiting AI)')+'</b></div></div>'+
+        '<div class="kv"><span>Summary</span><b style="max-width:62%;text-align:right">'+esc(c.ai_summary||'(awaiting AI)')+'</b></div>'+
+        sugHtml+'</div>'+
       '<div class="block"><h3>Decision</h3><div class="chips" id="decChips">'+decChips+'</div></div>'+
       '<div class="block"><h3>Timeline</h3>'+(log||'<span class="muted">—</span>')+
         '<div style="display:flex;gap:8px;margin-top:8px"><input id="noteIn" placeholder="Add a note…" style="flex:1;border:1.5px solid var(--border,#e4e7ec);border-radius:10px;padding:8px"><button class="chip" id="noteBtn">Add</button></div></div>'+
@@ -15885,6 +15895,11 @@ function openCase(id){
       var dec=this.getAttribute('data-d');
       fetch('/api/returns/'+id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({decision:dec})})
        .then(function(r){return r.json()}).then(function(x){if(x.ok){toast('Decision: '+dec);openCase(id);}else toast(x.error||'Failed');});};});
+    var accBtn=document.getElementById('accSug');
+    if(accBtn) accBtn.onclick=function(){
+      fetch('/api/returns/'+id+'/accept-suggestion',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+       .then(function(r){return r.json()}).then(function(x){if(x.ok){toast('Decision: '+x.decision);openCase(id);}else toast(x.error||'Failed');});
+    };
     document.getElementById('noteBtn').onclick=function(){var n=document.getElementById('noteIn').value.trim();if(!n)return;
       fetch('/api/returns/'+id+'/notes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:n})}).then(function(){openCase(id);});};
     document.querySelectorAll('.acts button').forEach(function(b){b.onclick=function(){var a=this.getAttribute('data-a');

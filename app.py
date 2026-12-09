@@ -1871,6 +1871,11 @@ def sdb_init(org):
     # buyer/CS sees (e.g. Whatnot 1509039434). Separate so the AI can fill/correct it.
     try: c.execute("ALTER TABLE return_cases ADD COLUMN platform_order_no TEXT")
     except Exception: pass
+    # AI proposal only. The real decision stays decision/decision_by/decision_at, set by a person.
+    # ADD COLUMN is a no-op once the column exists (caught below) — safe on every boot.
+    for _col in ("ai_decision", "ai_decision_reason"):
+        try: c.execute("ALTER TABLE return_cases ADD COLUMN %s TEXT"%_col)
+        except Exception: pass
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_tracking ON return_cases(tracking_in)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_status ON return_cases(status)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_items_case ON return_items(case_id)")
@@ -21772,8 +21777,8 @@ load();
 
 # ══════════════════════════════════════════════════════════
 # RETURNS MODULE — warehouse logs + photographs every return; the AI assistant matches it to the
-# platform request, handles CS and closes the case, all through this API (Phase 1: intake + API +
-# audit; AI works via a bearer key so its changes are attributed). Decision stays manual (hold).
+# platform request and proposes a decision. A person (manager/CS/admin) accepts that proposal or
+# sets the decision themselves. The AI key never sets decision, refund money, or a stock outcome.
 # ══════════════════════════════════════════════════════════
 _RET_STATUSES={"received","matched","decided","restocked","discarded","reshipped","closed","unmatched","hold","void"}
 _RET_DECISIONS={"restock","discard","reship","return_to_vendor","hold"}
@@ -22033,11 +22038,19 @@ def api_returns_get(cid):
 _RET_PATCH_FIELDS={"status","decision","decision_by","platform_request_id","platform_deadline",
                    "refund_amount","refund_status","reship_tracking","ai_summary","ai_tags",
                    "assigned_to","return_type","rts_reason","import_label","platform_order_no"}
+# What an AI key may write. Never the real decision, who decided, or refund money.
+# ai_decision / ai_decision_reason are a proposal a person accepts.
+_RET_AI_FIELDS=(_RET_PATCH_FIELDS-{"decision","decision_by","refund_amount","refund_status"}
+                )|{"ai_decision","ai_decision_reason"}
+# Statuses that mean the warehouse already moved stock or finished a reship. The stock
+# change itself is POST /action (session only). An AI key must not record that outcome.
+_RET_AI_STOCK_STATUSES={"restocked","discarded","reshipped"}
 
 @app.route("/api/returns/<int:cid>", methods=["PATCH","POST"])
 def api_returns_patch(cid):
     """Update a case (status / decision / platform fields / AI tags). Admin/CS session or AI key.
-    Decision is manager/AI only. Every change is written to the audit log with the actor."""
+    A person (manager/CS/admin) sets decision. The AI key writes ai_decision instead.
+    Every change is written to the audit log with the actor."""
     actor,is_ai=_req_returns_rw()
     if not actor: return jsonify({"ok":False,"error":"auth required"}),401
     if not _returns_key_can_write(): return jsonify({"ok":False,"error":"this key is returns:read only"}),403
@@ -22045,15 +22058,29 @@ def api_returns_patch(cid):
     c=_rdb(); row=c.execute("SELECT * FROM return_cases WHERE id=?",(cid,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Not found"}),404
     old=dict(row)
-    # Decision is a manager/AI action, not floor staff.
-    if ("decision" in d) and not (is_ai or session.get("role") in ("admin","cs","manager")):
-        c.close(); return jsonify({"ok":False,"error":"Only a manager or the AI can set the decision"}),403
+    # The AI proposes. It never writes the decision a person confirms, and it never
+    # writes refund money or a stock outcome (restocked / discarded / reshipped).
+    if is_ai and ("decision" in d or "decision_by" in d):
+        c.close(); return jsonify({"ok":False,"error":
+            "The AI cannot set the decision. Write ai_decision and ai_decision_reason; a person accepts the suggestion."}),403
+    if is_ai and any(k in d for k in ("refund_amount","refund_status")):
+        c.close(); return jsonify({"ok":False,"error":
+            "The AI cannot set refund amounts or refund status. A person confirms money."}),403
+    if is_ai and (d.get("status") or "") in _RET_AI_STOCK_STATUSES:
+        c.close(); return jsonify({"ok":False,"error":
+            "The AI cannot mark a return restocked, discarded, or reshipped. A person confirms that in the warehouse."}),403
+    # Decision is a manager/CS/admin action, not floor staff.
+    if ("decision" in d) and session.get("role") not in ("admin","cs","manager"):
+        c.close(); return jsonify({"ok":False,"error":"Only a manager, CS, or admin can set the decision"}),403
     if "status" in d and d["status"] not in _RET_STATUSES:
         c.close(); return jsonify({"ok":False,"error":"bad status"})
     if "decision" in d and d["decision"] and d["decision"] not in _RET_DECISIONS:
         c.close(); return jsonify({"ok":False,"error":"bad decision"})
+    if "ai_decision" in d and d.get("ai_decision") and d["ai_decision"] not in _RET_DECISIONS:
+        c.close(); return jsonify({"ok":False,"error":"bad ai_decision"}),400
     sets=[]; args=[]
-    for f in _RET_PATCH_FIELDS:
+    fields=_RET_AI_FIELDS if is_ai else _RET_PATCH_FIELDS
+    for f in fields:
         if f in d:
             v=d[f]
             # SQLite can't bind a list/dict — JSON-encode them (ai_tags is often an array).
@@ -22069,6 +22096,33 @@ def api_returns_patch(cid):
         c.execute("UPDATE return_cases SET %s WHERE id=?"%(", ".join(sets)), args+[cid])
     c.commit(); c.close()
     return jsonify({"ok":True,"id":cid})
+
+@app.route("/api/returns/<int:cid>/accept-suggestion", methods=["POST"])
+def api_returns_accept_suggestion(cid):
+    """A person (manager/CS/admin) accepts the AI's proposed decision. Copies ai_decision
+    onto decision and stamps decision_by / decision_at. Does not overwrite a different
+    decision a person already set. The AI key cannot call this."""
+    actor,is_ai=_req_returns_rw()
+    if not actor: return jsonify({"ok":False,"error":"auth required"}),401
+    if is_ai or session.get("role") not in ("admin","cs","manager"):
+        return jsonify({"ok":False,"error":"Only a manager, CS, or admin can accept the suggestion"}),403
+    c=_rdb(); row=c.execute("SELECT * FROM return_cases WHERE id=?",(cid,)).fetchone()
+    if not row: c.close(); return jsonify({"ok":False,"error":"Not found"}),404
+    sug=(row["ai_decision"] or "").strip()
+    if not sug or sug not in _RET_DECISIONS:
+        c.close(); return jsonify({"ok":False,"error":"No AI suggestion to accept"}),400
+    current=(row["decision"] or "").strip()
+    if current and current!=sug:
+        c.close(); return jsonify({"ok":False,"error":"A decision is already set"}),409
+    now=datetime.now().isoformat(timespec="seconds")
+    if current==sug:
+        c.close(); return jsonify({"ok":True,"id":cid,"decision":sug,
+                                   "decision_by":row["decision_by"],"decision_at":row["decision_at"]})
+    c.execute("""UPDATE return_cases SET decision=?,decision_by=?,decision_at=?,updated_at=? WHERE id=?""",
+              (sug,actor,now,now,cid))
+    _ret_log(c, cid, actor, "accepted suggestion", current, sug)
+    c.commit(); c.close()
+    return jsonify({"ok":True,"id":cid,"decision":sug,"decision_by":actor,"decision_at":now})
 
 @app.route("/api/returns/<int:cid>/notes", methods=["POST"])
 def api_returns_note(cid):
@@ -22316,9 +22370,11 @@ def api_returns_shelf(cid):
 # One shared queue of customer requests across Whatnot (HERA, 5SEC) and TikTok (Peach), one per
 # account. The AI Chief of Staff creates/updates tickets via a scoped API key, prepares a Hebrew
 # summary + English draft, and — after a HUMAN decides — executes the decision on the platform and
-# records the result. Guardrails: the AI can never set a decision; money decisions are owner/
-# manager only (CS limit 0 in Phase 1); every change is audited; a webhook fires when a ticket is
-# decided so the AI acts without polling. Built on the same bearer-key + audit pattern as Returns.
+# records the result. Guardrails: the AI can never set a decision; it can set status done only
+# when that decision is already on the ticket (decided_wait_ai + decided_by) and it is writing
+# execution_result; money decisions are owner/manager only (CS limit 0 in Phase 1); every change
+# is audited; a webhook fires when a ticket is decided so the AI acts without polling. Built on
+# the same bearer-key + audit pattern as Returns.
 # ══════════════════════════════════════════════════════════
 _TK_STATUSES={"new","ai_ready","decided_wait_ai","done",
               "customer_replied","waiting_customer","on_hold","needs_owner"}
@@ -22332,8 +22388,23 @@ _TK_AI_FIELDS={"ai_summary_he","ai_recommendation","ai_amount","draft_reply_en",
                "execution_result","executed_at","type","platform_order_no","order_id",
                "shipment_id","deadline","last_customer_msg_at","risk","risk_reasons",
                "status","customer_name","tracking","import_label"}
-# Statuses the AI may move a ticket into (it executes + closes; it never self-assigns a decision).
-_TK_AI_STATUSES={"ai_ready","waiting_customer","on_hold","customer_replied","done"}
+# Statuses the AI may move a ticket into directly. `done` is NOT in this set: the AI may
+# close a ticket only via _ai_ticket_may_done (a person already decided, and this write
+# records execution_result). Question tickets have no separate approval column, so they
+# use that same gate — there is no shortcut from new / ai_ready.
+_TK_AI_STATUSES={"ai_ready","waiting_customer","on_hold","customer_replied"}
+
+def _ai_ticket_may_done(old, d):
+    """AI may set status done only when a person already decided and this PATCH records the result.
+    Requires status decided_wait_ai, a non-empty decision, decided_by, and execution_result in
+    this request. A question ticket has no extra approval field, so it cannot skip this."""
+    if "execution_result" not in d: return False
+    v=d.get("execution_result")
+    writing=bool(v.strip()) if isinstance(v,str) else bool(v)
+    return bool(writing
+                and (old.get("status") or "")=="decided_wait_ai"
+                and str(old.get("decision") or "").strip()
+                and str(old.get("decided_by") or "").strip())
 # Fields a staff session may write.
 _TK_STAFF_FIELDS=_TK_AI_FIELDS|{"status","assigned_to","instruction_to_ai","lane","deadline",
                                 "decision","decision_amount","type","platform_order_no"}
@@ -22516,13 +22587,17 @@ def _ticket_warnings(c,row):
         rc=c.execute("SELECT return_type,refund_status FROM return_cases WHERE id=?",(rcid,)).fetchone()
         if rc and (rc["return_type"] or "").lower().startswith("rts") and (rc["refund_status"] or "").lower() not in ("refunded","done"):
             w.append("RTS buyer not refunded yet — don't message the customer.")
-    # no acceptance scan → don't share tracking
+    # Tracking may go out as soon as the order is packed. Don't warn on a packed (or
+    # already shipped) order just because the carrier has no acceptance scan yet.
+    # An order that is not packed, and has no carrier scan, still should not be
+    # quoted as shipped.
     sid=row.get("shipment_id")
     if sid:
-        sh=c.execute("SELECT delivery_status FROM shipments WHERE shipment_id=?",(sid,)).fetchone()
+        sh=c.execute("SELECT status, delivery_status FROM shipments WHERE shipment_id=?",(sid,)).fetchone()
         ds=(sh["delivery_status"] if sh else "") or ""
-        if ds in ("","UNKNOWN","PRE_TRANSIT"):
-            w.append("No real acceptance scan yet — don't share tracking as proof of shipment.")
+        st=((sh["status"] if sh else "") or "").strip().lower()
+        if sh and st not in ("packed","shipped") and ds in ("","UNKNOWN","PRE_TRANSIT"):
+            w.append("Order isn't packed yet — don't share tracking until it's packed.")
     # money above limit / red risk → needs owner
     amt=row.get("decision_amount") or row.get("ai_amount") or 0
     if (row.get("risk")=="red") or (amt and amt>0 and row.get("decision") in _TK_MONEY_DECISIONS):
@@ -22769,6 +22844,8 @@ def api_cshub_search():
 def api_cshub_patch(tid):
     """Update a ticket. Field access depends on the caller:
       • AI key  → AI fields + a limited set of statuses; NEVER a decision/assignment/money/lane.
+                  status done only after a human decision (decided_wait_ai + decision +
+                  decided_by) and only when this request writes execution_result.
       • Staff   → everything, but money decisions (refund/reship/cancel or any amount) are
                   owner/manager only (CS limit 0 in Phase 1).
     When a human sets a decision the ticket moves to 'decided_wait_ai' and a webhook fires so the
@@ -22820,7 +22897,12 @@ def api_cshub_patch(tid):
     if "status" in d:
         if d["status"] not in _TK_STATUSES:
             c.close(); return jsonify({"ok":False,"error":"bad status"})
-        if is_ai and d["status"] not in _TK_AI_STATUSES:
+        if is_ai and d["status"]=="done":
+            if not _ai_ticket_may_done(old, d):
+                c.close(); return jsonify({"ok":False,"error":
+                    "The AI cannot set a ticket to done until a person has decided "
+                    "(status decided_wait_ai, with decision and decided_by) and this update includes execution_result."}),403
+        elif is_ai and d["status"] not in _TK_AI_STATUSES:
             c.close(); return jsonify({"ok":False,"error":"the AI cannot move a ticket into that status"}),403
     if "lane" in d and d.get("lane")=="auto":
         c.close(); return jsonify({"ok":False,"error":"Auto lane is not enabled (Phase 3)"}),403
