@@ -4311,13 +4311,14 @@ _CSRF_SHIM=("<script>(function(){function t(){var m=document.cookie.match(/(?:^|
 # is caught and ignored.
 _BROADCAST_SHIM=("<script>(function(){if(window.__bcastOn)return;window.__bcastOn=1;"
     "function be(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}"
-    "window.showHoldFlash=function(hold,trk){hold=hold||{};"
+    "window.showHoldFlash=function(hold,trk,msg){hold=hold||{};"
     "if(!document.getElementById('_holdKf')){var st=document.createElement('style');st.id='_holdKf';"
     "st.textContent='@keyframes holdfl{0%,100%{background:#7f1d1d}50%{background:#dc2626}}';document.head.appendChild(st);}"
     "var ov=document.getElementById('_holdFlash');if(!ov){ov=document.createElement('div');ov.id='_holdFlash';"
     "ov.style.cssText='position:fixed;inset:0;z-index:2147483646;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;text-align:center;padding:24px;animation:holdfl .7s infinite';document.body.appendChild(ov);}"
-    "ov.innerHTML='<div style=\"font-size:60px\">\\u270B</div><div style=\"font-size:32px;font-weight:900;margin:6px 0\">DO NOT PACK</div>'"
-    "+'<div style=\"font-size:18px;font-weight:800\">Bring this order to the warehouse manager</div>'"
+    "var line=msg||hold.message||'This order is on hold. Please check with a manager.';"
+    "ov.innerHTML='<div style=\"font-size:60px\">\\u270B</div><div style=\"font-size:32px;font-weight:900;margin:6px 0\">ON HOLD</div>'"
+    "+'<div style=\"font-size:22px;font-weight:800;max-width:640px;line-height:1.35\">'+be(line)+'</div>'"
     "+(trk?('<div style=\"margin-top:14px;font-family:monospace;font-size:13px;background:rgba(0,0,0,.25);border-radius:10px;padding:6px 12px\">'+be(trk)+'</div>'):'')"
     "+(hold.reason?('<div style=\"margin-top:10px;font-size:14px;font-weight:700\">Reason: '+be(hold.reason)+'</div>'):'')"
     "+'<button style=\"margin-top:20px;background:#fff;color:#b91c1c;border:0;border-radius:12px;padding:12px 22px;font-weight:900;font-size:15px\" onclick=\"document.getElementById(&#39;_holdFlash&#39;).style.display=&#39;none&#39;\">OK</button>';"
@@ -5620,6 +5621,15 @@ def api_upload():
     # FIX #4: Sanitize tracking number - allow only alphanumeric, dash, underscore
     if not trk or not re.match(r'^[A-Za-z0-9_\-]{1,64}$',trk):
         return jsonify({"ok":False,"error":"Invalid tracking number"})
+    # A held order must not be packed. Refuse before any video, log row, or status write.
+    try:
+        _hc=sdb()
+        _hrow=_resolve_shipment_by_code(_hc, trk)
+        _hblock=_hold_block(_hrow, "pack") if _hrow else None
+        _hc.close()
+        if _hblock: return _hblock
+    except Exception as e:
+        print("hold check failed for", trk, ":", e, flush=True)
     sta=re.sub(r'[^A-Za-z0-9_\-]','',sta)[:16] or "S0"
     fn=sta+"_"+trk;now=datetime.now()
     vf=request.files.get("video");vn=None
@@ -5679,6 +5689,10 @@ def api_upload():
         # then act by shipment_id. Keying the pack update on an exact tracking match
         # left USPS-prefixed scans stuck 'pending' with their stock never depleted.
         row = _resolve_shipment_by_code(c, trk)
+        # Hold placed while the clip was uploading: do not mark it packed.
+        if row and _shipment_hold_blocks(row, "pack"):
+            c.close()
+            return _hold_block(row, "pack")
         # Skip shipped/cancelled, and never silently clear a flagged 'issue' -- an issue
         # must be resolved explicitly, not wiped by a routine pack scan.
         if row and row["status"] not in ("shipped", "cancelled", "issue"):
@@ -7251,11 +7265,10 @@ def api_shipment_lookup(code):
     # cycle-93: pass the RAW scan to the resolver — it does the IMpb last-22 normalization AND the
     # stray-digit recovery itself, so a HAZMAT barcode with one extra digit still finds the order.
     row = _resolve_shipment_by_code(c, code)
-    # cycle-78: a held shipment must NOT be packed — flash a block on the packer's screen.
-    if row and row["hold"] and (row["hold_scope"] or "pack") in ("pack","both"):
-        held=_hold_dict(row); c.close()
-        return jsonify({"ok":False,"held":True,"hold":held,
-                        "error":"⛔ DO NOT PACK — bring this order to the warehouse manager"})
+    # A hold (pack or both) blocks packing. Same 409 the pick/pack actions return.
+    if row and _shipment_hold_blocks(row, "pack"):
+        c.close()
+        return _hold_block(row, "pack")
     if not row:
         c.close()
         # Standalone giveaway with its own label? Make it packable/filmable by tracking.
@@ -7375,6 +7388,8 @@ def api_pack_begin():
     try:
         row=_resolve_shipment_by_code(c, code) if code else None
         if not row: return jsonify({"ok":False,"error":"Shipment not found"})
+        blocked=_hold_block(row, "pack")
+        if blocked: return blocked
         if (row["status"] or "") not in ("shipped","cancelled"):
             ids=[d["id"] for d in _pack_box(c,row)]
             if ids:
@@ -7413,6 +7428,9 @@ def api_pack_scan():
             if not o or o["shipment_id"]==cur_sid: return False
             return not (cur_trk and (o["tracking_code"] or "")==cur_trk)
         row=_resolve_shipment_by_code(c, trk)
+        if row:
+            blocked=_hold_block(row, "pack")
+            if blocked: return blocked
         if nc==trk or (row and nc==(row["tracking_code"] or "")):
             return jsonify({"ok":True,"result":"stop"})
         if not row:   # this box isn't in the system: only ITS OWN label (== trk, handled above) closes it
@@ -7887,6 +7905,11 @@ def api_pick_get(sid):
     if not s:
         c.close()
         return jsonify({"ok": False, "error": "Shipment not found"})
+    # Scope 'both' blocks picking before we claim the order or return its lines.
+    blocked = _hold_block(s, "pick")
+    if blocked:
+        c.close()
+        return blocked
     label = s["import_label"]
     items = c.execute("""SELECT id, sku, product_name, quantity, COALESCE(picked,0) AS picked,
                                 picked_at, COALESCE(cancelled,0) AS cancelled
@@ -7954,22 +7977,30 @@ def api_pick_get(sid):
         "picked_by": s["picked_by"],
         "picked_at": s["picked_at"],
         "pick_started_by": _claimed_by,
-        # cycle-78: a shipment held with scope 'both' is blocked from picking too.
+        # cycle-78: a shipment held with scope 'both' never reaches here (409 above).
+        # Pack-only holds stay pickable; the flag stays false so the floor can keep going.
         "held": bool(s["hold"] and (s["hold_scope"] or "pack") == "both"),
         "hold": (_hold_dict(s) if s["hold"] else None),
         "giveaways": _pending_giveaways_for(s["shipment_id"], s["tracking_code"]),
+        # Next scan target. Cancelled lines are never offered, even after the last real item.
+        "next_item_id": ((_next_pick_target([dict(i) for i in items]) or {}).get("id")),
     })
 
 @app.route("/api/pick/item/<int:item_id>/toggle", methods=["POST"])
 @req_role("picker", "worker", "admin", "cs")
 def api_pick_item_toggle(item_id):
     c = sdb()
-    row = c.execute("""SELECT i.id, i.shipment_id, i.sku, i.product_name, COALESCE(i.picked,0) AS picked, s.status AS ship_status
+    row = c.execute("""SELECT i.id, i.shipment_id, i.sku, i.product_name, COALESCE(i.picked,0) AS picked, s.status AS ship_status,
+                              s.hold, s.hold_scope, s.hold_reason, s.held_by, s.held_at, s.tracking_code
                        FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
                        WHERE i.id=?""", (item_id,)).fetchone()
     if not row:
         c.close()
         return jsonify({"ok": False, "error": "Item not found"})
+    blocked = _hold_block(row, "pick")
+    if blocked:
+        c.close()
+        return blocked
     if (row["ship_status"] or "") == "cancelled":
         c.close()
         return jsonify({"ok": False, "error": "This order was cancelled -- its items can't be picked"})
@@ -7999,10 +8030,13 @@ def api_pick_item_scan(item_id):
     if not code: return jsonify({"ok":False,"error":"Scan a barcode"})
     c=sdb()
     row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,COALESCE(i.picked,0) picked,
-                            s.status ship_status, s.import_label
+                            s.status ship_status, s.import_label,
+                            s.hold, s.hold_scope, s.hold_reason, s.held_by, s.held_at, s.tracking_code
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
                      WHERE i.id=?""",(item_id,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    blocked=_hold_block(row, "pick")
+    if blocked: c.close(); return blocked
     if (row["ship_status"] or "")=="cancelled":
         c.close(); return jsonify({"ok":False,"error":"This order was cancelled -- its items can't be picked"})
     prod=c.execute("SELECT * FROM products WHERE barcode=? OR sku=?",(code,code)).fetchone()
@@ -8065,10 +8099,13 @@ def api_pick_item_photo(item_id):
     ext=f.filename.rsplit(".",1)[-1].lower() if "." in f.filename else "jpg"
     if ext not in _STICKER_IMG_EXT: return jsonify({"ok":False,"error":"Use a photo (JPG/PNG/HEIC)"})
     c=sdb()
-    row=c.execute("""SELECT i.id,i.sku,i.product_name,i.shipment_id,s.status ship_status,s.import_label
+    row=c.execute("""SELECT i.id,i.sku,i.product_name,i.shipment_id,s.status ship_status,s.import_label,
+                            s.hold, s.hold_scope, s.hold_reason, s.held_by, s.held_at, s.tracking_code
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",
                   (item_id,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    blocked=_hold_block(row, "pick")
+    if blocked: c.close(); return blocked
     if (row["ship_status"] or "")=="cancelled":
         c.close(); return jsonify({"ok":False,"error":"This order was cancelled"})
     show=row["import_label"]; sticker=(row["sku"] or "").strip(); part=_part_num(row["product_name"] or "")
@@ -8102,9 +8139,12 @@ def api_pick_item_skip(item_id):
     stays unlinked, so it shows up in the show's 'needs product / cost' queue (Live Mode) to be
     completed later — keeping the per-product P&L honest."""
     c=sdb()
-    row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,s.status ship_status
+    row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,s.status ship_status,
+                            s.hold, s.hold_scope, s.hold_reason, s.held_by, s.held_at, s.tracking_code
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    blocked=_hold_block(row, "pick")
+    if blocked: c.close(); return blocked
     if (row["ship_status"] or "")=="cancelled":
         c.close(); return jsonify({"ok":False,"error":"This order was cancelled -- its items can't be picked"})
     who=session.get("name","")[:60]
@@ -8132,9 +8172,12 @@ def api_pick_item_kit_add(item_id):
     if not code: return jsonify({"ok":False,"error":"Scan a barcode"})
     c=sdb()
     row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,COALESCE(i.picked,0) picked,
-                            s.status ship_status,s.import_label
+                            s.status ship_status,s.import_label,
+                            s.hold, s.hold_scope, s.hold_reason, s.held_by, s.held_at, s.tracking_code
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    blocked=_hold_block(row, "pick")
+    if blocked: c.close(); return blocked
     if (row["ship_status"] or "")=="cancelled":
         c.close(); return jsonify({"ok":False,"error":"This order was cancelled -- its items can't be picked"})
     label=row["import_label"]; sticker=(row["sku"] or "").strip(); part=_part_num(row["product_name"] or "")
@@ -8205,9 +8248,12 @@ def api_pick_item_kit_photo(item_id):
     ext=f.filename.rsplit(".",1)[-1].lower() if "." in f.filename else "jpg"
     if ext not in _STICKER_IMG_EXT: return jsonify({"ok":False,"error":"Use a photo (JPG/PNG/HEIC)"})
     c=sdb()
-    row=c.execute("""SELECT i.id,i.sku,i.product_name,i.shipment_id,s.status ship_status,s.import_label
+    row=c.execute("""SELECT i.id,i.sku,i.product_name,i.shipment_id,s.status ship_status,s.import_label,
+                            s.hold, s.hold_scope, s.hold_reason, s.held_by, s.held_at, s.tracking_code
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
+    blocked=_hold_block(row, "pick")
+    if blocked: c.close(); return blocked
     if (row["ship_status"] or "")=="cancelled":
         c.close(); return jsonify({"ok":False,"error":"This order was cancelled -- its items can't be picked"})
     show=row["import_label"]; sticker=(row["sku"] or "").strip(); part=_part_num(row["product_name"] or "")
@@ -8393,10 +8439,15 @@ def api_pick_issue(sid):
     reporter = session.get("name", "Unknown")
     stamped = datetime.now().strftime("%Y-%m-%d %H:%M") + " · " + reporter + ": " + reason
     c = sdb()
-    s = c.execute("SELECT status FROM shipments WHERE shipment_id=?", (sid,)).fetchone()
+    s = c.execute("""SELECT status, hold, hold_scope, hold_reason, held_by, held_at, shipment_id, tracking_code
+                     FROM shipments WHERE shipment_id=?""", (sid,)).fetchone()
     if not s:
         c.close()
         return jsonify({"ok": False, "error": "Shipment not found"})
+    blocked = _hold_block(s, "pick")
+    if blocked:
+        c.close()
+        return blocked
     if s["status"] == "cancelled":
         c.close()
         return jsonify({"ok": False, "error": "Order is cancelled — nothing to flag"})
@@ -8468,7 +8519,9 @@ def api_pick_complete(sid):
         return jsonify({"ok": False, "error": "Invalid id"})
     user = session.get("name", "Unknown")
     c = sdb()
-    s = c.execute("SELECT status, picked_by, picked_at FROM shipments WHERE shipment_id=?", (sid,)).fetchone()
+    s = c.execute("""SELECT status, picked_by, picked_at, hold, hold_scope, hold_reason, held_by, held_at,
+                            shipment_id, tracking_code
+                     FROM shipments WHERE shipment_id=?""", (sid,)).fetchone()
     if not s:
         c.close()
         return jsonify({"ok": False, "error": "Shipment not found"})
@@ -8478,6 +8531,10 @@ def api_pick_complete(sid):
     if s["status"] == "issue":
         c.close()
         return jsonify({"ok": False, "error": "This order is flagged with an issue — resolve it before picking"})
+    blocked = _hold_block(s, "pick")
+    if blocked:
+        c.close()
+        return blocked
     # Already picked (or already packed/shipped) — don't re-attribute or double-count.
     st = (s["status"] or "").lower()
     if st in ("picked", "packed", "shipped") or s["picked_at"]:
@@ -22855,10 +22912,82 @@ def api_control_broadcast_latest():
     c.close()
     return jsonify({"ok":True,"broadcast":(dict(r) if r else None)})
 
+_HOLD_MESSAGE = "This order is on hold. Please check with a manager."
+
+def _shipment_hold_blocks(row, action):
+    """True when this shipment's warehouse hold blocks `action` ('pick' or 'pack').
+
+    Holds are shipments.hold = 1. hold_scope is 'pack' (packing only — the default)
+    or 'both' (packing and picking). Every pick/pack path calls this one helper.
+    """
+    if row is None:
+        return False
+    try:
+        held = row["hold"]
+    except (KeyError, IndexError, TypeError):
+        return False
+    if not held:
+        return False
+    try:
+        scope = row["hold_scope"] or "pack"
+    except (KeyError, IndexError, TypeError):
+        scope = "pack"
+    if action == "pick":
+        return scope == "both"
+    return scope in ("pack", "both")
+
 def _hold_dict(s):
     return {"shipment_id":s["shipment_id"],"tracking":s["tracking_code"],
             "scope":s["hold_scope"] or "pack","reason":s["hold_reason"] or "",
             "by":s["held_by"] or "","at":s["held_at"]}
+
+def _hold_block(row, action):
+    """HTTP 409 when `row` is on hold for `action`, otherwise None.
+
+    JSON: {ok:false, error:'order_on_hold', message:'This order is on hold. Please check with a manager.'}
+    `held` and `hold` stay so the existing pack/pick flash still has the reason.
+    """
+    if not _shipment_hold_blocks(row, action):
+        return None
+    body = {"ok": False, "error": "order_on_hold", "message": _HOLD_MESSAGE, "held": True}
+    try:
+        body["hold"] = _hold_dict(row)
+    except Exception:
+        body["hold"] = {"scope": "both" if action == "pick" else "pack", "reason": ""}
+    return jsonify(body), 409
+
+def _pick_item_sort_key(it):
+    """Floor order: show date, then Part, then sticker number. Same order the pick screen uses."""
+    name = (it.get("product_name") or "") if isinstance(it, dict) else (it["product_name"] or "")
+    dm = re.search(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", name)
+    if dm:
+        year = dm.group(3)
+        if len(year) == 2:
+            year = "20" + year
+        date = int(year) * 10000 + int(dm.group(1)) * 100 + int(dm.group(2))
+    else:
+        date = 99999999
+    pm = re.search(r"Part\s*(\d+)", name, re.I)
+    part = int(pm.group(1)) if pm else 9999
+    sku = (it.get("sku") if isinstance(it, dict) else it["sku"]) or ""
+    sm = re.search(r"\d+", str(sku))
+    sku_n = int(sm.group(0)) if sm else 999999
+    iid = it.get("id") if isinstance(it, dict) else it["id"]
+    return (date, part, sku_n, iid or 0)
+
+def _next_pick_target(items):
+    """Next line to scan. Cancelled lines are never the target — including when every
+    real line is already picked and a cancelled line is the only one left."""
+    pending = []
+    for it in items or []:
+        d = it if isinstance(it, dict) else dict(it)
+        if d.get("cancelled") or d.get("picked"):
+            continue
+        pending.append(d)
+    if not pending:
+        return None
+    pending.sort(key=_pick_item_sort_key)
+    return pending[0]
 
 @app.route("/api/control/shipment")
 @req_role("admin","manager","cs")

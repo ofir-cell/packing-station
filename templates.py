@@ -5360,6 +5360,14 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
     --text-muted:#586274;
     --text-dim:#64748b;
     --input-bg:#ffffff;
+    --brand-ink:#b25570;
+    --card:#ffffff;
+    --hint-bg:#eef2ff;
+    --hint-border:#c7d2fe;
+    --hint-text:#3730a3;
+    --sku-bg:#fbeef2;
+    --ok:#059669;
+    --pick-bar-space:168px;
 }
 :root.theme-dark{
     --brand:#ec8ba6;
@@ -5371,13 +5379,21 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
     --border:rgba(255,255,255,.14);
     --border-strong:rgba(255,255,255,.24);
     --text:#f6f7f9;
-    --text-muted:#aab2c0;
-    --text-dim:#5f6b7d;
+    --text-muted:#c5ceda;
+    --text-dim:#b7c0ce;
     --input-bg:#1b2030;
+    --brand-ink:#f6c2d2;
+    --card:#1b2030;
+    --hint-bg:rgba(99,102,241,.20);
+    --hint-border:rgba(199,210,254,.45);
+    --hint-text:#e0e7ff;
+    --sku-bg:rgba(236,139,166,.22);
+    --ok:#6ee7b7;
+    color-scheme:dark;
 }
 
 /* Top bar */
-.top{position:fixed;top:0;left:0;right:0;height:60px;background:var(--top-bg);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 18px;gap:10px;z-index:50}
+.top{position:fixed;top:0;left:0;right:0;height:calc(60px + env(safe-area-inset-top,0px));padding:env(safe-area-inset-top,0px) max(18px,env(safe-area-inset-right,0px)) 0 max(18px,env(safe-area-inset-left,0px));background:var(--top-bg);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;z-index:50}
 .theme-toggle{background:var(--surface);border:1px solid var(--border);color:var(--text-muted);border-radius:10px;width:38px;height:38px;font-size:16px;cursor:pointer;font-family:inherit;display:flex;align-items:center;justify-content:center}
 .theme-toggle:active{transform:scale(.95)}
 .role-switch-top{background:rgba(99,102,241,.12);border:1px solid rgba(99,102,241,.3);color:#4f46e5;text-decoration:none;font-size:12px;font-weight:700;padding:9px 14px;border-radius:10px;transition:all .15s;white-space:nowrap}
@@ -5394,7 +5410,7 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 .navbtn:active{transform:scale(.96);background:rgba(217,116,143,.1)}
 .navbtn.home{font-size:20px;padding:0 14px}
 
-.page{position:absolute;top:60px;left:0;right:0;bottom:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.page{position:absolute;top:calc(60px + env(safe-area-inset-top,0px));left:0;right:0;bottom:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-left:env(safe-area-inset-left,0px);padding-right:env(safe-area-inset-right,0px)}
 
 /* ───── State A: Show picker ───── */
 #showView{display:none;padding:48px 24px;text-align:center;min-height:100%}
@@ -5455,7 +5471,7 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 .session-stat.brand .num{color:var(--brand)}
 
 /* ───── State C: Checklist ───── */
-#listView{display:none;padding-bottom:130px}
+#listView{display:none;padding-bottom:calc(var(--pick-bar-space) + env(safe-area-inset-bottom,0px) + 36px)}
 #listView.on{display:block}
 .list-head{padding:18px 20px;background:var(--surface);border-bottom:1px solid var(--border)}
 .back-btn{display:inline-flex;align-items:center;gap:6px;background:rgba(17,24,39,0.064);border:1px solid var(--border);border-radius:10px;padding:8px 14px;color:var(--text-muted);font-size:13px;font-weight:700;font-family:inherit;cursor:pointer;margin-bottom:14px}
@@ -5492,11 +5508,11 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 .pi.done .pi-name .part-tag{opacity:.5}
 .pi-qty{font-size:20px;font-weight:800;color:var(--text);background:rgba(17,24,39,0.096);padding:8px 14px;border-radius:10px}
 
-.done-bar{position:fixed;bottom:0;left:0;right:0;padding:14px 18px 18px;background:linear-gradient(180deg,transparent,var(--bg) 30%);z-index:60;display:none;flex-direction:column;gap:8px;max-width:none}
+.done-bar{position:fixed;bottom:0;left:0;right:0;padding:10px max(18px,env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) max(18px,env(safe-area-inset-left,0px));background:linear-gradient(180deg,transparent,var(--bg) 30%);z-index:60;display:none;flex-direction:column;gap:8px;max-width:none}
 .done-bar.on{display:flex}
-.issue-btn{width:100%;background:rgba(244,63,94,.08);border:1px solid rgba(244,63,94,.25);color:#e11d48;border-radius:14px;padding:14px;font-size:14px;font-weight:700;font-family:inherit;cursor:pointer;transition:all .12s}
+.issue-btn{width:100%;min-height:44px;background:rgba(244,63,94,.08);border:1px solid rgba(244,63,94,.25);color:#e11d48;border-radius:14px;padding:12px;font-size:14px;font-weight:700;font-family:inherit;cursor:pointer;transition:all .12s}
 .issue-btn:active{transform:scale(.98);background:rgba(244,63,94,.14)}
-.done-btn{width:100%;background:var(--brand);color:#1a0e0b;border:none;border-radius:18px;padding:22px;font-size:18px;font-weight:900;letter-spacing:.6px;font-family:inherit;box-shadow:0 12px 36px rgba(217,116,143,.22);cursor:pointer;text-transform:uppercase;transition:all .12s}
+.done-btn{width:100%;min-height:44px;background:var(--brand);color:#1a0e0b;border:none;border-radius:18px;padding:16px;font-size:18px;font-weight:900;letter-spacing:.6px;font-family:inherit;box-shadow:0 12px 36px rgba(217,116,143,.22);cursor:pointer;text-transform:uppercase;transition:all .12s}
 .done-btn:active{transform:translateY(2px);box-shadow:0 6px 20px rgba(217,116,143,.18)}
 .done-btn.idle{background:rgba(17,24,39,0.096);color:var(--text-muted);box-shadow:none}
 .done-btn.idle:active{transform:none}
@@ -5586,26 +5602,33 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 
   <!-- STATE C: Checklist -->
   <style>
-  .scan-cur{background:#fff;border:2px solid var(--brand,#d9748f);border-radius:20px;padding:20px 18px;text-align:center;box-shadow:0 10px 30px rgba(217,116,143,.14);margin:4px 0 14px}
-  .scan-big{font-size:64px;font-weight:900;line-height:1;color:var(--brand-ink,#b25570);font-variant-numeric:tabular-nums}
+  .scan-cur{background:var(--card);border:2px solid var(--brand,#d9748f);border-radius:20px;padding:20px 18px;text-align:center;box-shadow:0 10px 30px rgba(217,116,143,.14);margin:4px 0 14px;color:var(--text)}
+  .scan-big{font-size:64px;font-weight:900;line-height:1;color:var(--brand-ink);font-variant-numeric:tabular-nums}
   .scan-part{display:block;margin-top:12px}
   /* cycle-94: big, colour-coded PART chip — colour per part number (red=1, green=2, yellow=3…) */
   .part-chip-big{display:inline-block;font-weight:900;font-size:34px;line-height:1;padding:10px 22px;border-radius:16px;letter-spacing:1px;box-shadow:0 4px 14px rgba(0,0,0,.18);text-transform:uppercase}
   .part-chip-sm{display:inline-block;font-weight:900;font-size:13px;line-height:1;padding:3px 9px;border-radius:7px;letter-spacing:.5px;margin-right:8px;vertical-align:middle}
-  .scan-nm{margin-top:10px;font-size:16px;font-weight:700;color:var(--text,#1a2130)}
-  .scan-hint{background:#eef2ff;border:1px solid #c7d2fe;color:#3730a3;border-radius:12px;padding:10px 14px;font-size:13px;font-weight:600;margin-bottom:10px}
-  .scan-row{display:flex;align-items:center;gap:10px;background:#fff;border:2px solid var(--brand,#d9748f);border-radius:16px;padding:15px 18px;margin-bottom:10px}
+  .scan-nm{margin-top:10px;font-size:16px;font-weight:700;color:var(--text)}
+  .scan-hint{background:var(--hint-bg);border:1px solid var(--hint-border);color:var(--hint-text);border-radius:12px;padding:10px 14px;font-size:13px;font-weight:600;margin-bottom:10px}
+  .scan-row{display:flex;align-items:center;gap:10px;background:var(--card);border:2px solid var(--brand,#d9748f);border-radius:16px;padding:15px 18px;margin-bottom:10px}
   .scan-ic{font-size:24px}
-  .scan-row input{flex:1;border:0;outline:0;font-size:20px;font-weight:800;color:var(--brand-ink,#b25570);font-family:'SF Mono',Menlo,monospace;background:transparent}
-  .scan-row input::placeholder{color:#c9a9b5;font-family:inherit;font-weight:600;font-size:15px}
-  .scan-dot{width:9px;height:9px;border-radius:50%;background:#16a34a;animation:scdot 1.3s infinite}
+  .scan-row input{flex:1;border:0;outline:0;font-size:20px;font-weight:800;color:var(--brand-ink);font-family:'SF Mono',Menlo,monospace;background:transparent}
+  .scan-row input::placeholder{color:var(--text-dim);font-family:inherit;font-weight:600;font-size:15px}
+  .scan-dot{width:9px;height:9px;border-radius:50%;background:var(--ok);animation:scdot 1.3s infinite}
   @keyframes scdot{0%,100%{opacity:.35}50%{opacity:1}}
-  .scan-skip{width:100%;padding:13px;border:1.5px dashed #d6c7cd;border-radius:14px;background:#fff;color:var(--text-muted,#6b7280);font-weight:800;font-size:15px;cursor:pointer;font-family:inherit;margin-bottom:22px}
-  .scan-alldone{background:rgba(16,185,129,.14);border:1px solid rgba(16,185,129,.4);color:#059669;border-radius:16px;padding:18px;text-align:center;font-weight:900;font-size:17px;margin:4px 0 18px}
-  .scan-sec{font-size:12px;font-weight:800;color:var(--text-muted,#6b7280);text-transform:uppercase;letter-spacing:.5px;margin:0 2px 10px}
-  .scan-done-row{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid var(--border,#e9e3e6);border-radius:14px;padding:10px 14px;margin-bottom:9px}
-  .sdr-sk{min-width:50px;text-align:center;font-weight:900;font-size:19px;color:var(--brand-ink,#b25570);background:#fbeef2;border-radius:10px;padding:6px 8px}
-  .sdr-mid{flex:1}.sdr-t{font-weight:800;font-size:15px}.sdr-s{font-size:12px;color:var(--text-muted,#6b7280)}
+  .scan-actions{position:sticky;bottom:calc(var(--pick-bar-space) + env(safe-area-inset-bottom,0px));z-index:55;background:var(--bg);padding:6px 0 4px}
+  .scan-skip{width:100%;min-height:44px;padding:13px;border:1.5px dashed var(--border);border-radius:14px;background:var(--card);color:var(--text);font-weight:800;font-size:15px;cursor:pointer;font-family:inherit;margin-bottom:10px;display:flex;align-items:center;justify-content:center}
+  .scan-alldone{background:rgba(16,185,129,.14);border:1px solid rgba(16,185,129,.4);color:var(--ok);border-radius:16px;padding:18px;text-align:center;font-weight:900;font-size:17px;margin:4px 0 18px}
+  .scan-sec{font-size:12px;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin:0 2px 10px}
+  .scan-done-row{display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px 14px;margin-bottom:9px;color:var(--text)}
+  .sdr-sk{min-width:50px;text-align:center;font-weight:900;font-size:19px;color:var(--brand-ink);background:var(--sku-bg);border-radius:10px;padding:6px 8px}
+  .sdr-mid{flex:1}.sdr-t{font-weight:800;font-size:15px;color:var(--text)}.sdr-s{font-size:12px;color:var(--text-muted)}
+  @media (orientation:landscape) and (max-height:900px){
+    .scan-big{font-size:40px}
+    .part-chip-big{font-size:22px;padding:6px 14px}
+    .scan-cur{padding:12px 14px;margin-bottom:8px}
+    :root{--pick-bar-space:148px}
+  }
   .scan-tag{font-size:11px;font-weight:800;padding:3px 9px;border-radius:20px;white-space:nowrap}
   .scan-tag.ok{background:#dcfce7;color:#166534}.scan-tag.warn{background:#fef3c7;color:#92400e}
   </style>
@@ -5634,13 +5657,15 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
       <button class="scan-skip" id="mmRetry" style="margin-bottom:6px;border-color:#86efac;color:#166534">🔁 Scan the right product</button>
       <button class="scan-skip" id="mmOverride" style="border-color:#fca5a5;color:#b91c1c">Pick it anyway (override)</button>
     </div>
-    <button class="scan-skip" id="pickPhotoBtn" style="display:none;border-color:#93c5fd;color:#1e40af;background:#eff6ff">📷 No barcode — take a photo</button>
-    <button class="scan-skip" id="pickBundleBtn" style="display:none;border-color:#ddd6fe;color:#6b21a8;background:#faf5ff">🧩 Bundle — one sticker, several products</button>
+    <div class="scan-actions" id="scanActions">
+    <button class="scan-skip" id="pickPhotoBtn" style="display:none;border-color:#93c5fd;color:#1e3a8a;background:#eff6ff">📷 No barcode — take a photo</button>
+    <button class="scan-skip" id="pickBundleBtn" style="display:none;border-color:#ddd6fe;color:#5b21b6;background:#faf5ff">🧩 Bundle — one sticker, several products</button>
     <button class="scan-skip" id="pickSkipBtn" style="display:none"></button>
+    </div>
     <input id="pickPhotoInp" type="file" accept="image/*" capture="environment" style="display:none">
     <!-- Bundle (kit) mode: this one sticker is physically several products. Scans route here until Done. -->
     <div id="pickBundlePanel" style="display:none;border:2px solid #c4b5fd;background:#faf5ff;border-radius:14px;padding:13px 14px;margin-bottom:10px">
-      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><div style="font-weight:900;color:#6b21a8;font-size:15px;flex:1">🧩 <span id="pbTitle">Bundle — sticker</span></div><button id="pickBundleClose" aria-label="Close bundle" style="border:1px solid #c4b5fd;background:#fff;color:#6b21a8;border-radius:9px;width:32px;height:32px;font-size:18px;font-weight:900;line-height:1;cursor:pointer;font-family:inherit">✕</button></div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px"><div style="font-weight:900;color:#6b21a8;font-size:15px;flex:1">🧩 <span id="pbTitle">Bundle — sticker</span></div><button id="pickBundleClose" aria-label="Close bundle" style="border:1px solid #c4b5fd;background:#fff;color:#6b21a8;border-radius:9px;width:44px;height:44px;font-size:18px;font-weight:900;line-height:1;cursor:pointer;font-family:inherit">✕</button></div>
       <div style="font-size:12.5px;color:#6b21a8;margin-bottom:10px" id="pbHint">Scan EACH product that goes in this one sticker. Tap Done when the bundle is complete.</div>
       <div id="pbList" style="margin-bottom:10px"></div>
       <button class="scan-skip" id="pickBundlePhoto" style="border-color:#93c5fd;color:#1e40af;background:#eff6ff;margin-bottom:8px">📷 No barcode — take a photo</button>
@@ -5766,7 +5791,13 @@ var T={en:{
  wrongshowanyway:'Recolectar de todos modos (gerente)',whichlive:'¿En qué live estás trabajando?'
 }};
 function t(k){return (T[LANG]&&T[LANG][k])||T.en[k]||k}
-function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);location.reload()}
+function toggleLang(){
+ LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);
+ // Keep the open order and the chosen live across the reload. A plain reload
+ // used to drop the picker back on the live list and lose the order on screen.
+ try{sessionStorage.setItem('pickLangResume',JSON.stringify({show:currentShow||'',order:currentDetail||''}));}catch(e){}
+ location.reload();
+}
 function applyLang(){
  document.querySelectorAll('[data-i18n]').forEach(function(e){e.innerHTML=t(e.dataset.i18n)});
  document.querySelectorAll('[data-i18n-ph]').forEach(function(e){e.placeholder=t(e.dataset.i18nPh)});
@@ -5782,6 +5813,14 @@ var currentShow=_urlShow||'';
 if(_urlShow){try{localStorage.setItem('pickShow',_urlShow);}catch(e){}
   try{history.replaceState(null,'',location.pathname);}catch(e){}}
 else{try{localStorage.removeItem('pickShow');}catch(e){}}
+// Language switch stashes the open order here, then reloads. Consume it once so a
+// later refresh still starts on the live list (cycle-85), but EN/ES does not drop the order.
+var _langResume=null,_resumeOrder='';
+try{var _lr=sessionStorage.getItem('pickLangResume');if(_lr){sessionStorage.removeItem('pickLangResume');_langResume=JSON.parse(_lr);}}catch(e){}
+if(_langResume){
+  if(_langResume.show){currentShow=_langResume.show;try{localStorage.setItem('pickShow',currentShow);}catch(e){}}
+  _resumeOrder=_langResume.order||'';
+}
 var currentDetail=null,currentItems=[],currentGiveaways=[],sessionCount=0,curItemId=null,fixItemId=null,bypassShowGuard=false;
 var availableShows=[];
 
@@ -5885,8 +5924,10 @@ function loadShows(){
         if(currentShow){
             // Already chose one — go straight to scan
             switchState('scan');
+            if(_resumeOrder){var _ro=_resumeOrder;_resumeOrder='';openDetail(_ro);}
             return;
         }
+        if(_resumeOrder){var _ro2=_resumeOrder;_resumeOrder='';openDetail(_ro2);return;}
         // Render show picker
         var list=document.getElementById('showList');
         if(availableShows.length===0){
@@ -5988,12 +6029,30 @@ function scanFailed(err){
     rearmScanner();
 }
 
+function _holdLine(d){
+    if(!d)return '';
+    if(d.error==='order_on_hold'||d.held) return d.message||'This order is on hold. Please check with a manager.';
+    return '';
+}
+function _flashHold(d,code){
+    sndError();
+    showHoldFlash(d.hold||{}, code||((d.hold&&d.hold.tracking)||''), _holdLine(d));
+    rearmScanner();
+}
 function lookupAndOpen(code){
     fetch('/api/pick/'+encodeURIComponent(code)).then(function(r){return r.json()}).then(function(d){
+        // Scope 'both' is a 409. Pack-only holds are still pickable (held is false).
+        if(d && (d.error==='order_on_hold'||d.held)){ _flashHold(d, code); return; }
         // /api/pick/<id> takes shipment_id. The label barcode is likely tracking_code.
         // Fall back to the generic shipment lookup which accepts either.
         if(!d.ok){
             return fetch('/api/shipment/'+encodeURIComponent(code)).then(function(r){return r.json()}).then(function(d2){
+                if(d2 && (d2.error==='order_on_hold'||d2.held)){
+                    var scope=(d2.hold&&d2.hold.scope)||'pack';
+                    // Pack-only: packing is blocked, picking is not. Open it by id.
+                    if(scope!=='both' && d2.hold && d2.hold.shipment_id){ openDetail(d2.hold.shipment_id); return; }
+                    _flashHold(d2, code); return;
+                }
                 if(!d2.ok){sndError();showToast(t('noshipment')+' "'+code+'"');rearmScanner();return}
                 openDetail(d2.shipment.shipment_id);
             });
@@ -6004,6 +6063,7 @@ function lookupAndOpen(code){
 
 function openDetail(sid){
     fetch('/api/pick/'+encodeURIComponent(sid)).then(function(r){return r.json()}).then(function(d){
+        if(d && (d.error==='order_on_hold'||d.held)){ _flashHold(d, (d.hold&&d.hold.tracking)||''); return; }
         if(!d.ok){sndError();showToast(d.error||t('lookupfailed'),true);rearmScanner();return}
         var s=d.shipment, items=d.items||[];
         // Hard cleanup gate — server tells us the show isn't clean yet.
@@ -6140,8 +6200,9 @@ function renderItems(){
     var multi=shows.length>1 && arr.some(function(x){return x.date<99999999;});
     var curx=null;
     // Re-scan mode: a tapped item becomes the current target even if it sits later in the order.
-    if(fixItemId!=null){ for(var fi=0;fi<arr.length;fi++){ if(arr[fi].it.id===fixItemId){ curx=arr[fi]; break; } } }
-    if(!curx){ for(var ci=0;ci<arr.length;ci++){ if(!arr[ci].it.picked){ curx=arr[ci]; break; } } }
+    // A cancelled line is never the scan target — not even after the last real item.
+    if(fixItemId!=null){ for(var fi=0;fi<arr.length;fi++){ if(arr[fi].it.id===fixItemId && !arr[fi].it.cancelled){ curx=arr[fi]; break; } } }
+    if(!curx){ for(var ci=0;ci<arr.length;ci++){ if(!arr[ci].it.cancelled && !arr[ci].it.picked){ curx=arr[ci]; break; } } }
     // Combined-order banner + the current item's table-set (which show it's from).
     var topHtml='';
     if(multi){
@@ -6188,7 +6249,7 @@ function renderItems(){
             var title= (!sk && p && p.name) ? escapeHtml(p.name) : renderProductName(it.product_name||'');
             var _dp=_partOf(it.product_name); if(_dp<9999) title=partChipSmall(_dp)+title;   // cycle-94: colour-coded part
             var sub= sk ? t('needscost') : (p ? ('✓ '+t('matchedw')+(p.cost!=null?(' · '+t('costonfile')):'')) : '✓');
-            var fixb='<button class="scan-fix" data-fix="'+it.id+'" style="margin-left:8px;border:1px solid var(--border,#e9e3e6);background:#fff;border-radius:9px;padding:6px 10px;font-weight:800;font-size:12px;color:var(--brand-ink,#b25570);cursor:pointer;font-family:inherit;white-space:nowrap">'+t('rescanbtn')+'</button>';
+            var fixb='<button class="scan-fix" data-fix="'+it.id+'" style="margin-left:8px;border:1px solid var(--border);background:var(--card);border-radius:9px;padding:6px 10px;min-height:44px;font-weight:800;font-size:12px;color:var(--brand-ink);cursor:pointer;font-family:inherit;white-space:nowrap">'+t('rescanbtn')+'</button>';
             var bndb='<button class="scan-bundle" data-bundle="'+it.id+'" style="margin-left:6px;border:1px solid #c4b5fd;background:#faf5ff;border-radius:9px;padding:6px 10px;font-weight:800;font-size:12px;color:#6b21a8;cursor:pointer;font-family:inherit;white-space:nowrap">'+t('reopenbundle')+'</button>';
             html+='<div class="scan-done-row"><div class="sdr-sk">'+escapeHtml(it.sku||'?')+'</div><div class="sdr-mid"><div class="sdr-t">'+title+'</div><div class="sdr-s">'+sub+'</div></div>'+tag+fixb+bndb+'</div>';
         });
@@ -6231,6 +6292,7 @@ function renderItems(){
 
 function toggleItem(itemId){
     fetch('/api/pick/item/'+itemId+'/toggle',{method:'POST'}).then(function(r){return r.json()}).then(function(d){
+        if(d && d.error==='order_on_hold'){ _flashHold(d,''); return; }
         if(!d.ok){sndError();showToast(d.error||'Error');return}
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it)it.picked=d.picked;
@@ -6258,6 +6320,7 @@ function doScanPick(itemId,code,override){
             return;
         }
         hideMismatch();
+        if(d && d.error==='order_on_hold'){ _flashHold(d,''); return; }
         if(!d.ok){ sndError(); showToast(d.error||t('notrecognized'),true); var si=document.getElementById('pickScanInput'); if(si)si.focus(); return; }
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it){ it.picked=1; it._skipped=false; it._prod=d.product?{name:d.product.name,in_stock:d.product.in_stock,cost:d.product.cost,auto:d.auto_created}:null; }
@@ -6279,6 +6342,7 @@ function fixPickItem(itemId){
 function doSkipPick(itemId){
     fetch('/api/pick/item/'+itemId+'/skip',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})})
      .then(function(r){return r.json()}).then(function(d){
+        if(d && d.error==='order_on_hold'){ _flashHold(d,''); return; }
         if(!d.ok){ sndError(); showToast(d.error||'Error',true); return; }
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it){ it.picked=1; it._skipped=true; it._prod=null; }
@@ -6314,6 +6378,7 @@ function doPhotoPick(itemId){
 function pkUpload(blob,itemId){
     var fd=new FormData();fd.append('file',blob,'pick.jpg');
     fetch('/api/pick/item/'+itemId+'/photo',{method:'POST',body:fd}).then(function(r){return r.json()}).then(function(d){
+        if(d && d.error==='order_on_hold'){ _flashHold(d,''); return; }
         if(!d.ok){ sndError(); showToast(d.error||'Error',true); return; }
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it){ it.picked=1; it._skipped=true; it._prod=null; it._photo=true; }
@@ -6383,6 +6448,7 @@ function reopenBundle(itemId){
 function doKitAdd(itemId,code){
   fetch('/api/pick/item/'+itemId+'/kit-add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})})
    .then(function(r){return r.json()}).then(function(d){
+      if(d && d.error==='order_on_hold'){ _flashHold(d,''); return; }
       if(!d.ok){ sndError(); showToast(d.error||t('notrecognized'),true); var si=document.getElementById('pickScanInput'); if(si)si.focus(); return; }
       if(d.duplicate){ showToast(t('bundledup'),true); }
       else { var cp=d.component||{}; bundleComps.push({name:cp.name,sku:cp.sku,primary:!!d.primary}); sndCheck(); }
@@ -6397,6 +6463,7 @@ function doKitAdd(itemId,code){
 function pkUploadKit(blob,itemId){
   var fd=new FormData();fd.append('file',blob,'bundle.jpg');
   fetch('/api/pick/item/'+itemId+'/kit-photo',{method:'POST',body:fd}).then(function(r){return r.json()}).then(function(d){
+    if(d && d.error==='order_on_hold'){ _flashHold(d,''); return; }
     if(!d.ok){ sndError(); showToast(d.error||'Error',true); return; }
     bundleComps.push({name:(d.component&&d.component.name)||null,sku:(d.component&&d.component.sku)||null,primary:!!d.primary,photo:true});
     var it=currentItems.find(function(x){return x.id===itemId});
@@ -6445,6 +6512,7 @@ function completePick(){
         if(!confirm('Only '+pickedN+' of '+active.length+' items are checked. Mark this order picked anyway?'))return;
     }
     fetch('/api/pick/complete/'+encodeURIComponent(currentDetail),{method:'POST'}).then(function(r){return r.json()}).then(function(d){
+        if(d && d.error==='order_on_hold'){ _flashHold(d,''); return; }
         if(!d.ok){sndError();showToast(d.error||'Error');return}
         sndComplete();
         sessionCount++;

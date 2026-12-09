@@ -84,12 +84,13 @@ struct LineItem: Decodable, Hashable, Identifiable {
 struct ShipmentLookup: Decodable {
     let ok: Bool
     let error: String?
+    let message: String?
     let isGiveaway: Bool?
     let shipment: Shipment?
     let items: [LineItem]?
     let combinedFrom: [String]?
     enum CodingKeys: String, CodingKey {
-        case ok, error, shipment, items
+        case ok, error, message, shipment, items
         case isGiveaway = "is_giveaway", combinedFrom = "combined_from"
     }
 }
@@ -97,6 +98,7 @@ struct ShipmentLookup: Decodable {
 struct UploadResult: Decodable {
     let ok: Bool
     let error: String?
+    let message: String?
 }
 
 // MARK: - Picking
