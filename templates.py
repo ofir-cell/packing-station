@@ -8834,7 +8834,7 @@ document.getElementById('savePerms').addEventListener('click',function(){
 
 
 # ── INVENTORY — product catalog + receiving (weighted-avg cost) ──
-INVENTORY_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+INVENTORY_HTML = '''<!DOCTYPE html><html lang="en" dir="ltr"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 ''' + _FONT + '''
 <title>Inventory</title>
@@ -8842,9 +8842,9 @@ __NAVBAR_CSS__
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
-.page-hdr{padding:24px 28px 8px;max-width:1300px;margin:0 auto}
+.page-hdr{padding:24px 28px 8px;max-width:1600px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:12px}
 .page-title{font-size:22px;font-weight:800}.page-title span{color:var(--primary);margin-left:8px;font-weight:600;font-size:14px}
-.wrap{max-width:1300px;margin:0 auto;padding:8px 28px 40px}
+.wrap{max-width:1600px;margin:0 auto;padding:8px 28px 40px}
 .card{background:#ffffff;border:1px solid rgba(17,24,39,0.096);border-radius:16px;padding:20px 22px;margin-bottom:20px}
 .card h2{font-size:14px;font-weight:800;color:var(--primary);text-transform:uppercase;letter-spacing:.6px;margin-bottom:14px}
 .row{display:flex;gap:12px;align-items:end;flex-wrap:wrap}
@@ -8865,9 +8865,37 @@ th{font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px}
 .modal h3{font-size:17px;font-weight:800;margin-bottom:16px}
 .modal .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .modal .grid .full{grid-column:1/3}
+.sheet{overflow:auto;-webkit-overflow-scrolling:touch}
+.sheet table{min-width:1100px}
+td.cell{cursor:text;min-width:96px}
+td.cell[data-field="name"]{min-width:220px}
+.preview-wrap{overflow:auto;max-height:320px}
+.preview-wrap table{width:100%;min-width:0}
+td.cell.saving{box-shadow:inset 0 0 0 2px var(--warning)}
+td.cell.ok{background:var(--success-bg)}
+td.cell.err{background:var(--danger-bg)}
+.cell-in{width:100%;min-height:40px;font:inherit;font-size:16px;border:2px solid var(--primary);border-radius:8px;padding:6px 8px;background:#fff;color:var(--text)}
+.photo-cell{min-width:120px}
+.modal .box.wide{max-width:720px;width:100%;max-height:calc(100vh - 24px);overflow:auto;background:var(--surface);padding:0}
+.pform{padding:18px 22px 8px;display:flex;flex-direction:column;gap:12px}
+.pform .f input,.pform select,.pform textarea{width:100%;min-height:48px;font-size:17px;padding:12px 14px;border-radius:12px;border:2px solid var(--border-strong);background:#fff;color:var(--text);font-family:inherit}
+.pform textarea{min-height:96px;font-size:15px}
+.pform .f label{font-size:13px}
+.psave{position:sticky;bottom:0;display:flex;gap:10px;flex-wrap:wrap;padding:14px 22px 18px;background:var(--surface);border-top:1px solid var(--border)}
+.psave .btn-p{flex:1;min-height:52px;font-size:17px}
+.reason-pop{position:fixed;z-index:320;background:#fff;border:1px solid var(--border-strong);border-radius:14px;padding:14px;width:min(320px,calc(100vw - 24px));box-shadow:0 12px 32px rgba(20,27,38,.16);display:none}
+.reason-pop select,.reason-pop input{width:100%;min-height:44px;font-size:16px;padding:8px 10px;border-radius:10px;border:2px solid var(--border-strong);font-family:inherit}
+.preview-table{width:100%;border-collapse:collapse}
+.preview-table th,.preview-table td{padding:8px 10px;border-bottom:1px solid var(--border);text-align:left;font-size:14px}
+.unk{background:var(--warning-bg);color:var(--warning);border-radius:10px;padding:10px 12px;font-size:14px;margin-top:10px}
+.paste-map{display:flex;flex-direction:column;gap:4px;min-width:140px;font-size:13px;font-weight:700;color:var(--text-muted)}
+.photo-row{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.hint-opt{font-size:13px;color:var(--text-muted);font-weight:600}
+@media(max-width:820px){.modal .box.wide{max-width:100%;max-height:100%;border-radius:12px}}
 </style></head><body>
 __NAVBAR__
-<div class="page-hdr"><div class="page-title">📦 Inventory <span>__NAME__</span></div></div>
+<div class="page-hdr"><div class="page-title">📦 <span data-i18n="catalog">Inventory</span> <span>__NAME__</span></div>
+<button type="button" class="btn btn-s" id="langBtn">Español</button></div>
 <div class="wrap">
 <div class="card">
   <h2>📥 Receive stock</h2>
@@ -8882,7 +8910,7 @@ __NAVBAR__
 </div>
 <div class="card">
   <h2>📄 Bulk import (CSV)</h2>
-  <div class="muted" style="font-size:13px;margin-bottom:12px">Load your whole catalog + stock at once. Columns (any order): <b>SKU, Name, Barcode, Category, Quantity, Unit Cost</b>. Leave SKU blank for an auto 4-digit number. <a href="/api/products/template.csv" style="color:var(--primary);text-decoration:underline">Download template</a></div>
+  <div class="muted" style="font-size:13px;margin-bottom:12px">Load your whole catalog + stock at once. Columns (any order): <b>SKU, Name, Barcode, Category, Quantity, Unit Cost</b>. Optional, never required: <b>Shelf location, Photo</b>. Leave SKU blank for an auto 4-digit number. Excel workbooks should be saved as CSV, or pasted with Paste from sheet. <a href="/api/products/template.csv" style="color:var(--primary);text-decoration:underline">Download template</a></div>
   <div class="row">
     <div class="f" style="flex:1;min-width:220px"><label>CSV file</label><input id="csvFile" type="file" accept=".csv,text/csv" style="width:100%;padding:9px"></div>
     <div class="f"><label>On-hand mode</label>
@@ -8939,103 +8967,202 @@ __NAVBAR__
 <div class="card">
   <h2>🗂️ Product catalog</h2>
   <div class="row" style="margin-bottom:14px">
-    <div class="f" style="flex:1"><label>Search</label><input id="q" placeholder="SKU, name, or barcode" style="width:100%"></div>
-    <button class="btn btn-s" id="lowBtn">⚠️ Low stock</button>
+    <div class="f" style="flex:1"><label data-i18n="search">Search</label><input id="q" placeholder="SKU, name, or barcode" data-i18n-ph="search" style="width:100%"></div>
+    <button class="btn btn-s" id="selFiltered" type="button">Select all filtered</button>
+    <button class="btn btn-s" id="lowBtn" type="button">⚠️ Low stock</button>
     <a class="btn btn-s" href="/admin/stocktake" style="text-decoration:none">🔢 Stock take</a>
     <a class="btn btn-s" href="/api/products/export.csv" style="text-decoration:none">⬇️ Export all</a>
     <select id="expShow" style="max-width:200px"><option value="">⬇️ Export by show…</option></select>
     <button class="btn btn-s adminOnly" id="resyncBtn" title="Recompute stock from the currently packed boxes and matches">♻️ Resync stock</button>
     <a class="btn btn-s" href="/admin/purchasing" style="text-decoration:none">📥 Purchasing</a>
-    <button class="btn btn-s" id="addBtn">+ New product</button>
+    <button class="btn btn-s" id="bPaste" type="button" data-i18n="paste_btn">Paste from sheet</button>
+    <button class="btn btn-s" id="addBtn" type="button" data-i18n="new_product">+ New product</button>
     <button class="btn btn-s adminOnly" id="archViewBtn" title="Show products you've archived">🗄️ Archived</button>
   </div>
   <div id="bulkBar" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px 14px;background:var(--primary-soft);border:1px solid #f3c3d0;border-radius:12px">
     <b id="bulkCount" style="color:var(--brand-ink)">0 selected</b>
     <button class="btn btn-s adminOnly" id="bArchive">🗄️ Archive</button>
     <button class="btn btn-s adminOnly" id="bRestore" style="display:none">↩️ Restore</button>
-    <button class="btn btn-s" id="bCat">🏷️ Set category</button>
-    <button class="btn btn-ghost btn-s" id="bClear">Clear</button>
-    <span class="muted" style="font-size:12px">Tip: click a name to rename it inline.</span>
+    <button class="btn btn-s" id="bCat" type="button">🏷️ Set category</button>
+    <button class="btn btn-s" id="bEdit" type="button" data-i18n="bulk_edit">Bulk edit</button>
+    <button class="btn btn-s" id="bClear" type="button">Clear</button>
+    <span class="muted" style="font-size:13px" data-i18n="tip">Click a cell to edit. Enter or Tab saves and moves. Esc cancels.</span>
   </div>
-  <table><thead><tr><th style="width:34px"><input type="checkbox" id="selAll" title="Select all" onclick="toggleAll(this)"></th><th>SKU</th><th>Name</th><th>Barcode</th><th>On hand</th><th>Avg cost</th><th>Target</th><th>Label</th></tr></thead>
-  <tbody id="rows"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody></table>
+  <div class="sheet">
+  <table><thead><tr>
+    <th style="width:44px"><input type="checkbox" id="selAll" aria-label="Select all filtered" onclick="toggleAll(this)"></th>
+    <th data-i18n="sku">SKU</th>
+    <th data-i18n="th_photo">Photo</th>
+    <th data-i18n="th_name">Name</th>
+    <th data-i18n="th_barcode">Barcode</th>
+    <th data-i18n="th_shelf">Shelf</th>
+    <th data-i18n="th_oh">On hand</th>
+    <th data-i18n="th_re">Reorder min</th>
+    <th class="adminOnly" data-i18n="th_cost">Cost</th>
+    <th data-i18n="th_target">Target</th>
+    <th data-i18n="th_retail">Retail</th>
+    <th data-i18n="th_cat">Category</th>
+    <th data-i18n="th_sup">Supplier</th>
+    <th data-i18n="th_var">Variant</th>
+    <th data-i18n="th_parent">Parent</th>
+    <th data-i18n="th_label">Label</th>
+  </tr></thead>
+  <tbody id="rows"><tr><td colspan="16" class="muted">Loading…</td></tr></tbody></table>
+  </div>
+  <input type="file" id="cellPhoto" accept="image/*" capture="environment" style="display:none">
 </div>
 </div>
 
 <datalist id="prodList2"></datalist>
-<div class="modal" id="pModal"><div class="box" style="max-width:660px">
-  <h3 id="pTitle">Product</h3>
-  <div style="display:flex;gap:18px;align-items:flex-start">
-    <div style="flex:0 0 140px;text-align:center">
-      <img id="pImg" alt="" style="width:140px;height:140px;object-fit:cover;border-radius:12px;background:#eef0f4;border:1px solid #e4e7ec;display:block">
-      <input type="file" id="pCamera" accept="image/*" capture="environment" style="display:none">
-      <input type="file" id="pFile" accept="image/*" style="display:none">
-      <button class="btn btn-p" style="margin-top:8px;width:100%;font-size:12px" id="pCamBtn">📸 Take photo</button>
-      <button class="btn btn-s" style="margin-top:6px;width:100%;font-size:12px" id="pPhotoBtn">🖼️ Upload photo</button>
-    </div>
-    <div style="flex:1">
-      <div class="grid">
-        <div class="f full"><label>Name *</label><input id="pName" placeholder="Product name" style="width:100%"></div>
-        <div class="f"><label>SKU</label><input id="pSku" placeholder="Blank = auto 4-digit" style="width:100%"></div>
-        <div class="f"><label>Category</label><input id="pCat" placeholder="Optional" style="width:100%"></div>
-        <div class="f full"><label>Barcode</label>
-          <div style="display:flex;gap:6px">
-            <input id="pBarcode" placeholder="Manufacturer barcode — or generate one" style="flex:1">
-            <button class="btn btn-s" id="pLookupBc" style="white-space:nowrap" title="Search online databases for this barcode">🔍 Lookup</button>
-            <button class="btn btn-s" id="pGenBc" style="white-space:nowrap">Generate</button>
-          </div>
-        </div>
-        <div class="f adminOnly"><label>Cost price ($)</label><input id="pCost" type="number" step="0.01" placeholder="0.00" style="width:100%"></div>
-        <div class="f"><label>Target sell price ($)</label><input id="pTarget" type="number" step="0.01" placeholder="0.00" style="width:100%"></div>
-        <div class="f"><label>Retail price / MSRP ($)</label><input id="pRetail" type="number" step="0.01" placeholder="0.00" style="width:100%"><div id="pRetailSrc" style="font-size:12px;color:#94a3b8;font-weight:700;margin-top:3px"></div></div>
-        <div class="f" id="pNotesBox" style="display:none;grid-column:1/-1"><label>Notes (saved — used by Scanit)</label><div id="pNotes" style="font-size:13px;font-weight:600;color:#334155;line-height:1.5"></div></div>
-        <div class="f adminOnly"><label>Quantity on hand</label><input id="pQty" type="number" placeholder="0" style="width:100%"></div>
-        <div class="f"><label>Reorder point (alert when ≤)</label><input id="pReorder" type="number" placeholder="0" style="width:100%"></div>
-        <div class="f"><label>Supplier</label><input id="pSupplier" placeholder="Optional" style="width:100%"></div>
-        <div class="f"><label>Variant (shade / size)</label><input id="pVariant" placeholder="e.g. Red, Large" style="width:100%"></div>
-        <div class="f"><label>Parent SKU (if a variant)</label><input id="pParent" list="prodList2" placeholder="Groups shades together" style="width:100%"></div>
+<div class="modal" id="pModal"><div class="box wide">
+  <div class="pform">
+    <h3 id="pTitle" data-i18n="product">Product</h3>
+    <div class="photo-row">
+      <img id="pImg" alt="" style="width:96px;height:96px;object-fit:cover;border-radius:12px;background:#eef0f4;border:1px solid var(--border);display:block">
+      <div>
+        <div class="hint-opt" data-i18n="optional">Optional</div>
+        <input type="file" id="pCamera" accept="image/*" capture="environment" style="display:none">
+        <input type="file" id="pFile" accept="image/*" style="display:none">
+        <button class="btn btn-p" type="button" id="pCamBtn" data-i18n="take_photo">Take photo</button>
+        <button class="btn btn-s" type="button" id="pPhotoBtn" data-i18n="upload_photo">Upload photo</button>
       </div>
-      <div class="muted" id="pMargin" style="margin-top:10px;font-size:13px"></div>
-      <div id="pHistory" style="margin-top:12px"></div>
     </div>
+    <div class="f"><label for="pName">Name *</label><input id="pName" data-i18n-ph="name_ph" placeholder="Product name" autocomplete="off"></div>
+    <div class="f"><label for="pBarcode">Barcode</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="pBarcode" data-i18n-ph="scan_ph" placeholder="Scan or type a barcode" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" style="flex:1;min-width:180px">
+        <button class="btn btn-s" type="button" id="pLookupBc" data-i18n="lookup">Lookup</button>
+        <button class="btn btn-s" type="button" id="pGenBc" data-i18n="generate">Generate</button>
+      </div>
+      <div class="hint-opt">Scanner ready. Scan, then Enter moves to the name.</div>
+    </div>
+    <div class="f"><label for="pSku">SKU</label><input id="pSku" placeholder="Blank = auto 4-digit" autocomplete="off"></div>
+    <div class="f"><label for="pCat">Category</label><input id="pCat" placeholder="Optional"></div>
+    <div class="f"><label for="pShelf">Shelf location <span class="hint-opt" data-i18n="optional">Optional</span></label><input id="pShelf" data-i18n-ph="shelf_ph" placeholder="Aisle, bin, or shelf" autocomplete="off"></div>
+    <div class="f adminOnly"><label for="pCost">Cost price ($)</label><input id="pCost" type="number" step="0.01" inputmode="decimal" placeholder="0.00"></div>
+    <div class="f"><label for="pTarget">Target sell price ($)</label><input id="pTarget" type="number" step="0.01" inputmode="decimal" placeholder="0.00"></div>
+    <div class="f"><label for="pRetail">Retail price / MSRP ($)</label><input id="pRetail" type="number" step="0.01" inputmode="decimal" placeholder="0.00"><div id="pRetailSrc" style="font-size:13px;color:var(--text-muted);font-weight:700;margin-top:4px"></div></div>
+    <div class="f" id="pNotesBox" style="display:none"><label>Notes</label><div id="pNotes" style="font-size:15px;font-weight:600;line-height:1.5"></div></div>
+    <div class="f adminOnly"><label for="pQty">Quantity on hand</label><input id="pQty" type="number" inputmode="numeric" placeholder="0"></div>
+    <div class="f"><label for="pReorder">Reorder / min level</label><input id="pReorder" type="number" inputmode="numeric" placeholder="0"></div>
+    <div class="f"><label for="pSupplier">Supplier</label><input id="pSupplier" placeholder="Optional"></div>
+    <div class="f"><label for="pVariant">Variant (shade / size)</label><input id="pVariant" placeholder="e.g. Red, Large"></div>
+    <div class="f"><label for="pParent">Parent SKU</label><input id="pParent" list="prodList2" placeholder="Optional"></div>
+    <div class="muted" id="pMargin" style="font-size:14px"></div>
+    <div class="muted" id="pResult" style="font-size:14px"></div>
+    <div id="pHistory"></div>
   </div>
-  <div class="muted" id="pResult" style="margin:12px 0;font-size:13px"></div>
-  <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;margin-top:6px">
-    <div style="display:flex;gap:10px;align-items:center">
-      <a id="pLabel" href="#" target="_blank" class="btn btn-s" style="text-decoration:none;visibility:hidden">🏷️ Print label</a>
-      <button class="btn btn-s" id="pHistCsv" style="display:none" onclick="if(curSku)window.open('/api/product/'+encodeURIComponent(curSku)+'/moves.csv','_blank')">⬇️ Export history</button>
-    </div>
-    <div style="display:flex;gap:10px">
-      <button class="btn btn-s" onclick="closeP()">Close</button>
-      <button class="btn btn-p" id="pSave">Save</button>
-    </div>
+  <div class="psave">
+    <a id="pLabel" href="#" target="_blank" class="btn btn-s" style="text-decoration:none;visibility:hidden" data-i18n="print_label">Print label</a>
+    <button class="btn btn-s" type="button" id="pHistCsv" style="display:none" onclick="if(curSku)window.open('/api/product/'+encodeURIComponent(curSku)+'/moves.csv','_blank')" data-i18n="export_hist">Export history</button>
+    <button class="btn btn-s" type="button" onclick="closeP()" data-i18n="close">Close</button>
+    <button class="btn btn-p" type="button" id="pSave" data-i18n="save_product">Save product</button>
   </div>
 </div></div>
 
+<div class="modal" id="bulkModal"><div class="box wide">
+  <div class="pform">
+    <h3 data-i18n="bulk_title">Bulk edit</h3>
+    <div class="muted" id="bulkWho" style="font-size:15px"></div>
+    <div class="f"><label for="bulkField">Field</label><select id="bulkField"></select></div>
+    <div class="f"><label for="bulkOp">Change</label>
+      <select id="bulkOp">
+        <option value="set" data-i18n="op_set">Set to a value</option>
+        <option value="percent" data-i18n="op_pct">Change by percent</option>
+        <option value="amount" data-i18n="op_amt">Change by amount</option>
+      </select>
+    </div>
+    <div class="f"><label for="bulkValue">Value</label><input id="bulkValue" inputmode="decimal" placeholder="10, -2.50, or 15%"></div>
+    <div id="bulkReason" style="display:none">
+      <div class="f"><label for="bulkReasonCode" data-i18n="stock_reason">Reason for the stock change</label>
+        <select id="bulkReasonCode">
+          <option value="" data-i18n="reason_pick">Choose a reason</option>
+          <option value="count" data-i18n="reason_count">Stock count</option>
+          <option value="damaged" data-i18n="reason_damaged">Damaged</option>
+          <option value="received" data-i18n="reason_received">Received</option>
+          <option value="shrinkage" data-i18n="reason_shrinkage">Shrinkage</option>
+          <option value="correction" data-i18n="reason_correction">Correction</option>
+          <option value="other" data-i18n="reason_other">Other</option>
+        </select>
+      </div>
+      <div class="f"><label for="bulkReasonNote" data-i18n="reason_note">Note</label><input id="bulkReasonNote" maxlength="200" placeholder="Required when the reason is Other"></div>
+    </div>
+    <div id="bulkPreview"></div>
+    <div class="muted" id="bulkMsg" style="font-size:14px"></div>
+  </div>
+  <div class="psave">
+    <button class="btn btn-s" type="button" id="bulkPreviewBtn" data-i18n="preview">Preview</button>
+    <button class="btn btn-p" type="button" id="bulkApplyBtn" data-i18n="apply">Apply</button>
+    <button class="btn btn-s" type="button" id="bulkCloseBtn" data-i18n="cancel">Cancel</button>
+  </div>
+</div></div>
+
+<div class="modal" id="pasteModal"><div class="box wide">
+  <div class="pform">
+    <h3 data-i18n="paste_title">Paste from Excel or Google Sheets</h3>
+    <div class="muted" style="font-size:14px" data-i18n="paste_help">Copy rows in the sheet, then paste here. Match each row by SKU or barcode. Unknown rows are listed and not created.</div>
+    <div class="f"><label for="pasteKey" data-i18n="match">Match rows by</label>
+      <select id="pasteKey"><option value="sku">SKU</option><option value="barcode">Barcode</option></select>
+    </div>
+    <div class="f"><label for="pasteBox" data-i18n="paste_box">Paste rows</label>
+      <textarea id="pasteBox" placeholder="SKU&#9;Name&#9;Target price"></textarea>
+    </div>
+    <div id="pasteMap" style="display:flex;gap:10px;flex-wrap:wrap"></div>
+    <div id="pasteReason" style="display:none">
+      <div class="f"><label for="pasteReasonCode" data-i18n="stock_reason">Reason for the stock change</label>
+        <select id="pasteReasonCode">
+          <option value="" data-i18n="reason_pick">Choose a reason</option>
+          <option value="count" data-i18n="reason_count">Stock count</option>
+          <option value="damaged" data-i18n="reason_damaged">Damaged</option>
+          <option value="received" data-i18n="reason_received">Received</option>
+          <option value="shrinkage" data-i18n="reason_shrinkage">Shrinkage</option>
+          <option value="correction" data-i18n="reason_correction">Correction</option>
+          <option value="other" data-i18n="reason_other">Other</option>
+        </select>
+      </div>
+      <div class="f"><label for="pasteReasonNote" data-i18n="reason_note">Note</label><input id="pasteReasonNote" maxlength="200"></div>
+    </div>
+    <div id="pastePreview"></div>
+    <div class="muted" id="pasteMsg" style="font-size:14px"></div>
+  </div>
+  <div class="psave">
+    <button class="btn btn-s" type="button" id="pastePreviewBtn" data-i18n="preview">Preview</button>
+    <button class="btn btn-p" type="button" id="pasteApplyBtn" data-i18n="apply">Apply</button>
+    <button class="btn btn-s" type="button" id="pasteCloseBtn" data-i18n="cancel">Cancel</button>
+  </div>
+</div></div>
+
+<div id="reasonPop" class="reason-pop" role="dialog" aria-label="Stock reason">
+  <div class="f"><label for="reasonCode" data-i18n="stock_reason">Reason for the stock change</label>
+    <select id="reasonCode">
+      <option value="" data-i18n="reason_pick">Choose a reason</option>
+      <option value="count" data-i18n="reason_count">Stock count</option>
+      <option value="damaged" data-i18n="reason_damaged">Damaged</option>
+      <option value="received" data-i18n="reason_received">Received</option>
+      <option value="shrinkage" data-i18n="reason_shrinkage">Shrinkage</option>
+      <option value="correction" data-i18n="reason_correction">Correction</option>
+      <option value="other" data-i18n="reason_other">Other</option>
+    </select>
+  </div>
+  <div class="f" style="margin-top:8px"><label for="reasonNote" data-i18n="reason_note">Note</label>
+    <input id="reasonNote" maxlength="200" placeholder="Required when the reason is Other">
+  </div>
+  <div style="display:flex;gap:8px;margin-top:12px">
+    <button type="button" class="btn btn-p" id="reasonOk" data-i18n="save_stock">Save stock</button>
+    <button type="button" class="btn btn-s" id="reasonCancel" data-i18n="cancel">Cancel</button>
+  </div>
+</div>
+
 <div class="toast" id="t"></div>
+<script src="/static/inventory_edit.js"></script>
 <script>
 function toast(m,e){var t=document.getElementById('t');t.textContent=m;t.className=e?'toast err':'toast';t.style.display='block';setTimeout(function(){t.style.display='none'},3000)}
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML}
 function money(v){return v==null?'—':'$'+Number(v).toFixed(2)}
 var lowMode=false, archMode=false;
 function renderRows(rows){
-  if(!rows.length){document.getElementById('rows').innerHTML='<tr><td colspan="9" class="muted">'+(archMode?'No archived products.':(lowMode?'Nothing low on stock. 🎉':'No products yet. Receive stock or add a product.'))+'</td></tr>';selChanged();return}
-  document.getElementById('rows').innerHTML=rows.map(function(p){
-    var img=p.image_url?'<img class="thumb" src="'+esc(p.image_url)+'">':'<div class="thumb"></div>';
-    var oh=(p.on_hand||0);
-    var low=oh<0?' style="color:#e11d48;font-weight:800"':((p.reorder_point>0&&oh<=p.reorder_point)||oh<=0?' style="color:#c2410c;font-weight:700"':'');
-    var vlabel=p.variant_name?' <span style="background:var(--primary-soft);color:var(--brand-ink);border-radius:50px;padding:1px 8px;font-size:12px;font-weight:700">'+esc(p.variant_name)+'</span>':'';
-    var vind=p.parent_sku?'<span class="muted" style="margin-right:4px">↳</span>':'';
-    // Name is inline-editable (click to rename). contenteditable keeps it light for hundreds of 'New product' stubs.
-    var nameCell='<span class="pname" data-sku="'+esc(p.sku)+'" contenteditable="true" onclick="event.stopPropagation()" onfocus="nameFocus(this)" onblur="saveName(this)" onkeydown="nameKey(event,this)" style="outline:none;border-radius:6px;padding:1px 4px;cursor:text" title="Click to rename">'+esc(p.name||'')+'</span>';
-    return '<tr style="cursor:pointer" onclick="openP(\\''+esc(p.sku)+'\\')">'+
-      '<td onclick="event.stopPropagation()"><input type="checkbox" class="rsel" data-sku="'+esc(p.sku)+'" onclick="event.stopPropagation();selChanged()"></td>'+
-      '<td class="sku">'+esc(p.sku)+'</td><td>'+vind+nameCell+vlabel+'</td><td class="muted">'+esc(p.barcode||'—')+'</td>'+
-      '<td'+low+'>'+oh+(p.reorder_point>0?(' <span class="muted" style="font-size:12px">/'+p.reorder_point+'</span>'):'')+'</td><td>'+money(p.avg_cost)+'</td><td>'+money(p.target_price)+'</td>'+
-      '<td><a href="/api/product/'+encodeURIComponent(p.sku)+'/label.pdf" target="_blank" onclick="event.stopPropagation()" style="color:var(--primary);text-decoration:underline">🏷️ Print</a></td></tr>';
-  }).join('');
-  var sa=document.getElementById('selAll'); if(sa)sa.checked=false;
-  selChanged();
+  if(window.invRenderRows) return window.invRenderRows(rows);
+  document.getElementById('rows').innerHTML='<tr><td colspan="16" class="muted">Loading the catalog editor…</td></tr>';
 }
 function load(){
   if(lowMode){fetch('/api/inventory/low-stock').then(function(r){return r.json()}).then(function(d){renderRows(d.products||[])});return}
@@ -9248,8 +9375,9 @@ function fillP(p){
     var n={};try{n=JSON.parse(p.product_notes||'{}')||{};}catch(e){}
     var t=(n.top||n.heart||n.base)?['Top: '+(n.top||'—'),'Heart: '+(n.heart||'—'),'Base: '+(n.base||'—')].join(' · '):(n.points||[]).join(' · ');
     document.getElementById('pNotesBox').style.display=t?'block':'none';document.getElementById('pNotes').textContent=t;})();
-  document.getElementById('pQty').value=(p.on_hand!=null?p.on_hand:'');
-  document.getElementById('pReorder').value=(p.reorder_point||'');
+  document.getElementById('pQty').value=(p.on_hand!=null?p.on_hand:'0');
+  document.getElementById('pReorder').value=(p.reorder_point!=null && p.reorder_point!=='' ? p.reorder_point : '0');
+  var shelfEl=document.getElementById('pShelf'); if(shelfEl) shelfEl.value=p.shelf_location||'';
   document.getElementById('pSupplier').value=p.supplier||'';
   document.getElementById('pVariant').value=p.variant_name||'';
   document.getElementById('pParent').value=p.parent_sku||'';
@@ -9275,7 +9403,7 @@ function loadHistory(sku){
 function openP(sku){
   document.getElementById('pModal').classList.add('on');
   if(sku){fetch('/api/product/'+encodeURIComponent(sku)).then(function(r){return r.json()}).then(function(d){if(d.ok)fillP(d.product);else toast('Not found',true)});}
-  else{fillP({});document.getElementById('pName').focus();}
+  else{fillP({});var bc=document.getElementById('pBarcode'); if(bc) bc.focus(); else document.getElementById('pName').focus();}
 }
 function closeP(){document.getElementById('pModal').classList.remove('on')}
 document.getElementById('addBtn').addEventListener('click',function(){openP(null)});
@@ -9285,7 +9413,7 @@ function saveP(cb){
   var name=gv('pName');if(!name){toast('Name required',true);return}
   var body={name:name,sku:gv('pSku')||curSku,barcode:gv('pBarcode'),category:gv('pCat'),
     target_price:gv('pTarget')||0,retail_price:gv('pRetail')||0,supplier:gv('pSupplier'),reorder_point:gv('pReorder')||0,
-    variant_name:gv('pVariant'),parent_sku:gv('pParent')};
+    shelf_location:gv('pShelf'),variant_name:gv('pVariant'),parent_sku:gv('pParent')};
   if(foundImg)body.image_url=foundImg;   // image found via barcode lookup
   if(ROLE==='admin'){if(gv('pCost')!=='')body.cost=gv('pCost');if(gv('pQty')!=='')body.on_hand=gv('pQty');}
   fetch('/api/products',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
