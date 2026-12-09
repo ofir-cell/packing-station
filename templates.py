@@ -15984,7 +15984,7 @@ td{padding:10px;border-bottom:1px solid #f0edf6}.mono{font-family:ui-monospace,M
 </style></head><body>__NAVBAR__
 <div class="wrap">
   <h1>🔑 API keys</h1>
-  <div class="sub">Scoped, revocable keys for the AI Chief of Staff. One key per account. The key is shown once — copy it then.</div>
+  <div class="sub">Scoped, revocable keys for the AI Chief of Staff. A key is bound to the account you are signed in to and cannot be pointed at another account. The key is shown once — copy it then.</div>
   <div class="warn">Treat a key like a password. Give it to the AI over a secure channel, never paste it where others can read it. Revoke instantly if it leaks.</div>
 
   <div id="revealWrap"></div>
@@ -15993,7 +15993,6 @@ td{padding:10px;border-bottom:1px solid #f0edf6}.mono{font-family:ui-monospace,M
     <b>Create a key</b>
     <div class="row">
       <div><label>Label</label><input id="label" placeholder="Grok — HERA CS"></div>
-      <div><label>Account (org)</label><select id="org"></select></div>
     </div>
     <label>Scopes</label>
     <div class="row">
@@ -16011,7 +16010,6 @@ td{padding:10px;border-bottom:1px solid #f0edf6}.mono{font-family:ui-monospace,M
 <script>
 function esc(s){return (s==null?"":String(s)).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c];});}
 function J(u,o){return fetch(u,o).then(function(r){return r.json();});}
-function loadOrgs(){J("/api/orgs").then(function(d){var orgs=(d&&d.orgs)||d||[];var sel=document.getElementById("org");var html="";(orgs||[]).forEach(function(o){var id=o.org_id||o.id||o;var nm=o.company_name||o.name||id;html+='<option value="'+esc(id)+'">'+esc(nm)+' ('+esc(id)+')</option>';});sel.innerHTML=html||'<option value="">(default)</option>';}).catch(function(){document.getElementById("org").innerHTML='<option value="">(current account)</option>';});}
 function load(){J("/api/apikeys").then(function(d){
   if(!d.ok){document.getElementById("rows").innerHTML='<tr><td colspan="6" class="mut">'+esc(d.error||"error")+'</td></tr>';return;}
   document.getElementById("rows").innerHTML=d.keys.map(function(k){
@@ -16022,7 +16020,7 @@ function load(){J("/api/apikeys").then(function(d){
 });}
 document.getElementById("create").onclick=function(){
   var scopes=[].slice.call(document.querySelectorAll(".sc:checked")).map(function(x){return x.value;});
-  var body={label:document.getElementById("label").value.trim(),org:document.getElementById("org").value,scopes:scopes};
+  var body={label:document.getElementById("label").value.trim(),scopes:scopes};
   J("/api/apikeys",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(d){
     if(!d.ok){alert(d.error||"error");return;}
     document.getElementById("revealWrap").innerHTML='<div class="reveal"><div><b>New key for '+esc(d.label)+' · '+esc(d.org)+'</b> — copy it now, it will not be shown again.</div><div class="k" id="newkey">'+esc(d.key)+'</div><button class="btn" style="margin-top:8px" onclick="copyKey()">Copy</button></div>';
@@ -16032,7 +16030,7 @@ document.getElementById("create").onclick=function(){
 };
 function copyKey(){var t=document.getElementById("newkey").textContent;navigator.clipboard.writeText(t).then(function(){alert("Copied");},function(){});}
 function revoke(id){if(!confirm("Revoke this key? The AI using it loses access immediately."))return;J("/api/apikeys/"+id+"/revoke",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}).then(function(){load();});}
-loadOrgs();load();
+load();
 </script>
 </body></html>'''
 
