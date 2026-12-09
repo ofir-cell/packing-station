@@ -73,6 +73,8 @@ git push origin main
 
 Required Railway env vars: `SECRET_KEY`, `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `RETENTION_DAYS=30`, `DATA_DIR=/data`, plus `ANTHROPIC_API_KEY` if AI parsing is wanted.
 
+Optional, off unless set: `PAGE_VIEW_LOG_UNTIL=YYYY-MM-DD` (UTC). While today's UTC date is on or before that day, each org records HTML page opens (route, role, username) in its own `shipments.db`. The next day logging stops by itself. Admins read the counts at `/admin/page-views`. Leave the variable unset to keep logging off.
+
 See `DEPLOYMENT.md` in the drafts folder for the full first-time setup (R2 bucket, lifecycle rules, API tokens).
 
 ---

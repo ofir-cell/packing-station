@@ -166,6 +166,7 @@ def _navbar(active_page=""):
             ("access", "/admin/access", "Access Management") if _allowed("access") else None,
             ("apikeys", "/admin/api-keys", "API keys") if _allowed("apikeys") else None,
             ("audit", "/admin/audit", "Audit log") if _allowed("audit") else None,
+            ("pageviews", "/admin/page-views", "Page views") if _allowed("pageviews") else None,
             ("datacheck", "/admin/data-check", "Data check") if _allowed("datacheck") else None,
           ])),
           ("Me", "👤", _vis([
@@ -9692,6 +9693,49 @@ function render(){
 document.getElementById('q').addEventListener('input',render);
 fetch('/api/audit-log').then(function(r){return r.json()}).then(function(d){ALL=d.entries||[];render();});
 </script></body></html>'''
+
+
+PAGEVIEWS_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+''' + _FONT + '''
+<title>Page views</title>
+__NAVBAR_CSS__
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'DM Sans',sans-serif;background:#fff;color:#1a2130;min-height:100vh}
+.page-hdr{padding:24px 28px 8px;max-width:1000px;margin:0 auto}
+.page-title{font-size:22px;font-weight:800}.page-title span{color:#4f46e5;margin-left:8px;font-weight:600;font-size:14px}
+.sub{color:#6b7280;font-size:13px;margin-top:6px;max-width:720px;line-height:1.45}
+.wrap{max-width:1000px;margin:0 auto;padding:8px 28px 40px}
+.card{background:#fff;border:1px solid rgba(17,24,39,0.096);border-radius:16px;padding:20px 22px;margin-bottom:18px}
+.card h2{font-size:15px;font-weight:800;color:#4f46e5;text-transform:uppercase;letter-spacing:.6px;margin-bottom:12px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px 8px;font-size:13px;border-bottom:1px solid rgba(17,24,39,0.08);text-align:left;vertical-align:top}
+th{font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px}
+td.n{font-weight:800;text-align:right;width:90px}
+.muted{color:#9ca3af;font-size:13px}
+</style></head><body>
+__NAVBAR__
+<div class="page-hdr"><div class="page-title">📊 Page views <span>__NAME__</span></div>
+<div class="sub">__STATUS__ HTML page opens only — API calls are not counted. Use the five screens below to decide what to keep.</div></div>
+<div class="wrap">
+<div class="card">
+  <h2>Keep or retire</h2>
+  <table id="watch"><thead><tr><th>Screen</th><th>Route</th><th>Opens</th></tr></thead>
+  <tbody>__WATCH__</tbody></table>
+</div>
+<div class="card">
+  <h2>Opens by screen</h2>
+  <table id="by-route"><thead><tr><th>Route</th><th>Opens</th></tr></thead>
+  <tbody>__BY_ROUTE__</tbody></table>
+</div>
+<div class="card">
+  <h2>Opens by role</h2>
+  <table id="by-role"><thead><tr><th>Role</th><th>Opens</th></tr></thead>
+  <tbody>__BY_ROLE__</tbody></table>
+</div>
+</div>
+</body></html>'''
 
 
 STOCKTAKE_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
