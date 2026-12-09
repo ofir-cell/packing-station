@@ -2073,7 +2073,7 @@ def org_get(org_id):
     c.close()
     return dict(row) if row else {"org_id": org_id or DEFAULT_ORG,
         "company_name": (org_id or DEFAULT_ORG), "brand_mark": (org_id or "BRAND")[:12].upper(),
-        "brand_sub": "Employee Hub", "brand_color": "#4f46e5", "logo_url": ""}
+        "brand_sub": "Employee Hub", "brand_color": "#d9748f", "logo_url": ""}
 
 # ── PLANS / BILLING ───────────────────────────────────────────────────────────
 # Sales-led: a prospect leaves details, sales talks to them, then a super-admin opens
@@ -2172,7 +2172,7 @@ def org_is_active(org_id):
 def brand_for_session(org_id):
     """Shape an org's branding for session['brand'] (consumed by templates._brand)."""
     if org_id==PLATFORM_ORG:
-        return {"mark":"LiveOpsHub","sub":"Platform","color":"#6366f1","logo_url":"",
+        return {"mark":"LiveOpsHub","sub":"Platform","color":"#d9748f","logo_url":"",
                 "company":"LiveOpsHub","org_id":PLATFORM_ORG}
     o = org_get(org_id)
     # Fallbacks are derived from the tenant's OWN company name — never another
@@ -2180,7 +2180,7 @@ def brand_for_session(org_id):
     _co = o.get("company_name") or (org_id or DEFAULT_ORG)
     return {"mark": o.get("brand_mark") or _co[:12].upper(),
             "sub": o.get("brand_sub") or "Employee Hub",
-            "color": o.get("brand_color") or "#4f46e5",
+            "color": o.get("brand_color") or "#d9748f",
             "logo_url": o.get("logo_url") or "",
             "company": _co,
             "org_id": o.get("org_id") or DEFAULT_ORG}
@@ -4258,7 +4258,7 @@ _BROADCAST_SHIM=("<script>(function(){if(window.__bcastOn)return;window.__bcastO
     "ov.style.display='flex';try{if(navigator.vibrate)navigator.vibrate([200,100,200]);}catch(e){}};"
     "var seen=0;try{seen=parseInt(localStorage.getItem('bcastSeen')||'0',10)||0;}catch(e){}"
     "function pop(b){var ov=document.createElement('div');var secs=10;"
-    "ov.style.cssText='position:fixed;inset:0;z-index:2147483645;background:rgba(79,70,229,.97);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px';"
+    "ov.style.cssText='position:fixed;inset:0;z-index:2147483645;background:rgba(191,74,105,.97);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:28px';"
     "ov.innerHTML='<div style=\"font-size:46px\">\\uD83D\\uDCE3</div><div style=\"font-size:24px;font-weight:900;line-height:1.3;margin:10px 0 14px;max-width:720px\">'+be(b.message)+'</div>'"
     "+'<div style=\"font-size:13px;opacity:.85;font-weight:700\">\\u2014 '+be(b.created_by||'')+'</div>'"
     "+'<div id=\"_bcSecs\" style=\"margin-top:18px;font-size:12px;opacity:.7;font-weight:800;letter-spacing:1px\">closing in '+secs+'s\\u2026</div>';"
@@ -4297,8 +4297,8 @@ def _security_headers(resp):
         "default-src 'self'; "
         # one pinned file only: the 2FA enrollment QR code (ME_HTML) — without it the QR never renders
         "script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; "
+        "style-src 'self' 'unsafe-inline'; "
+        "font-src 'self'; "
         "img-src 'self' data: blob: https:; "
         "media-src 'self' blob: https:; "
         "connect-src 'self' https:; "
@@ -12394,7 +12394,7 @@ def api_org_branding_set():
     sub = _clean_name(d.get("brand_sub"), 40)
     color = (d.get("brand_color") or "").strip()
     logo = (d.get("logo_url") or "").strip()
-    if not re.match(r'^#[0-9a-fA-F]{6}$', color): color = "#4f46e5"
+    if not re.match(r'^#[0-9a-fA-F]{6}$', color): color = "#d9748f"
     # Only allow https logo URLs (or empty) to avoid mixed-content / javascript: URIs.
     if logo and not re.match(r'^https://', logo): logo = ""
     if len(logo) > 500: logo = logo[:500]
@@ -12816,7 +12816,7 @@ def admin_employee_card(username):
     users=ldj(USERS_FILE)
     info=users.get(u)
     if not info or info.get("org",DEFAULT_ORG)!=session.get("org",DEFAULT_ORG):
-        return _tt_page("User not found","No user '"+esc(u)+"'.<br><br><a href='/users' style='color:#4f46e5;font-weight:700'>← Back to Users</a>"),404
+        return _tt_page("User not found","No user '"+esc(u)+"'.<br><br><a href='/users' style='color:#bf4a69;font-weight:700'>← Back to Users</a>"),404
     name=info.get("name") or u
     roles=[info.get("role")]+list(info.get("extra_roles") or [])
     role_html="".join("<span class='rb'>"+esc(role_label(r))+"</span>" for r in roles if r)
@@ -12838,15 +12838,15 @@ def admin_employee_card(username):
 .wrap{max-width:760px;margin:0 auto;padding:20px 16px 80px}.bk{color:#6b7280;font-size:13px;text-decoration:none}
 .card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:22px;margin-top:12px;box-shadow:0 2px 10px rgba(20,27,38,.05)}
 .hd{display:flex;align-items:center;gap:16px}
-.av{width:66px;height:66px;border-radius:16px;background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800}
+.av{width:66px;height:66px;border-radius:16px;background:#bf4a69;color:#fff;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800}
 .nm{font-size:22px;font-weight:800}.un{color:#9aa1ab;font-size:14px}
-.rb{display:inline-block;background:#eef2ff;color:#4338ca;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;margin:6px 6px 0 0}
+.rb{display:inline-block;background:#fdecef;color:#8e3450;border-radius:999px;padding:4px 11px;font-size:12px;font-weight:700;margin:6px 6px 0 0}
 .meta{display:flex;gap:22px;flex-wrap:wrap;margin-top:14px;color:#6b7280;font-size:13px}.meta b{color:#1a2130}
 .sts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:16px}
-.st{background:#f8f9fc;border-radius:12px;padding:16px;text-align:center}.sv{font-size:28px;font-weight:800}.sl{font-size:12px;color:#6b7280;margin-top:3px}.ss{font-size:11px;color:#9aa1ab}
-.cta{display:inline-block;margin-top:18px;background:#4f46e5;color:#fff;padding:12px 18px;border-radius:12px;font-weight:700;text-decoration:none}
+.st{background:#f8f9fc;border-radius:12px;padding:16px;text-align:center}.sv{font-size:28px;font-weight:800}.sl{font-size:12px;color:#6b7280;margin-top:3px}.ss{font-size:12px;color:#9aa1ab}
+.cta{display:inline-block;margin-top:18px;background:#bf4a69;color:#fff;padding:12px 18px;border-radius:12px;font-weight:700;text-decoration:none}
 .nohire{margin-top:18px;color:#9aa1ab;font-size:13px}
-.acts{margin-top:18px;display:flex;gap:10px;flex-wrap:wrap}.acts a{font-size:13px;font-weight:700;color:#4f46e5;text-decoration:none;border:1px solid #ddd6fe;border-radius:10px;padding:9px 14px}
+.acts{margin-top:18px;display:flex;gap:10px;flex-wrap:wrap}.acts a{font-size:13px;font-weight:700;color:#bf4a69;text-decoration:none;border:1px solid #f3c3d0;border-radius:10px;padding:9px 14px}
 </style></head><body>__NAVBAR__
 <div class="wrap">
 <a class="bk" href="/users">← Back to Users</a>
@@ -12925,7 +12925,7 @@ def _equipment_email_html(stations, pullers):
     for it in eq["items"]:
         qty='<b>%d×</b> '%it["qty"]
         if it["link"]:
-            name='<a href="%s" style="color:#4f46e5;font-weight:700;text-decoration:none">%s %s →</a>'%(esc(it["link"]),it["emoji"],esc(it["name"]))
+            name='<a href="%s" style="color:#bf4a69;font-weight:700;text-decoration:none">%s %s →</a>'%(esc(it["link"]),it["emoji"],esc(it["name"]))
         else:
             name='%s <b>%s</b>'%(it["emoji"],esc(it["name"]))
         rows+=('<tr><td style="padding:8px 0;font-size:14px;color:#1a2130">%s%s'
@@ -12944,18 +12944,18 @@ def _send_tenant_welcome(to_email, company, contact_name, admin_user, admin_pw, 
     first = (contact_name or "").split()[0] if contact_name else "there"
     subject = "Your %s workspace is ready 🎉" % (company or "LiveOpsHub")
     html = ("""<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:520px;margin:0 auto;background:#f5f3ff;padding:24px;border-radius:16px">
-  <div style="text-align:center;font-weight:900;color:#4f46e5;font-size:20px;letter-spacing:.5px;margin-bottom:6px">LiveOpsHub</div>
+  <div style="text-align:center;font-weight:900;color:#bf4a69;font-size:20px;letter-spacing:.5px;margin-bottom:6px">LiveOpsHub</div>
   <div style="background:#fff;border-radius:14px;padding:26px">
     <h2 style="margin:0 0 10px;color:#141b26">Welcome, %s! 🎉</h2>
     <p style="font-size:15px;color:#3a4252;line-height:1.6;margin:0 0 18px">Your <b>%s</b> workspace is set up and ready. Here are your login details — please sign in and change your password right away.</p>
     <div style="background:#f8fafc;border:1px solid #e4e7ec;border-radius:12px;padding:16px;font-size:14px;color:#1a2130;line-height:2">
       <div>Username: <b>%s</b></div>
-      <div>Temporary password: <b style="font-family:monospace;background:#eef2ff;padding:2px 8px;border-radius:6px">%s</b></div>
+      <div>Temporary password: <b style="font-family:monospace;background:#fdecef;padding:2px 8px;border-radius:6px">%s</b></div>
     </div>
     <div style="text-align:center;margin:22px 0 8px">
-      <a href="%s" style="background:#4f46e5;color:#fff;text-decoration:none;font-weight:800;font-size:15px;padding:14px 34px;border-radius:12px;display:inline-block">Log in to your workspace →</a>
+      <a href="%s" style="background:#bf4a69;color:#fff;text-decoration:none;font-weight:800;font-size:15px;padding:14px 34px;border-radius:12px;display:inline-block">Log in to your workspace →</a>
     </div>
-    <p style="font-size:12px;color:#94a3b8;text-align:center;margin:12px 0 0">If the button doesn't work, open: <a href="%s" style="color:#6366f1">%s</a></p>
+    <p style="font-size:12px;color:#94a3b8;text-align:center;margin:12px 0 0">If the button doesn't work, open: <a href="%s" style="color:#bf4a69">%s</a></p>
   </div>
   %s
 </div>""" % (esc(first), esc(company or "your"), esc(admin_user), esc(admin_pw),
@@ -12976,7 +12976,7 @@ def _send_hire_invite(to_email, full_name, invite_url, lang="en"):
     Returns (ok, error). Bilingual (en/es). Uses the tenant's brand name + colour."""
     b=session.get("brand") or {}
     company=b.get("company") or b.get("mark") or "our team"
-    color=b.get("color") or "#4f46e5"
+    color=b.get("color") or "#d9748f"
     first=(full_name or "").split()[0] if full_name else ("there" if lang!="es" else "")
     if lang=="es":
         subject="¡Bienvenido/a a %s! 🎉"%company
@@ -13012,7 +13012,7 @@ def _send_hire_invite(to_email, full_name, invite_url, lang="en"):
       <h1 style="margin:0 0 10px;font-size:24px;font-weight:800;color:#3a2b28">%s</h1>
       <p style="margin:0 0 20px;font-size:15px;line-height:1.65;color:#6b5b56">%s</p>
       <div style="background:#fdf2ec;border-radius:14px;padding:16px 18px;margin:0 0 24px">
-        <div style="font-size:11px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:%s;margin-bottom:6px">%s</div>
+        <div style="font-size:12px;font-weight:800;letter-spacing:.7px;text-transform:uppercase;color:%s;margin-bottom:6px">%s</div>
         %s
       </div>
       <div style="text-align:center;margin:8px 0 22px">
@@ -16785,7 +16785,7 @@ def _label_print_page(url, title="Shipping label", subtitle=""):
 body{margin:0;background:#0c0f16;color:#e4e8f1;font-family:-apple-system,'Segoe UI',sans-serif}
 .bar{display:flex;gap:14px;align-items:center;justify-content:center;padding:16px;flex-wrap:wrap}
 .bar .ttl{font-weight:800}.trk{font-family:monospace;color:#a5b4fc}
-.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff}
+.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:#bf4a69;color:#fff}
 .sheet{width:4in;height:6in;margin:10px auto 30px;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:4px}
 .sheet img{max-width:100%;max-height:100%;display:block}
 .sheet iframe{width:4in;height:6in;border:0}
@@ -16811,7 +16811,7 @@ def _multi_label_print_page(items, title="Shipping labels"):
 *{box-sizing:border-box}
 body{margin:0;background:#0c0f16;color:#e4e8f1;font-family:-apple-system,'Segoe UI',sans-serif}
 .bar{position:sticky;top:0;display:flex;gap:14px;align-items:center;justify-content:center;padding:16px;background:#0c0f16;border-bottom:1px solid rgba(255,255,255,.08)}
-.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff}
+.btn{border:none;border-radius:10px;padding:12px 26px;font-size:16px;font-weight:800;cursor:pointer;background:#bf4a69;color:#fff}
 .sheet{width:4in;height:6in;margin:14px auto;background:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:4px;page-break-after:always}
 .sheet img{max-width:100%;max-height:100%;display:block}
 .sheet iframe{width:4in;height:6in;border:0}
@@ -16882,7 +16882,7 @@ body{margin:0;background:#0c0f16;color:#e4e8f1;font-family:-apple-system,'Segoe 
 .bar{display:flex;gap:12px;align-items:center;padding:14px 18px;border-bottom:1px solid rgba(255,255,255,.08)}
 .bar .ttl{font-weight:800;margin-right:auto}
 .btn{border:none;border-radius:10px;padding:11px 22px;font-size:15px;font-weight:800;cursor:pointer;color:#fff;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
-.btn.print{background:linear-gradient(135deg,#4f46e5,#7c3aed)}
+.btn.print{background:#bf4a69}
 .btn.save{background:#1f2733;border:1px solid rgba(255,255,255,.16)}
 iframe{flex:1;width:100%;border:0;background:#fff}
 </style></head><body>
@@ -21107,11 +21107,11 @@ h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bot
 .lbl{font-size:12px;font-weight:700;color:#6b7280;min-width:120px}
 code{background:#f3f4f6;border:1px solid #e5e7eb;border-radius:7px;padding:5px 9px;font-size:13px;word-break:break-all}
 .btn{display:inline-block;background:linear-gradient(135deg,#ff0050,#ee1d52);color:#fff;border:none;border-radius:10px;padding:11px 18px;font-size:14px;font-weight:800;cursor:pointer;text-decoration:none}
-.btn.g{background:#eef2ff;color:#4338ca}
+.btn.g{background:#fdecef;color:#8e3450}
 .pill{display:inline-block;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:700}
 .pill.ok{background:#dcfce7;color:#166534}.pill.off{background:#fee2e2;color:#991b1b}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #f0f1f4}
-th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
+th{color:#6b7280;font-weight:700;font-size:12px;text-transform:uppercase}
 .mut{color:#9aa1ab;font-size:13px}
 .copy{cursor:pointer;background:#fff;border:1px solid #d1d5db;border-radius:7px;padding:4px 8px;font-size:12px}
 </style></head><body>__NAVBAR__
@@ -21135,7 +21135,7 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
   <div class="row">
     <span class="lbl">Status</span>
     <span id="ingState" class="pill ok">checking…</span>
-    <button id="pauseBtn" class="btn g" style="margin-left:4px">…</button>
+    <button id="pauseBtn" class="btn g" style="margin-left:4px" aria-label="Pause ingestion">Pause</button>
   </div>
   <div class="mut" id="pauseMsg" style="margin-top:6px">When paused, TikTok keeps broadcasting and orders keep arriving — but nothing is loaded into shows until you resume. Nothing is lost; a Sync after resuming brings them in.</div>
   <div class="row" style="margin-top:14px;border-top:1px solid #f0f1f4;padding-top:14px">
@@ -21323,11 +21323,11 @@ if(sbtn)sbtn.onclick=function(){
    .then(function(r){return r.json();}).then(function(d){
      sbtn.disabled=false;sbtn.textContent=old;
      if(!d.ok){sm.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'failed')+'</span>'+
-        (d.raw?'<pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:11px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw,null,2))+'</pre>':'');return;}
+        (d.raw?'<pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:12px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw,null,2))+'</pre>':'');return;}
      var norm=(d.normalized||[]).map(function(s){return '• '+esc(s&&s.name||'(no name)')+'  ['+esc(s&&s.start||'?')+'→'+esc(s&&s.end||'?')+']';}).join('<br>');
      sm.innerHTML='<span style="color:#166534">✓ Pulled '+d.fetched+' live session(s), stored '+d.stored+'.</span>'+
        (norm?'<div style="margin-top:6px">'+norm+'</div>':'')+
-       (d.raw_sample?'<details style="margin-top:8px"><summary style="cursor:pointer;color:#4338ca;font-weight:700">Raw sample (confirm fields)</summary><pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:11px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw_sample,null,2))+'</pre></details>':'');
+       (d.raw_sample?'<details style="margin-top:8px"><summary style="cursor:pointer;color:#8e3450;font-weight:700">Raw sample (confirm fields)</summary><pre style="white-space:pre-wrap;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;padding:10px;font-size:12px;max-height:260px;overflow:auto">'+esc(JSON.stringify(d.raw_sample,null,2))+'</pre></details>':'');
    }).catch(function(){sbtn.disabled=false;sbtn.textContent=old;sm.innerHTML='<span style="color:#b91c1c">Network error</span>';});
 };
 if(IS_STAGING){document.getElementById('impBox').style.display='block';
@@ -21367,7 +21367,7 @@ function dvRender(d){
   box.innerHTML=DV.map(function(x){var n=(d[x[0]]||0);
     var inner='<div style="background:'+x[2]+';color:'+x[3]+';border-radius:12px;padding:12px 16px;min-width:110px'+(x[4]?';cursor:pointer;transition:transform .1s" onmouseover="this.style.transform=\\'translateY(-2px)\\'" onmouseout="this.style.transform=\\'\\'':'"')+'>'+
       '<div style="font-size:26px;font-weight:900;line-height:1">'+n+'</div>'+
-      '<div style="font-size:11px;text-transform:uppercase;letter-spacing:.4px;font-weight:700;margin-top:4px">'+x[1]+(x[4]?' ↗':'')+'</div></div>';
+      '<div style="font-size:12px;text-transform:uppercase;letter-spacing:.4px;font-weight:700;margin-top:4px">'+x[1]+(x[4]?' ↗':'')+'</div></div>';
     return x[4]?('<a href="/shipping-status?status='+x[4]+'" style="text-decoration:none" title="See these in the shipments screen">'+inner+'</a>'):inner;}).join('');
 }
 function dvLoad(){var box=document.getElementById('dvCards');box.innerHTML='<span class="mut">Loading…</span>';
@@ -21401,9 +21401,9 @@ body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,sans-serif;background:
 h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bottom:16px}
 .chips{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:18px}
 .chip{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:10px 16px;min-width:110px}
-.chip .v{font-size:24px;font-weight:900;line-height:1}.chip .l{font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-top:4px}
+.chip .v{font-size:24px;font-weight:900;line-height:1}.chip .l{font-size:12px;color:#6b7280;text-transform:uppercase;letter-spacing:.5px;font-weight:700;margin-top:4px}
 .chip.bad .v{color:#dc2626}
-.btn{display:inline-block;background:#eef2ff;color:#4338ca;border:none;border-radius:10px;padding:9px 15px;font-size:13px;font-weight:800;cursor:pointer;text-decoration:none}
+.btn{display:inline-block;background:#fdecef;color:#8e3450;border:none;border-radius:10px;padding:9px 15px;font-size:13px;font-weight:800;cursor:pointer;text-decoration:none}
 .show{background:#fff;border:1px solid #e5e7eb;border-left:4px solid #22c55e;border-radius:14px;padding:16px 18px;margin-bottom:12px}
 .show.flag{border-left-color:#dc2626;background:#fff7f7}
 .show h3{margin:0 0 2px;font-size:16px;font-weight:800}
@@ -21413,12 +21413,12 @@ h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bot
 .prod{background:#f1f5f9;border:1px solid #e2e8f0;border-radius:999px;padding:4px 10px;font-size:12px}
 .prod b{color:#334155}
 .prod.store{background:#fef9c3;border-color:#fde68a}
-.tgl{background:none;border:none;color:#4338ca;font-weight:700;font-size:12.5px;cursor:pointer;padding:4px 0}
+.tgl{background:none;border:none;color:#8e3450;font-weight:700;font-size:12.5px;cursor:pointer;padding:4px 0}
 table{width:100%;border-collapse:collapse;font-size:12.5px;margin-top:8px}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #f0f1f4;vertical-align:top}
-th{color:#6b7280;font-weight:700;font-size:10.5px;text-transform:uppercase}
-.sb{display:inline-block;background:#fef08a;color:#854d0e;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:800}
-.pt{display:inline-block;background:#e0e7ff;color:#3730a3;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:800}
+th{color:#6b7280;font-weight:700;font-size:12px;text-transform:uppercase}
+.sb{display:inline-block;background:#fef08a;color:#854d0e;border-radius:6px;padding:1px 6px;font-size:12px;font-weight:800}
+.pt{display:inline-block;background:#f8e4ea;color:#8e3450;border-radius:6px;padding:1px 6px;font-size:12px;font-weight:800}
 .mut{color:#9aa1ab}
 </style></head><body>__NAVBAR__
 <div class="wrap">

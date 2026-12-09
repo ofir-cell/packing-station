@@ -10,7 +10,7 @@ platform.db when the guides table is empty. Mockups carry NO real customer data
 _W = 860
 def _frame(title, inner, h=520, sub="LiveOpsHub"):
     """Wrap UI content in a light 'browser' frame."""
-    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {_W} {h}" font-family="'DM Sans',system-ui,Arial,sans-serif">
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {_W} {h}" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif">
 <rect width="{_W}" height="{h}" rx="16" fill="#f6f7f9"/>
 <rect x="1" y="1" width="{_W-2}" height="{h-2}" rx="15" fill="none" stroke="#e4e7ec"/>
 <rect x="0" y="0" width="{_W}" height="46" rx="16" fill="#ffffff"/>
@@ -23,10 +23,10 @@ def _frame(title, inner, h=520, sub="LiveOpsHub"):
 
 def _num(x, y, n):
     """A numbered annotation badge."""
-    return (f'<circle cx="{x}" cy="{y}" r="13" fill="#4f46e5"/>'
+    return (f'<circle cx="{x}" cy="{y}" r="13" fill="#bf4a69"/>'
             f'<text x="{x}" y="{y+5}" font-size="15" font-weight="800" fill="#fff" text-anchor="middle">{n}</text>')
 
-def _tile(x, y, icon, label, sub, accent="#4f46e5"):
+def _tile(x, y, icon, label, sub, accent="#bf4a69"):
     return (f'<rect x="{x}" y="{y}" width="240" height="96" rx="14" fill="#fff" stroke="#e4e7ec"/>'
             f'<rect x="{x}" y="{y}" width="6" height="96" rx="3" fill="{accent}"/>'
             f'<text x="{x+24}" y="{y+40}" font-size="26">{icon}</text>'
@@ -61,7 +61,7 @@ _IMPORT = _frame("Import", (
     '<rect x="196" y="308" width="120" height="28" rx="8" fill="#d9748f"/>'
     '<text x="256" y="327" font-size="12.5" font-weight="700" fill="#fff" text-anchor="middle">Choose File</text>'
     '<text x="330" y="327" font-size="12.5" fill="#6b7280">To Ship orders.csv</text>'
-    '<rect x="516" y="392" width="160" height="46" rx="10" fill="#4f46e5"/>'
+    '<rect x="516" y="392" width="160" height="46" rx="10" fill="#bf4a69"/>'
     '<text x="596" y="421" font-size="15" font-weight="800" fill="#fff" text-anchor="middle">Import</text>'
     '<rect x="184" y="392" width="110" height="46" rx="10" fill="#f1f5f9"/>'
     '<text x="239" y="421" font-size="15" font-weight="700" fill="#475569" text-anchor="middle">Cancel</text>'
@@ -76,7 +76,7 @@ def _pickrow(y, sku, name, qty, done=False):
     return (f'<g opacity="{op}">{box}'
             f'<rect x="82" y="{y-6}" width="40" height="40" rx="9" fill="#eef2ff"/>'
             f'<text x="102" y="{y+20}" font-size="18" text-anchor="middle">💄</text>'
-            f'<text x="138" y="{y+9}" font-size="13" font-family="monospace" font-weight="700" fill="#4f46e5">{sku}</text>'
+            f'<text x="138" y="{y+9}" font-size="13" font-family="monospace" font-weight="700" fill="#bf4a69">{sku}</text>'
             f'<text x="138" y="{y+28}" font-size="14" font-weight="700" fill="#1a2130">{name}</text>'
             f'<rect x="700" y="{y-4}" width="120" height="36" rx="9" fill="#f1f5f9"/>'
             f'<text x="760" y="{y+20}" font-size="15" font-weight="800" fill="#1a2130" text-anchor="middle">×{qty}</text></g>')
@@ -85,15 +85,15 @@ _PICK = _frame("Pick", (
     '<text x="40" y="86" font-size="22" font-weight="800" fill="#1a2130">Order #1042 · Buyer A</text>'
     '<text x="40" y="108" font-size="13" fill="#6b7280">Scan or tap each item as you pick it into the tote.</text>'
     '<rect x="40" y="126" width="780" height="8" rx="4" fill="#eef2ff"/>'
-    '<rect x="40" y="126" width="470" height="8" rx="4" fill="#4f46e5"/>'
-    '<text x="820" y="120" font-size="12" font-weight="700" fill="#4f46e5" text-anchor="end">3 / 5 picked</text>'
+    '<rect x="40" y="126" width="470" height="8" rx="4" fill="#bf4a69"/>'
+    '<text x="820" y="120" font-size="12" font-weight="700" fill="#bf4a69" text-anchor="end">3 / 5 picked</text>'
     + _pickrow(168, "1042", "Rose Lip Oil", 1, True)
     + _pickrow(224, "2071", "Glow Serum", 2, True)
     + _pickrow(280, "3310", "Velvet Blush", 1, True)
     + _pickrow(336, "4088", "Silk Primer", 1, False)
     + _pickrow(392, "5127", "Setting Spray", 1, False)
     + _num(600, 130, 1)
-    + '<rect x="40" y="446" width="780" height="46" rx="10" fill="#4f46e5"/>'
+    + '<rect x="40" y="446" width="780" height="46" rx="10" fill="#bf4a69"/>'
     '<text x="430" y="475" font-size="15" font-weight="800" fill="#fff" text-anchor="middle">Finish pick → send to packing</text>'
 ), h=520)
 
@@ -109,7 +109,7 @@ _PACK = _frame("Pack &amp; record", (
     '<rect x="534" y="180" width="286" height="70" rx="12" fill="#ecfdf5" stroke="#a7f3d0"/>'
     '<text x="552" y="210" font-size="14" font-weight="800" fill="#059669">Order #1042 · Buyer A</text>'
     '<text x="552" y="232" font-size="12.5" fill="#065f46">5 items · expected 0.8 lb</text>'
-    '<rect x="534" y="266" width="286" height="46" rx="10" fill="#4f46e5"/>'
+    '<rect x="534" y="266" width="286" height="46" rx="10" fill="#bf4a69"/>'
     '<text x="677" y="295" font-size="15" font-weight="800" fill="#fff" text-anchor="middle">Weigh &amp; finish</text>'
     + _num(516, 138, 1) + _num(516, 289, 2)
     + '<rect x="40" y="398" width="780" height="86" rx="14" fill="#eef2ff" stroke="#c7d2fe"/>'
@@ -117,7 +117,7 @@ _PACK = _frame("Pack &amp; record", (
     '<text x="60" y="458" font-size="13" fill="#4338ca">Scan the shipping label (1). The order pops up and recording starts. Weigh the box, then finish (2).</text>'
 ), h=520)
 
-def _bar(x, h, label, val, color="#4f46e5"):
+def _bar(x, h, label, val, color="#bf4a69"):
     top = 300 - h
     return (f'<rect x="{x}" y="{top}" width="52" height="{h}" rx="6" fill="{color}"/>'
             f'<text x="{x+26}" y="{top-8}" font-size="12" font-weight="800" fill="#1a2130" text-anchor="middle">{val}</text>'
@@ -126,7 +126,7 @@ def _bar(x, h, label, val, color="#4f46e5"):
 _ANALYTICS = _frame("Analytics", (
     '<text x="40" y="88" font-size="22" font-weight="800" fill="#1a2130">Packer performance — this week</text>'
     '<rect x="40" y="110" width="240" height="70" rx="12" fill="#fff" stroke="#e4e7ec"/>'
-    '<text x="60" y="140" font-size="12" fill="#6b7280">Boxes packed</text><text x="60" y="166" font-size="22" font-weight="800" fill="#4f46e5">1,284</text>'
+    '<text x="60" y="140" font-size="12" fill="#6b7280">Boxes packed</text><text x="60" y="166" font-size="22" font-weight="800" fill="#bf4a69">1,284</text>'
     '<rect x="300" y="110" width="240" height="70" rx="12" fill="#fff" stroke="#e4e7ec"/>'
     '<text x="320" y="140" font-size="12" fill="#6b7280">Avg / box</text><text x="320" y="166" font-size="22" font-weight="800" fill="#10b981">2m 12s</text>'
     '<rect x="560" y="110" width="260" height="70" rx="12" fill="#fff" stroke="#e4e7ec"/>'
@@ -152,7 +152,7 @@ _SUPPORT = _frame("Support", (
     '<text x="40" y="234" font-size="12" font-weight="700" fill="#6b7280">WHAT HAPPENED? *</text>'
     '<rect x="40" y="244" width="780" height="80" rx="10" fill="#fff" stroke="#e4e7ec"/>'
     '<text x="58" y="272" font-size="13.5" fill="#334155">The CSV import spinner never finishes…</text>'
-    '<rect x="40" y="344" width="220" height="46" rx="10" fill="#4f46e5"/>'
+    '<rect x="40" y="344" width="220" height="46" rx="10" fill="#bf4a69"/>'
     '<text x="150" y="373" font-size="15" font-weight="800" fill="#fff" text-anchor="middle">Send request</text>'
     + _num(430, 181, 1) + _num(676, 367, 2)
     + '<rect x="40" y="410" width="780" height="72" rx="12" fill="#fff7ed" stroke="#fed7aa"/>'
@@ -163,7 +163,7 @@ _SUPPORT = _frame("Support", (
 def _urow(y, name, role, method, color):
     return (f'<rect x="40" y="{y}" width="500" height="52" rx="12" fill="#fff" stroke="#e4e7ec"/>'
             f'<circle cx="70" cy="{y+26}" r="16" fill="#eef2ff"/>'
-            f'<text x="70" y="{y+31}" font-size="13" font-weight="800" fill="#4f46e5" text-anchor="middle">{name[0]}</text>'
+            f'<text x="70" y="{y+31}" font-size="13" font-weight="800" fill="#bf4a69" text-anchor="middle">{name[0]}</text>'
             f'<text x="98" y="{y+32}" font-size="14" font-weight="700" fill="#1a2130">{name}</text>'
             f'<rect x="300" y="{y+15}" width="92" height="22" rx="11" fill="{color}"/>'
             f'<text x="346" y="{y+30}" font-size="11" font-weight="800" fill="#fff" text-anchor="middle">{role}</text>'
@@ -172,10 +172,10 @@ def _urow(y, name, role, method, color):
 _USERS = _frame("Settings · Users", (
     '<text x="40" y="88" font-size="22" font-weight="800" fill="#1a2130">Your team</text>'
     '<text x="40" y="110" font-size="13" fill="#6b7280">Each person gets a role that decides what they can see.</text>'
-    '<rect x="660" y="72" width="160" height="44" rx="10" fill="#4f46e5"/>'
+    '<rect x="660" y="72" width="160" height="44" rx="10" fill="#bf4a69"/>'
     '<text x="740" y="99" font-size="14" font-weight="800" fill="#fff" text-anchor="middle">+ Add user</text>'
     + _num(848, 94, 1)
-    + _urow(140, "Alex M.", "ADMIN", "password", "#4f46e5")
+    + _urow(140, "Alex M.", "ADMIN", "password", "#bf4a69")
     + _urow(202, "Sam R.", "CS", "password", "#0ea5e9")
     + _urow(264, "Jordan P.", "PACKER", "🎫 badge scan", "#10b981")
     + _urow(326, "Riley T.", "PICKER", "🎫 badge scan", "#ec4899")
@@ -185,7 +185,7 @@ _USERS = _frame("Settings · Users", (
     '<rect x="580" y="184" width="220" height="34" rx="8" fill="#fff" stroke="#cbd5e1"/><text x="594" y="206" font-size="12.5" fill="#9ca3af">Username</text>'
     '<rect x="580" y="226" width="220" height="34" rx="8" fill="#fff" stroke="#cbd5e1"/><text x="594" y="248" font-size="12.5" fill="#9ca3af">Password</text>'
     '<rect x="580" y="268" width="220" height="34" rx="8" fill="#fff" stroke="#c7d2fe" stroke-width="2"/><text x="594" y="290" font-size="12.5" fill="#1a2130">Role: Packer ▾</text>'
-    '<rect x="580" y="320" width="220" height="40" rx="9" fill="#4f46e5"/><text x="690" y="345" font-size="13.5" font-weight="800" fill="#fff" text-anchor="middle">Create user</text>'
+    '<rect x="580" y="320" width="220" height="40" rx="9" fill="#bf4a69"/><text x="690" y="345" font-size="13.5" font-weight="800" fill="#fff" text-anchor="middle">Create user</text>'
     + _num(538, 289, 2)
     + '<rect x="40" y="400" width="500" height="84" rx="14" fill="#eef2ff" stroke="#c7d2fe"/>'
     '<text x="60" y="432" font-size="13.5" font-weight="800" fill="#4338ca">🎫 Workers log in by scanning a badge</text>'
@@ -204,7 +204,7 @@ def _trow(y, order, buyer, track, status, color, upd):
 _TRACKING = _frame("Shipping status", (
     '<text x="40" y="88" font-size="22" font-weight="800" fill="#1a2130">Packages in transit</text>'
     '<text x="40" y="110" font-size="13" fill="#6b7280">Delivery status updates automatically from USPS — no manual checking.</text>'
-    '<rect x="40" y="126" width="120" height="34" rx="17" fill="#4f46e5"/><text x="100" y="148" font-size="12.5" font-weight="800" fill="#fff" text-anchor="middle">All</text>'
+    '<rect x="40" y="126" width="120" height="34" rx="17" fill="#bf4a69"/><text x="100" y="148" font-size="12.5" font-weight="800" fill="#fff" text-anchor="middle">All</text>'
     '<rect x="170" y="126" width="120" height="34" rx="17" fill="#f1f5f9"/><text x="230" y="148" font-size="12.5" font-weight="700" fill="#475569" text-anchor="middle">In transit</text>'
     '<rect x="300" y="126" width="120" height="34" rx="17" fill="#f1f5f9"/><text x="360" y="148" font-size="12.5" font-weight="700" fill="#475569" text-anchor="middle">Delivered</text>'
     + _num(150, 143, 1)
