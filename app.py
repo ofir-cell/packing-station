@@ -5,6 +5,7 @@ Production web app for packing video recording & lookup.
 """
 import os,csv,json,hashlib,hmac,base64,secrets,time,threading,re,sys,sqlite3,fcntl,io
 from datetime import datetime,timedelta
+from decimal import Decimal, ROUND_HALF_UP, InvalidOperation
 from functools import wraps
 from contextlib import contextmanager
 from flask import Flask,request,jsonify,send_file,redirect,session,Response,has_request_context,g
@@ -1468,6 +1469,8 @@ def sdb_init(org):
         "ALTER TABLE products ADD COLUMN archived INTEGER DEFAULT 0",
         "ALTER TABLE products ADD COLUMN archived_at TEXT",
         "ALTER TABLE products ADD COLUMN archived_by TEXT",
+        # Optional bin/shelf. Never required to save or import a product.
+        "ALTER TABLE products ADD COLUMN shelf_location TEXT",
         "ALTER TABLE availability ADD COLUMN end_time TEXT",
         # Show start time — used to attribute after-midnight sales to the right show.
         "ALTER TABLE show_state ADD COLUMN show_start TEXT",
@@ -1653,6 +1656,7 @@ def sdb_init(org):
         on_hand INTEGER DEFAULT 0,
         parent_sku TEXT,
         variant_name TEXT,
+        shelf_location TEXT,
         created_at TEXT DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT
     )""")
@@ -1674,7 +1678,8 @@ def sdb_init(org):
                   "ALTER TABLE products ADD COLUMN bc_attempts INTEGER DEFAULT 0",
                   "ALTER TABLE products ADD COLUMN archived INTEGER DEFAULT 0",
                   "ALTER TABLE products ADD COLUMN archived_at TEXT",
-                  "ALTER TABLE products ADD COLUMN archived_by TEXT"):
+                  "ALTER TABLE products ADD COLUMN archived_by TEXT",
+                  "ALTER TABLE products ADD COLUMN shelf_location TEXT"):
         try: c.execute(_stmt)
         except sqlite3.OperationalError: pass
     c.execute("""CREATE TABLE IF NOT EXISTS purchase_orders(
@@ -1871,6 +1876,20 @@ def sdb_init(org):
         moved_at TEXT DEFAULT CURRENT_TIMESTAMP,
         moved_by TEXT
     )""")
+    # Field-level history for catalog edits (inline, bulk, paste, the product form).
+    # Who / when / field / old / new. Stock quantity changes also write stock_moves.
+    c.execute("""CREATE TABLE IF NOT EXISTS product_changes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sku TEXT NOT NULL,
+        field TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT,
+        changed_by TEXT,
+        changed_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        source TEXT,
+        note TEXT
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_product_changes_sku ON product_changes(sku, id DESC)")
     # LIVE MODE — stock depletes in real time as the assistant scans each unit during the
     # show (sale-time, before any CSV exists). One row per scan. The CSV import later
     # reconciles the quantities against TikTok's truth (see live_reconcile).
@@ -9590,6 +9609,224 @@ def _backfill_zero_cogs(c, sku, cost):
     except Exception: pass
     return n or 0
 
+# Fields a catalog editor may change in place or in bulk. `cost` is the public
+# name of products.avg_cost. Photo stays on image_key / image_url (existing upload).
+# on_hand and cost stay admin-only, matching the product form.
+_PRODUCT_FIELDS={
+    "name":{"col":"name","kind":"text","max":200},
+    "barcode":{"col":"barcode","kind":"text","max":64},
+    "category":{"col":"category","kind":"text","max":80},
+    "supplier":{"col":"supplier","kind":"text","max":120},
+    "variant_name":{"col":"variant_name","kind":"text","max":80},
+    "parent_sku":{"col":"parent_sku","kind":"text","max":64},
+    "shelf_location":{"col":"shelf_location","kind":"text","max":80},
+    "target_price":{"col":"target_price","kind":"money","places":2},
+    "retail_price":{"col":"retail_price","kind":"money","places":2},
+    "cost":{"col":"avg_cost","kind":"cost","places":4},
+    "on_hand":{"col":"on_hand","kind":"int"},
+    "reorder_point":{"col":"reorder_point","kind":"int"},
+}
+_PRODUCT_ADMIN_ONLY={"cost","on_hand"}
+_PRODUCT_NUMERIC={"target_price","retail_price","cost","on_hand","reorder_point"}
+_STOCK_REASONS=("count","damaged","received","shrinkage","correction","other")
+_PRODUCT_FIELD_ALIASES={
+    "sku":"sku","name":"name","product":"name","product name":"name","title":"name",
+    "barcode":"barcode","upc":"barcode","ean":"barcode","gtin":"barcode","bar code":"barcode",
+    "category":"category","cat":"category",
+    "supplier":"supplier",
+    "variant":"variant_name","variant_name":"variant_name","variant name":"variant_name",
+    "parent":"parent_sku","parent_sku":"parent_sku","parent sku":"parent_sku",
+    "shelf":"shelf_location","shelf_location":"shelf_location","shelf location":"shelf_location",
+    "location":"shelf_location","bin":"shelf_location",
+    "target":"target_price","target_price":"target_price","target price":"target_price",
+    "target sell price":"target_price",
+    "retail":"retail_price","retail_price":"retail_price","retail price":"retail_price","msrp":"retail_price",
+    "cost":"cost","avg_cost":"cost","avg cost":"cost","unit cost":"cost","unit_cost":"cost","price":"cost",
+    "on_hand":"on_hand","on hand":"on_hand","onhand":"on_hand","qty":"on_hand","quantity":"on_hand","stock":"on_hand",
+    "reorder":"reorder_point","reorder_point":"reorder_point","reorder point":"reorder_point",
+    "min":"reorder_point","min level":"reorder_point","minimum":"reorder_point",
+    "ignore":"","skip":"",
+}
+
+def _norm_product_field(name):
+    key=(name or "").strip().lower().replace("-"," ")
+    key=" ".join(key.split())
+    if key in _PRODUCT_FIELD_ALIASES:
+        return _PRODUCT_FIELD_ALIASES[key]
+    if key.replace(" ","_") in _PRODUCT_FIELD_ALIASES:
+        return _PRODUCT_FIELD_ALIASES[key.replace(" ","_")]
+    return ""
+
+def _qdec(value, places):
+    try:
+        d=Decimal(str(value if value not in (None,"") else 0))
+    except (InvalidOperation, ValueError):
+        raise ValueError("Enter a valid number")
+    quant=Decimal("1") if places<=0 else Decimal("0."+"0"*(places-1)+"1")
+    return d.quantize(quant, rounding=ROUND_HALF_UP)
+
+def _row_col(row, col):
+    if row is None: return None
+    try: return row[col]
+    except Exception: return None
+
+def _product_equal(field, a, b):
+    spec=_PRODUCT_FIELDS[field]
+    if spec["kind"]=="text":
+        return (a or "")==(b or "")
+    if spec["kind"]=="int":
+        return int(a or 0)==int(b or 0)
+    return _qdec(a, spec["places"])==_qdec(b, spec["places"])
+
+def _audit_str(field, value):
+    spec=_PRODUCT_FIELDS[field]
+    if spec["kind"]=="text":
+        return "" if value is None else str(value)
+    if spec["kind"]=="int":
+        return str(int(value or 0))
+    return format(_qdec(value, spec["places"]), "f")
+
+def _json_num(field, value):
+    spec=_PRODUCT_FIELDS[field]
+    if spec["kind"]=="text":
+        return value or ""
+    if spec["kind"]=="int":
+        return int(value or 0)
+    return float(_qdec(value, spec["places"]))
+
+def _coerce_product_value(field, value, sku=""):
+    spec=_PRODUCT_FIELDS[field]
+    if spec["kind"]=="text":
+        s="" if value is None else str(value)
+        s=re.sub(r"[\x00-\x1f\x7f]","",s).strip()
+        if len(s)>spec["max"]:
+            raise ValueError("That value is too long")
+        if field=="name" and not s:
+            raise ValueError("Name is required")
+        if field=="parent_sku" and s and s==sku:
+            raise ValueError("A product cannot be its own parent")
+        return s or None
+    if spec["kind"]=="int":
+        n=int(_qdec(value, 0))
+        if abs(n)>10000000:
+            raise ValueError("Quantity is too large")
+        if field=="reorder_point" and n<0:
+            raise ValueError("Reorder level cannot be negative")
+        return n
+    n=_qdec(value, spec["places"])
+    if n<0:
+        raise ValueError("Price cannot be negative")
+    if n>Decimal("10000000"):
+        raise ValueError("That number is too large")
+    return n
+
+def _compute_product_value(field, op, old, raw):
+    op=(op or "").strip().lower()
+    if op=="set":
+        return _coerce_product_value(field, raw)
+    if field not in _PRODUCT_NUMERIC:
+        raise ValueError("Percent and amount only apply to prices, cost, stock, and reorder level")
+    if op not in ("percent","amount"):
+        raise ValueError("Unknown operation")
+    spec=_PRODUCT_FIELDS[field]
+    places=0 if spec["kind"]=="int" else spec["places"]
+    base=_qdec(old or 0, places)
+    try:
+        delta=Decimal(str(raw).strip().replace("%","").replace("$","").replace(",",""))
+    except (InvalidOperation, ValueError, AttributeError):
+        raise ValueError("Enter a number")
+    if op=="percent":
+        new=base*(Decimal(100)+delta)/Decimal(100)
+    else:
+        new=base+delta
+    new=_qdec(new, places)
+    if field!="on_hand" and new<0:
+        new=Decimal(0)
+    if spec["kind"]=="int":
+        return int(new)
+    return new
+
+def _stock_reason_error(reason, note):
+    code=(reason or "").strip().lower()
+    if code not in _STOCK_REASONS:
+        return "A reason is required to change stock"
+    text=(note or "").strip()
+    if code=="other" and not text:
+        return "Add a short note for this stock change"
+    if len(text)>200:
+        return "The note is too long"
+    return ""
+
+def _stock_note(reason, note):
+    text="manual adjustment: "+(reason or "").strip().lower()
+    extra=(note or "").strip()
+    if extra:
+        text+=" — "+extra[:200]
+    return text
+
+def _log_product_change(c, sku, field, old, new, source, note=None):
+    now=datetime.now().isoformat(timespec="seconds")
+    try: who=session.get("user") or ""
+    except Exception: who=""
+    c.execute("""INSERT INTO product_changes(sku,field,old_value,new_value,changed_by,changed_at,source,note)
+                 VALUES(?,?,?,?,?,?,?,?)""",
+              (sku, field, old, new, who, now, source, note or None))
+
+def _audit_product_diff(c, before, sku, source, note=None):
+    after=c.execute("SELECT * FROM products WHERE sku=?",(sku,)).fetchone()
+    if not after: return
+    for field,spec in _PRODUCT_FIELDS.items():
+        old=_row_col(before, spec["col"])
+        new=_row_col(after, spec["col"])
+        if _product_equal(field, old, new):
+            continue
+        _log_product_change(c, sku, field, _audit_str(field, old), _audit_str(field, new), source, note)
+
+def _apply_product_field(c, sku, field, new, row, source, reason=None, reason_note=None):
+    """Write one field, an audit row, and (for on_hand) a stock_moves row. Caller commits."""
+    spec=_PRODUCT_FIELDS[field]
+    old=_row_col(row, spec["col"])
+    if _product_equal(field, old, new):
+        return False
+    if field in _PRODUCT_ADMIN_ONLY and session.get("role")!="admin":
+        raise PermissionError("Admin only")
+    now=datetime.now().isoformat(timespec="seconds")
+    if field=="barcode" and new:
+        clash=c.execute("SELECT sku FROM products WHERE barcode=? AND sku<>?",(new,sku)).fetchone()
+        if clash:
+            raise ValueError("Barcode already used by "+clash["sku"])
+    note=None
+    if field=="on_hand":
+        err=_stock_reason_error(reason, reason_note)
+        if err:
+            raise ValueError(err)
+        new_i=int(new); old_i=int(old or 0)
+        c.execute("UPDATE products SET on_hand=?,updated_at=? WHERE sku=?",(new_i,now,sku))
+        delta=new_i-old_i
+        if delta!=0:
+            note=_stock_note(reason, reason_note)
+            c.execute("""INSERT INTO stock_moves(sku,qty,unit_cost,note,moved_by)
+                         VALUES(?,?,?,?,?)""",
+                      (sku, delta, round(float(_row_col(row,"avg_cost") or 0),4), note, session.get("user")))
+    else:
+        stored=None if spec["kind"]=="text" else (int(new) if spec["kind"]=="int" else float(new))
+        if spec["kind"]=="text":
+            stored=new
+        c.execute("UPDATE products SET "+spec["col"]+"=?,updated_at=? WHERE sku=?",(stored,now,sku))
+        if field=="retail_price":
+            c.execute("UPDATE products SET msrp_source='manual' WHERE sku=?",(sku,))
+        if field=="cost":
+            _backfill_zero_cogs(c, sku, float(new))
+    _log_product_change(c, sku, field, _audit_str(field, old), _audit_str(field, new), source, note)
+    return True
+
+def _product_editor_ok(field):
+    if field not in _PRODUCT_FIELDS:
+        return False
+    if field in _PRODUCT_ADMIN_ONLY and session.get("role")!="admin":
+        return False
+    return True
+
 @app.route("/api/products",methods=["POST"])
 @req_role("admin","cs")
 def api_product_save():
@@ -9598,7 +9835,7 @@ def api_product_save():
     is_admin=session.get("role")=="admin"
     now=datetime.now().isoformat(timespec='seconds')
     c=sdb()
-    exists=c.execute("SELECT on_hand,avg_cost FROM products WHERE sku=?",(sku,)).fetchone()
+    exists=c.execute("SELECT * FROM products WHERE sku=?",(sku,)).fetchone()
     c.execute("""INSERT INTO products(sku,name,barcode,image_url,category,updated_at)
                  VALUES(?,?,?,?,?,?)
                  ON CONFLICT(sku) DO UPDATE SET name=excluded.name,barcode=excluded.barcode,
@@ -9622,6 +9859,9 @@ def api_product_save():
         try: rp=int(float(d.get("reorder_point") or 0))
         except Exception: rp=0
         c.execute("UPDATE products SET reorder_point=? WHERE sku=?",(rp,sku))
+    if "shelf_location" in d:
+        _shelf=(d.get("shelf_location") or "").strip()[:80] or None
+        c.execute("UPDATE products SET shelf_location=? WHERE sku=?",(_shelf,sku))
     if "parent_sku" in d or "variant_name" in d:
         psku=(d.get("parent_sku") or "").strip() or None
         if psku==sku: psku=None   # a product can't be its own parent
@@ -9645,6 +9885,7 @@ def api_product_save():
                          VALUES(?,?,?,?,?)""",
                       (sku,new_oh-old_oh,round(float(exists["avg_cost"] if exists else 0) or 0,4),
                        "manual adjustment",session.get("user")))
+    _audit_product_diff(c, exists, sku, "form")
     c.commit(); c.close()
     return jsonify({"ok":True,"sku":sku,"cogs_backfilled":cogs_backfilled})
 
@@ -9694,6 +9935,245 @@ def api_products_bulk():
     finally:
         c.close()
     return jsonify({"ok":True,"changed":n})
+
+def _change_row(sku, name, field, old, new, changed):
+    return {"sku":sku,"name":name or "","field":field,
+            "old":_json_num(field, old),"new":_json_num(field, new),"changed":bool(changed)}
+
+@app.route("/api/products/inline",methods=["POST"])
+@req_role("admin","cs")
+def api_products_inline():
+    """Change one catalog cell. on_hand requires a reason and writes stock_moves."""
+    d=request.get_json(silent=True) or {}
+    sku=(d.get("sku") or "").strip()
+    field=_norm_product_field(d.get("field"))
+    if not sku or field not in _PRODUCT_FIELDS:
+        return jsonify({"ok":False,"error":"Unknown product or field"}),400
+    if not _product_editor_ok(field):
+        return jsonify({"ok":False,"error":"Admin only"}),403
+    c=sdb()
+    try:
+        row=c.execute("SELECT * FROM products WHERE sku=?",(sku,)).fetchone()
+        if not row:
+            return jsonify({"ok":False,"error":"Not found"}),404
+        try:
+            new=_coerce_product_value(field, d.get("value"), sku)
+        except ValueError as e:
+            return jsonify({"ok":False,"error":str(e)}),400
+        old=_row_col(row, _PRODUCT_FIELDS[field]["col"])
+        if field=="on_hand" and not _product_equal(field, old, new):
+            err=_stock_reason_error(d.get("reason"), d.get("reason_note"))
+            if err:
+                return jsonify({"ok":False,"error":err}),400
+        try:
+            changed=_apply_product_field(c, sku, field, new, row, "inline",
+                                         d.get("reason"), d.get("reason_note"))
+        except ValueError as e:
+            c.rollback(); return jsonify({"ok":False,"error":str(e)}),400
+        except PermissionError as e:
+            c.rollback(); return jsonify({"ok":False,"error":str(e)}),403
+        c.commit()
+        fresh=c.execute("SELECT * FROM products WHERE sku=?",(sku,)).fetchone()
+        now_val=_row_col(fresh, _PRODUCT_FIELDS[field]["col"])
+        return jsonify({"ok":True,"sku":sku,"field":field,"changed":changed,
+                        "old":_json_num(field, old),"new":_json_num(field, now_val)})
+    finally:
+        c.close()
+
+@app.route("/api/products/bulk-edit",methods=["POST"])
+@req_role("admin","cs")
+def api_products_bulk_edit():
+    """Set a field, or change numbers by percent or amount, for many SKUs.
+    Default is a preview (no writes). apply=true commits every row in one transaction.
+    A stock change that would move on_hand is rejected unless a reason is sent."""
+    d=request.get_json(silent=True) or {}
+    field=_norm_product_field(d.get("field"))
+    op=(d.get("op") or "set").strip().lower()
+    skus=[]
+    seen=set()
+    for s in (d.get("skus") or []):
+        s=str(s).strip()
+        if s and s not in seen:
+            seen.add(s); skus.append(s)
+    if field not in _PRODUCT_FIELDS:
+        return jsonify({"ok":False,"error":"Unknown field"}),400
+    if not _product_editor_ok(field):
+        return jsonify({"ok":False,"error":"Admin only"}),403
+    if op not in ("set","percent","amount"):
+        return jsonify({"ok":False,"error":"Unknown operation"}),400
+    if not skus:
+        return jsonify({"ok":False,"error":"No products selected"}),400
+    if len(skus)>500:
+        return jsonify({"ok":False,"error":"Select 500 products or fewer"}),400
+    do_apply=bool(d.get("apply"))
+    c=sdb()
+    try:
+        plans=[]; missing=[]
+        try:
+            for sku in skus:
+                row=c.execute("SELECT * FROM products WHERE sku=?",(sku,)).fetchone()
+                if not row:
+                    missing.append(sku); continue
+                old=_row_col(row, _PRODUCT_FIELDS[field]["col"])
+                new=_compute_product_value(field, op, old, d.get("value"))
+                plans.append({"sku":sku,"name":row["name"] or "","old":old,"new":new,
+                              "changed":not _product_equal(field, old, new),"row":row})
+        except ValueError as e:
+            return jsonify({"ok":False,"error":str(e)}),400
+        rows=[_change_row(p["sku"], p["name"], field, p["old"], p["new"], p["changed"]) for p in plans]
+        needs_reason=field=="on_hand" and any(p["changed"] for p in plans)
+        if needs_reason:
+            err=_stock_reason_error(d.get("reason"), d.get("reason_note"))
+            if err and do_apply:
+                return jsonify({"ok":False,"error":err,"needs_reason":True,"rows":rows,"missing":missing}),400
+        if not do_apply:
+            return jsonify({"ok":True,"preview":True,"field":field,"op":op,"rows":rows,
+                            "missing":missing,"needs_reason":needs_reason,
+                            "changed":sum(1 for p in plans if p["changed"])})
+        if field=="barcode" and op=="set":
+            target=(plans[0]["new"] if plans else None)
+            if target:
+                owners=[p["sku"] for p in plans if p["changed"] or _product_equal(field, p["old"], target)]
+                clash=c.execute("SELECT sku FROM products WHERE barcode=?",(target,)).fetchall()
+                for r in clash:
+                    if r["sku"] not in owners:
+                        return jsonify({"ok":False,"error":"Barcode already used by "+r["sku"]}),400
+                if sum(1 for p in plans if p["new"])>1 and len({p["sku"] for p in plans})>1:
+                    return jsonify({"ok":False,"error":"Those products would share one barcode"}),400
+        try:
+            n=0
+            for p in plans:
+                if _apply_product_field(c, p["sku"], field, p["new"], p["row"], "bulk",
+                                        d.get("reason"), d.get("reason_note")):
+                    n+=1
+            c.commit()
+        except ValueError as e:
+            c.rollback(); return jsonify({"ok":False,"error":str(e)}),400
+        except PermissionError as e:
+            c.rollback(); return jsonify({"ok":False,"error":str(e)}),403
+        return jsonify({"ok":True,"preview":False,"apply":True,"field":field,"op":op,
+                        "rows":rows,"missing":missing,"changed":n})
+    finally:
+        c.close()
+
+def _paste_rows(d):
+    key=(d.get("key") or "sku").strip().lower()
+    if key not in ("sku","barcode"):
+        raise ValueError("Match rows by SKU or barcode")
+    raw_cols=d.get("columns") or []
+    columns=[]
+    for col in raw_cols:
+        raw=col.get("field") if isinstance(col, dict) else col
+        text=(raw or "").strip()
+        if not text or text.lower() in ("ignore","skip"):
+            columns.append(""); continue
+        norm=_norm_product_field(text)
+        if not norm:
+            raise ValueError("Unknown column: "+text)
+        columns.append(norm)
+    if key not in columns:
+        raise ValueError("Map a column to "+("SKU" if key=="sku" else "barcode"))
+    for col in columns:
+        if col and col not in _PRODUCT_FIELDS and col not in ("sku","barcode"):
+            raise ValueError("Unknown column")
+        if col in _PRODUCT_ADMIN_ONLY and not _product_editor_ok(col):
+            raise PermissionError("Admin only")
+    rows_in=d.get("rows") or []
+    if not isinstance(rows_in, list):
+        raise ValueError("Rows must be a list")
+    if len(rows_in)>500:
+        raise ValueError("Paste 500 rows or fewer")
+    return key, columns, rows_in
+
+@app.route("/api/products/paste",methods=["POST"])
+@req_role("admin","cs")
+def api_products_paste():
+    """Apply tab-separated sheet rows to products that already exist.
+    Unknown SKUs or barcodes are reported and never created. Blank cells are left as they are.
+    apply=true writes every accepted cell in one transaction. Stock still needs a reason."""
+    d=request.get_json(silent=True) or {}
+    try:
+        key, columns, rows_in=_paste_rows(d)
+    except ValueError as e:
+        return jsonify({"ok":False,"error":str(e)}),400
+    except PermissionError as e:
+        return jsonify({"ok":False,"error":str(e)}),403
+    do_apply=bool(d.get("apply"))
+    c=sdb()
+    try:
+        unknown=[]; skipped=0; plans=[]
+        seen_unknown=set()
+        for raw in rows_in:
+            if isinstance(raw, dict):
+                cells=[raw.get(str(i), "") for i in range(len(columns))]
+            elif isinstance(raw, (list, tuple)):
+                cells=list(raw)
+            else:
+                skipped+=1; continue
+            while len(cells)<len(columns):
+                cells.append("")
+            key_val=""
+            for i,col in enumerate(columns):
+                if col==key:
+                    key_val=str(cells[i] if cells[i] is not None else "").strip()
+                    break
+            if not key_val or key_val.lower() in ("sku","barcode","upc","ean"):
+                skipped+=1; continue
+            if key=="sku":
+                row=c.execute("SELECT * FROM products WHERE sku=?",(key_val,)).fetchone()
+            else:
+                row=c.execute("SELECT * FROM products WHERE barcode=?",(key_val,)).fetchone()
+            if not row:
+                if key_val not in seen_unknown:
+                    seen_unknown.add(key_val); unknown.append(key_val)
+                continue
+            sku=row["sku"]
+            for i,col in enumerate(columns):
+                if col not in _PRODUCT_FIELDS or col=="sku":
+                    continue
+                if key=="barcode" and col=="barcode":
+                    continue
+                cell=cells[i] if i<len(cells) else ""
+                if cell is None or str(cell).strip()=="":
+                    continue
+                try:
+                    new=_coerce_product_value(col, cell, sku)
+                except ValueError as e:
+                    return jsonify({"ok":False,"error":str(e)+" ("+sku+")"}),400
+                old=_row_col(row, _PRODUCT_FIELDS[col]["col"])
+                plans.append({"sku":sku,"name":row["name"] or "","field":col,"old":old,"new":new,
+                              "changed":not _product_equal(col, old, new),"row":row})
+        changes=[_change_row(p["sku"], p["name"], p["field"], p["old"], p["new"], p["changed"]) for p in plans]
+        stock_moves=any(p["field"]=="on_hand" and p["changed"] for p in plans)
+        if stock_moves:
+            err=_stock_reason_error(d.get("reason"), d.get("reason_note"))
+            if err and do_apply:
+                return jsonify({"ok":False,"error":err,"needs_reason":True,
+                                "changes":changes,"unknown":unknown,"skipped":skipped}),400
+        matched=len({p["sku"] for p in plans})
+        if not do_apply:
+            return jsonify({"ok":True,"preview":True,"changes":changes,"unknown":unknown,
+                            "skipped":skipped,"matched":matched,"needs_reason":stock_moves,
+                            "changed":sum(1 for p in plans if p["changed"])})
+        # Re-read each row as fields stack, so two cells on one SKU both see the latest values.
+        try:
+            latest={}
+            n=0
+            for p in plans:
+                row=latest.get(p["sku"]) or c.execute("SELECT * FROM products WHERE sku=?",(p["sku"],)).fetchone()
+                if _apply_product_field(c, p["sku"], p["field"], p["new"], row, "paste",
+                                        d.get("reason"), d.get("reason_note")):
+                    n+=1
+                latest[p["sku"]]=c.execute("SELECT * FROM products WHERE sku=?",(p["sku"],)).fetchone()
+            c.commit()
+        except ValueError as e:
+            c.rollback(); return jsonify({"ok":False,"error":str(e)}),400
+        except PermissionError as e:
+            c.rollback(); return jsonify({"ok":False,"error":str(e)}),403
+        return jsonify({"ok":True,"preview":False,"apply":True,"changes":changes,"unknown":unknown,
+                        "skipped":skipped,"matched":matched,"changed":n})
+    finally:
+        c.close()
 
 @app.route("/api/product/<sku>/gen-barcode",methods=["POST"])
 @req_role("admin","cs")
@@ -9833,8 +10313,10 @@ _PROD_IMG_EXT={"jpg","jpeg","png","webp","gif"}
 @req_role("admin","cs")
 def api_product_image_upload(sku):
     c=sdb()
-    if not c.execute("SELECT 1 FROM products WHERE sku=?",(sku,)).fetchone():
+    prev=c.execute("SELECT image_url FROM products WHERE sku=?",(sku,)).fetchone()
+    if not prev:
         c.close(); return jsonify({"ok":False,"error":"Save the product first"})
+    old_url=prev["image_url"] or ""
     c.close()
     f=request.files.get("file")
     if not f or not f.filename: return jsonify({"ok":False,"error":"Pick an image"})
@@ -9850,8 +10332,12 @@ def api_product_image_upload(sku):
         f.save(os.path.join(d,safe+"."+ext))
         key=safe+"."+ext
     url=f"/product-image/{safe}?v={int(time.time())}"
-    cc=sdb(); cc.execute("UPDATE products SET image_key=?,image_url=?,updated_at=? WHERE sku=?",
-                         (key,url,datetime.now().isoformat(timespec='seconds'),sku)); cc.commit(); cc.close()
+    cc=sdb()
+    cc.execute("UPDATE products SET image_key=?,image_url=?,updated_at=? WHERE sku=?",
+               (key,url,datetime.now().isoformat(timespec='seconds'),sku))
+    if old_url!=url:
+        _log_product_change(cc, sku, "photo", old_url, url, "inline")
+    cc.commit(); cc.close()
     return jsonify({"ok":True,"image_url":url})
 
 @app.route("/product-image/<sku>")
@@ -9927,10 +10413,10 @@ def api_products_export():
     is_admin=session.get("role")=="admin"
     c=sdb()
     rows=c.execute("""SELECT sku,name,barcode,category,supplier,variant_name,parent_sku,
-                             on_hand,reorder_point,avg_cost,target_price FROM products ORDER BY name""").fetchall()
+                             on_hand,reorder_point,avg_cost,target_price,shelf_location FROM products ORDER BY name""").fetchall()
     c.close()
     buf=io.StringIO(); w=csv.writer(buf)
-    hdr=["SKU","Name","Barcode","Category","Supplier","Variant","Parent SKU","On hand","Reorder point","Target price"]
+    hdr=["SKU","Name","Barcode","Category","Supplier","Variant","Parent SKU","On hand","Reorder point","Target price","Shelf location"]
     if is_admin: hdr[9:9]=["Avg cost","Stock value"]
     w.writerow(hdr)
     for r in rows:
@@ -9940,6 +10426,7 @@ def api_products_export():
             val=round((r["on_hand"] or 0)*(r["avg_cost"] or 0),2)
             row+=[round(r["avg_cost"] or 0,4),val]
         row.append(r["target_price"] or 0)
+        row.append(r["shelf_location"] or "")
         w.writerow(row)
     return Response(buf.getvalue(),mimetype="text/csv",
                     headers={"Content-Disposition":"attachment; filename=inventory.csv"})
@@ -10073,10 +10560,10 @@ def api_po_scan_receive(poid):
 @app.route("/api/products/template.csv")
 @req_role("admin")
 def api_products_template():
-    rows=("SKU,Name,Barcode,Category,Quantity,Unit Cost\r\n"
-          ",Matte Lipstick - Red,012345678905,Lips,24,3.50\r\n"
-          ",Velvet Blush,012345678912,Cheeks,12,2.10\r\n"
-          "1042,House Brush (no barcode),,Tools,40,1.25\r\n")
+    rows=("SKU,Name,Barcode,Category,Quantity,Unit Cost,Shelf location,Photo\r\n"
+          ",Matte Lipstick - Red,012345678905,Lips,24,3.50,,\r\n"
+          ",Velvet Blush,012345678912,Cheeks,12,2.10,B-3,\r\n"
+          "1042,House Brush (no barcode),,Tools,40,1.25,,\r\n")
     return Response(rows,mimetype="text/csv",
                     headers={"Content-Disposition":"attachment;filename=product_import_template.csv"})
 
@@ -10092,7 +10579,10 @@ def api_products_import():
     mode=(request.form.get("mode") or "add").lower()
     import csv, io as _io
     try:
-        text=f.read().decode("utf-8-sig",errors="replace")
+        raw=f.read()
+        if raw[:2]==b"PK":
+            return jsonify({"ok":False,"error":"That looks like an Excel workbook. Save it as CSV, or use Paste from sheet."})
+        text=raw.decode("utf-8-sig",errors="replace")
     except Exception as e:
         return jsonify({"ok":False,"error":"Could not read file: "+str(e)})
     rdr=csv.DictReader(_io.StringIO(text))
@@ -10111,6 +10601,8 @@ def api_products_import():
         category=pick(row,"category","cat","type","department")
         qs=pick(row,"qty","quantity","on hand","on_hand","onhand","stock","count")
         cs=pick(row,"cost","unit cost","unit_cost","unitcost","price","avg cost","avg_cost")
+        shelf=pick(row,"shelf","shelf location","shelf_location","location","bin")
+        photo=pick(row,"photo","image","image_url","image url","photo url")
         if not (name or sku or barcode): skipped+=1; continue
         try: qty=int(float(qs)) if qs else 0
         except Exception: qty=0
@@ -10133,6 +10625,10 @@ def api_products_import():
         else:
             if qty>0:
                 _receive_stock(c,sku,qty,cost,note="CSV import",name=name,barcode=barcode); stocked+=1
+        if shelf:
+            c.execute("UPDATE products SET shelf_location=? WHERE sku=?",(shelf[:80],sku))
+        if photo.lower().startswith("http://") or photo.lower().startswith("https://"):
+            c.execute("UPDATE products SET image_url=? WHERE sku=?",(photo[:500],sku))
         updated+=1 if existed else 0
         created+=0 if existed else 1
     c.commit(); c.close()
