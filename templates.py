@@ -192,8 +192,11 @@ def _navbar_v2(active_page=""):
             parts.append('<a class="nv-top%s" data-nav-item="%s" data-i18n="nav_%s" href="%s">%s</a>'
                          % (" on" if on else "", gid, gid, url, label))
         else:
-            parts.append('<details class="%s"%s><summary data-nav-item="%s" data-i18n="nav_%s">%s</summary><div class="nv-menu">'
-                         % ("on" if on else "", " open" if on else "", gid, gid, label))
+            # Do not set the open attribute. The browser fires toggle for it on
+            # load, which floats the menu and leaves the backdrop over the page,
+            # so the click that just navigated here cannot reach anything.
+            parts.append('<details class="%s"><summary data-nav-item="%s" data-i18n="nav_%s">%s</summary><div class="nv-menu">'
+                         % ("on" if on else "", gid, gid, label))
             for k, u, lab in kids:
                 parts.append('<a href="%s"%s>%s</a>' % (u, ' class="on"' if active_page == k else "", lab))
             parts.append("</div></details>")
@@ -309,7 +312,14 @@ def _navbar(active_page=""):
         return any(r in _rr for r in rs)
     from flask import g as _ag
     _allowset=getattr(_ag,'allowed_pages',None)
-    def _allowed(k): return (k in _allowset) if (_allowset is not None) else True
+    _routes=getattr(_ag,'route_pages',None)
+    def _allowed(k):
+        # Same gate as the compact menu: a link is shown only when the route
+        # would accept this role. PAGE_DEFAULTS alone used to offer screens
+        # (CS → Inventory) that answer 403.
+        if _routes is not None and k not in _routes:
+            return False
+        return (k in _allowset) if (_allowset is not None) else True
     brand=_brand()
     initials=str(_e(_initials(raw_name)))
 
@@ -818,7 +828,7 @@ body.nav-v2{padding-left:0!important}
 .nv-top.on,.nv-links details.on>summary,.nv-top:hover,.nv-links summary:hover{background:var(--primary-soft);color:var(--primary-pressed)}
 .nv-links details{position:relative}
 .nv-menu{position:absolute;top:calc(100% + 4px);left:0;min-width:220px;max-height:70vh;overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px rgba(31,36,48,.12);padding:6px;z-index:var(--z-dropdown)}
-.nv-menu.nv-floating,.gsearch-panel.nv-floating{position:fixed;z-index:var(--z-dropdown);margin:0}
+.nv-menu.nv-floating,.gsearch-panel.nv-floating{position:fixed;z-index:var(--z-dropdown);margin:0;pointer-events:auto}
 .nv-menu a{display:block;padding:10px 12px;border-radius:8px;text-decoration:none;color:var(--text);font-size:14px;font-weight:600;min-height:44px}
 .nv-menu a.on,.nv-menu a:hover{background:var(--primary-soft);color:var(--primary-pressed)}
 .nv-layer{position:fixed;inset:0;z-index:var(--z-dropdown);pointer-events:none}
@@ -12535,7 +12545,7 @@ loadInbound();
 // ── WARP freight (pallets): quote → book → track ──
 var WROLE="__ROLE__", WADMIN=(WROLE==="admin"), LASTQ=null;
 if(!WADMIN){document.querySelectorAll('#warpConnect').forEach&&document.querySelectorAll('#warpConnect').forEach(function(e){e.style.display='none'});}
-function wJ(u,b,m){return fetch(u,{method:m||(b?'POST':'GET'),headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined}).then(function(r){return r.json()});}
+function wJ(u,b,m){return fetch(u,{method:m||(b?'POST':'GET'),headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined}).then(function(r){return r.text().then(function(t){try{return JSON.parse(t);}catch(e){return {ok:false,error:'unavailable'};}});});}
 function warpStatus(){
   wJ('/api/warp/settings').then(function(d){
     if(!d.ok)return;
@@ -12636,7 +12646,8 @@ function warpTrack(bid){
   });
 }
 if(!WADMIN)document.querySelectorAll('.adminOnly').forEach(function(e){e.style.display='none'});
-warpStatus(); loadWarp();
+if(WADMIN)warpStatus();
+loadWarp();
 </script></body></html>'''
 
 

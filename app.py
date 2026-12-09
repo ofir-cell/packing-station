@@ -4664,7 +4664,11 @@ _MANAGER_BLOCK_PREFIXES = ("/billing", "/api/billing", "/setup", "/api/setup",
                            "/api/audit-log", "/admin/audit", "/admin/page-views", "/api/profit", "/admin/profit",
                            "/admin/settings", "/admin/data-check", "/admin/hosts",
                            "/api/commission-config", "/api/host-override", "/api/weight-config",
-                           "/api/equipment", "/api/admin")
+                           "/api/equipment", "/api/admin",
+                           # Pages whose APIs are admin-only. The HTML routes used to elevate a
+                           # manager, then the page crashed parsing the text "Access denied".
+                           "/users", "/admin/permissions", "/admin/equipment",
+                           "/admin/access", "/admin/api-keys")
 def _manager_blocked(path):
     p = path or ""
     return any(p == bp or p.startswith(bp + "/") or p == bp for bp in _MANAGER_BLOCK_PREFIXES) \
@@ -7941,7 +7945,10 @@ def api_global_search():
                                  ORDER BY name LIMIT 6""", (like, like, like)).fetchall()
         except Exception:
             prods = []
-        if prods:
+        # Product rows open Inventory. Skip them for a role that route would turn away
+        # (customer service can search orders and returns, not the catalog editor).
+        roles = list(session.get("roles") or [session.get("role")])
+        if prods and _route_visible(roles, "inventory", "/admin/inventory", org):
             items = [{"title": (dict(p).get("name") or p["sku"]),
                       "sub": "SKU " + (p["sku"] or "") + ((" · " + p["barcode"]) if p["barcode"] else ""),
                       "icon": "🏷️", "url": "/admin/inventory"} for p in prods]
