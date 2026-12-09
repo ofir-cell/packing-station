@@ -43,7 +43,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
-from templates import RETURNS_HTML  # Returns module screen
+from templates import RETURNS_HTML, RETURN_SHELF_HTML  # Returns module + Returned to shelf
 from templates import CS_HUB_HTML  # CS Hub (tickets) screen
 from templates import API_KEYS_HTML  # Scoped API-key management screen
 from templates import CONTROL_HTML  # Warehouse Control (broadcast + hold) screen
@@ -1332,6 +1332,26 @@ def sdb(org=None):
     c.execute("PRAGMA foreign_keys=ON")
     return _track_conn(c)
 
+def _migrate_return_shelf(c):
+    """Bookkeeping for the 'Returned to shelf' scan. Safe on an existing per-org DB:
+    ADD COLUMN / CREATE TABLE IF NOT EXISTS only. Does not read or write product stock."""
+    try:
+        c.execute("ALTER TABLE return_items ADD COLUMN restocked_qty INTEGER DEFAULT 0")
+    except sqlite3.OperationalError:
+        pass
+    c.execute("""CREATE TABLE IF NOT EXISTS return_restock_events(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        case_id INTEGER NOT NULL,
+        item_id INTEGER NOT NULL,
+        sku TEXT,
+        qty INTEGER NOT NULL DEFAULT 1,
+        barcode TEXT,
+        restocked_by TEXT,
+        restocked_at TEXT NOT NULL
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_return_restock_case ON return_restock_events(case_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_return_restock_item ON return_restock_events(item_id)")
+
 def sdb_init(org):
     """Create the shipments / items / sku_weights / weight_config tables for a tenant."""
     c = sdb(org)
@@ -1788,6 +1808,7 @@ def sdb_init(org):
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_tracking ON return_cases(tracking_in)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_status ON return_cases(status)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_items_case ON return_items(case_id)")
+    _migrate_return_shelf(c)
     # ── CS Hub tickets (cycle-66b) ────────────────────────────────────────────
     # One shared queue of customer requests/messages per account. The AI Chief of Staff
     # creates/updates tickets via the scoped API key; staff take and decide; the AI executes the
@@ -21488,6 +21509,22 @@ def returns_page():
             .replace("__ROLE__",session.get("role",""))
             .replace("__NAVBAR__",_navbar("returns")).replace("__NAVBAR_CSS__",_NAVBAR_CSS))
 
+@app.route("/admin/returns/shelf")
+@app.route("/admin/returns/shelf/<int:cid>")
+@req_role("admin","cs","worker","picker","manager")
+def returns_shelf_page(cid=None):
+    """Scan screen: put a returned unit back on the shelf. Same roles as Returns.
+    An explicit deny of the Returns screen also closes this page."""
+    org=session.get("org", DEFAULT_ORG)
+    roles=session_roles()
+    if roles and all(_page_denied(r, "returns", org) for r in roles):
+        return _role_fail()
+    page=(RETURN_SHELF_HTML.replace("__NAME__",esc(session.get("name","")))
+          .replace("__ROLE__",session.get("role",""))
+          .replace("__CASE_ID__", str(int(cid)) if cid else "0")
+          .replace("__NAVBAR__",_navbar("returns")).replace("__NAVBAR_CSS__",_NAVBAR_CSS))
+    return page
+
 @app.route("/admin/cs")
 @req_role("admin","cs","manager")
 def cs_hub_page():
@@ -21648,6 +21685,13 @@ def _ret_case_dict(c, row, full=False):
                       "uploaded_by":p["uploaded_by"],"uploaded_at":p["uploaded_at"]}
                      for p in c.execute("SELECT * FROM return_photos WHERE case_id=?",(row["id"],)).fetchall()]
         d["log"]=[dict(r) for r in c.execute("SELECT actor,action,old_value,new_value,at FROM return_log WHERE case_id=? ORDER BY id",(row["id"],)).fetchall()]
+        d["restocks"]=[dict(r) for r in c.execute(
+            """SELECT id,item_id,sku,qty,barcode,restocked_by,restocked_at
+               FROM return_restock_events WHERE case_id=? ORDER BY id""",(row["id"],)).fetchall()]
+        d["shelf"]={
+            "restocked":sum(int(i.get("restocked_qty") or 0) for i in d["items"]),
+            "returned":sum(int(i.get("qty_received") or 0) for i in d["items"]),
+        }
     else:
         d["photo_count"]=c.execute("SELECT COUNT(*) n FROM return_photos WHERE case_id=?",(row["id"],)).fetchone()["n"]
     return d
@@ -21759,13 +21803,22 @@ def api_returns_items(cid):
     c=sdb()
     if not c.execute("SELECT 1 FROM return_cases WHERE id=?",(cid,)).fetchone():
         c.close(); return jsonify({"ok":False,"error":"Not found"}),404
+    # Keep units already put on the shelf. Replacing the lines must not reset the counter,
+    # or the same physical unit could be scanned onto the shelf again.
+    prev={}
+    for r in c.execute("SELECT sku, COALESCE(restocked_qty,0) q FROM return_items WHERE case_id=?",(cid,)).fetchall():
+        k=(r["sku"] or "").strip()
+        prev[k]=prev.get(k,0)+int(r["q"] or 0)
     c.execute("DELETE FROM return_items WHERE case_id=?",(cid,))
     for it in items:
-        c.execute("""INSERT INTO return_items(case_id,sku,product_name,qty_expected,qty_received,condition,note)
-                     VALUES(?,?,?,?,?,?,?)""",
-                  (cid,(it.get("sku") or "").strip() or None,(it.get("product_name") or "").strip() or None,
+        sku=(it.get("sku") or "").strip() or None
+        kept=prev.pop(sku or "", 0) if sku else 0
+        c.execute("""INSERT INTO return_items(case_id,sku,product_name,qty_expected,qty_received,condition,note,restocked_qty)
+                     VALUES(?,?,?,?,?,?,?,?)""",
+                  (cid,sku,(it.get("product_name") or "").strip() or None,
                    int(it.get("qty_expected") or 0),int(it.get("qty_received") or 0),
-                   (it.get("condition") or "").strip() or None,(it.get("note") or "").strip() or None))
+                   (it.get("condition") or "").strip() or None,(it.get("note") or "").strip() or None,
+                   int(kept or 0)))
     _ret_log(c, cid, who, "items_updated", "", "%d item(s)"%len(items))
     c.execute("UPDATE return_cases SET updated_at=? WHERE id=?",(datetime.now().isoformat(timespec="seconds"),cid))
     c.commit(); c.close()
@@ -21774,26 +21827,198 @@ def api_returns_items(cid):
 @app.route("/api/returns/<int:cid>/action", methods=["POST"])
 @req_role("admin","cs","worker","picker","manager")
 def api_returns_action(cid):
-    """A physical warehouse action: restocked / discarded / reshipped — timestamped + logged.
-    'restocked' adds the received quantities back to inventory (manual, after the decision)."""
-    who=session.get("name","")
+    """A warehouse status mark: restocked / discarded / reshipped — timestamped + logged.
+    This does not change inventory. Units go back on the shelf only through the
+    Returned-to-shelf scan (POST /api/returns/<id>/shelf), one unit per scan."""
+    who=session.get("user") or session.get("name") or ""
     act=((request.get_json() or {}).get("action") or "").strip()
     _MAP={"restocked":"restocked","discarded":"discarded","reshipped":"reshipped"}
     if act not in _MAP: return jsonify({"ok":False,"error":"bad action"})
     c=sdb(); row=c.execute("SELECT * FROM return_cases WHERE id=?",(cid,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Not found"}),404
-    if act=="restocked":
-        for it in c.execute("SELECT sku,qty_received,qty_expected FROM return_items WHERE case_id=?",(cid,)).fetchall():
-            sku=(it["sku"] or "").strip(); q=int(it["qty_received"] or it["qty_expected"] or 0)
-            if sku and q>0:
-                c.execute("UPDATE products SET on_hand=COALESCE(on_hand,0)+? WHERE sku=?",(q,sku))
-                c.execute("INSERT INTO stock_moves(sku,qty,unit_cost,note,moved_by) VALUES(?,?,0,?,?)",
-                          (sku,q,"return restock (case #%d)"%cid,who))
     c.execute("UPDATE return_cases SET status=?, updated_at=? WHERE id=?",
               (_MAP[act], datetime.now().isoformat(timespec="seconds"), cid))
     _ret_log(c, cid, who, act, row["status"], _MAP[act])
     c.commit(); c.close()
-    return jsonify({"ok":True,"status":_MAP[act]})
+    return jsonify({"ok":True,"status":_MAP[act],"stock_changed":False})
+
+def _return_line_stock_sku(c, case, item, code, prods):
+    """Catalog sku to increment if this return line is the scanned product, else None.
+    Matches the line sku, the product barcode, or the show's sticker→product map."""
+    line=(item["sku"] or "").strip()
+    if not line or not code:
+        return None
+    if code==line:
+        return line
+    for p in prods:
+        if p["sku"]==line:
+            return p["sku"]
+    label=(case["import_label"] or "") if case else ""
+    if label and prods:
+        exact,by_st=_ship_bindings(c, label)
+        mapped=_resolve_item_product(exact, by_st, line, item["product_name"] or "")
+        if mapped and any(p["sku"]==mapped for p in prods):
+            return mapped
+    return None
+
+def _return_shelf_scan(c, cid, code, who):
+    """Put exactly one unit of a matching return line back on the shelf.
+
+    The caller commits. A conditional UPDATE (restocked_qty < qty_received) is the
+    database guard, inside a savepoint with the stock increment, the stock-move row,
+    and the restock event — so a double scan, a refresh, or another gunicorn worker
+    cannot restock the same unit twice. Hold, void, and any other case status do not
+    block: the item is physically back. Returns a result dict; does not commit or close.
+    """
+    code=(code or "").strip()[:80]
+    who=(who or "")[:60] or "?"
+    now=datetime.now().isoformat(timespec="seconds")
+    # Take the write lock before reading so two gunicorn workers cannot both
+    # pass the "units left" check. busy_timeout waits out the other worker.
+    try:
+        c.execute("BEGIN IMMEDIATE")
+    except sqlite3.OperationalError as e:
+        if "transaction" not in str(e).lower():
+            raise
+    if not code:
+        return {"ok":False,"code":"empty","error":"Scan a product barcode.","stock_changed":False}
+    case=c.execute("SELECT * FROM return_cases WHERE id=?",(cid,)).fetchone()
+    if not case:
+        return {"ok":False,"code":"not_found","error":"Return not found.","stock_changed":False}
+    prods=c.execute(
+        "SELECT sku,name,barcode,avg_cost FROM products WHERE barcode=? OR sku=?",
+        (code,code)).fetchall()
+    items=c.execute(
+        """SELECT id,sku,product_name,COALESCE(qty_received,0) qty_received,
+                  COALESCE(restocked_qty,0) restocked_qty
+           FROM return_items WHERE case_id=? ORDER BY id""",(cid,)).fetchall()
+    matches=[]
+    for it in items:
+        stock_sku=_return_line_stock_sku(c, case, it, code, prods)
+        if stock_sku:
+            matches.append((it, stock_sku))
+    if not matches:
+        return {"ok":False,"code":"wrong_barcode",
+                "error":"That barcode is not on this return.","stock_changed":False}
+    # Try each matching line that still has returned units off the shelf. The WHERE
+    # clause is the race guard: only one worker's UPDATE matches for the last unit.
+    c.execute("SAVEPOINT shelf_unit")
+    try:
+        chosen=None
+        for it, stock_sku in matches:
+            cap=int(it["qty_received"] or 0)
+            claimed=c.execute(
+                """UPDATE return_items
+                   SET restocked_qty=COALESCE(restocked_qty,0)+1
+                   WHERE id=? AND COALESCE(restocked_qty,0) < ?""",
+                (it["id"], cap)).rowcount
+            if claimed:
+                chosen=(it, stock_sku, cap)
+                break
+        if not chosen:
+            c.execute("ROLLBACK TO shelf_unit")
+            c.execute("RELEASE shelf_unit")
+            return {"ok":False,"code":"nothing_left",
+                    "error":"Nothing left to put on the shelf for this return.",
+                    "stock_changed":False}
+        it, stock_sku, cap = chosen
+        pr=c.execute("SELECT name,avg_cost FROM products WHERE sku=?",(stock_sku,)).fetchone()
+        name=(pr["name"] if pr and pr["name"] else None) or (it["product_name"] or stock_sku)
+        cost=(pr["avg_cost"] if pr else 0) or 0
+        if not pr:
+            c.execute("INSERT INTO products(sku,name,on_hand,avg_cost) VALUES(?,?,0,0)",
+                      (stock_sku, name))
+        c.execute("UPDATE products SET on_hand=COALESCE(on_hand,0)+1, updated_at=? WHERE sku=?",
+                  (now, stock_sku))
+        _record_stock_move(c, stock_sku, 1, cost,
+                           "returned to shelf (case #%d)"%cid, now, who)
+        c.execute("""INSERT INTO return_restock_events
+                     (case_id,item_id,sku,qty,barcode,restocked_by,restocked_at)
+                     VALUES(?,?,?,?,?,?,?)""",
+                  (cid, it["id"], stock_sku, 1, code, who, now))
+        done=c.execute("SELECT COALESCE(restocked_qty,0) q FROM return_items WHERE id=?",
+                       (it["id"],)).fetchone()["q"]
+        _ret_log(c, cid, who, "returned_to_shelf", "",
+                 "%s +1 (%s/%s)"%(stock_sku, done, cap))
+        total=c.execute(
+            "SELECT COALESCE(SUM(qty_received),0) n FROM return_items WHERE case_id=?",
+            (cid,)).fetchone()["n"]
+        left=c.execute(
+            """SELECT COUNT(*) n FROM return_items
+               WHERE case_id=? AND COALESCE(qty_received,0) > COALESCE(restocked_qty,0)""",
+            (cid,)).fetchone()["n"]
+        status=case["status"]
+        if total and left==0 and (status or "") not in ("discarded","reshipped","closed","void"):
+            c.execute("UPDATE return_cases SET status='restocked', updated_at=? WHERE id=?",
+                      (now, cid))
+            _ret_log(c, cid, who, "set status", status, "restocked")
+            status="restocked"
+        oh=c.execute("SELECT on_hand FROM products WHERE sku=?",(stock_sku,)).fetchone()
+        c.execute("RELEASE shelf_unit")
+    except Exception:
+        c.execute("ROLLBACK TO shelf_unit")
+        c.execute("RELEASE shelf_unit")
+        raise
+    return {"ok":True,"code":"restocked","stock_changed":True,
+            "sku":stock_sku,"name":name,"item_id":it["id"],
+            "restocked_qty":int(done or 0),"returned_qty":cap,
+            "restocked_by":who,"restocked_at":now,
+            "on_hand":(oh["on_hand"] if oh else None),"status":status}
+
+@app.route("/api/returns/to-shelf")
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_to_shelf():
+    """Returns that still have received units not yet put on the shelf."""
+    c=sdb()
+    rows=c.execute("""
+        SELECT * FROM return_cases
+        WHERE EXISTS (
+            SELECT 1 FROM return_items i
+            WHERE i.case_id=return_cases.id
+              AND COALESCE(i.qty_received,0) > COALESCE(i.restocked_qty,0)
+        )
+        ORDER BY id DESC LIMIT 200""").fetchall()
+    out=[]
+    for r in rows:
+        items=c.execute(
+            """SELECT id,sku,product_name,COALESCE(qty_received,0) qty_received,
+                      COALESCE(restocked_qty,0) restocked_qty
+               FROM return_items WHERE case_id=? ORDER BY id""",(r["id"],)).fetchall()
+        out.append({
+            "id":r["id"],"status":r["status"],"tracking_in":r["tracking_in"],
+            "customer_username":r["customer_username"],"customer_name":r["customer_name"],
+            "platform":r["platform"],
+            "items":[dict(i) for i in items],
+            "shelf":{
+                "restocked":sum(int(i["restocked_qty"] or 0) for i in items),
+                "returned":sum(int(i["qty_received"] or 0) for i in items),
+            },
+        })
+    c.close()
+    return jsonify({"ok":True,"count":len(out),"returns":out})
+
+@app.route("/api/returns/<int:cid>/shelf", methods=["POST"])
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_shelf(cid):
+    """Scan one product barcode onto the shelf for this return. One scan = one unit."""
+    who=(session.get("user") or "").strip()
+    body=request.get_json(silent=True) or {}
+    code=body.get("barcode")
+    if code is None:
+        code=body.get("code")
+    code="" if code is None else str(code)
+    c=sdb()
+    try:
+        result=_return_shelf_scan(c, cid, code, who)
+        c.commit()
+    except Exception:
+        try: c.rollback()
+        except Exception: pass
+        c.close()
+        raise
+    c.close()
+    status=404 if result.get("code")=="not_found" else 200
+    return jsonify(result), status
 
 # ══════════════════════════════════════════════════════════
 # CS HUB — tickets (cycle-66, Phase 1)
