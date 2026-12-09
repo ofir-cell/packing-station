@@ -1,5 +1,9 @@
 """Now queue, compact menu, global search, and the four retired screens."""
+import re
 import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _login(client, appmod, user, role, name=None):
@@ -17,6 +21,31 @@ def _ensure_user(appmod, username, role, name, org=None):
             "password": "x", "role": role, "name": name,
             "org": org or appmod.DEFAULT_ORG,
         }
+
+
+def _z(text, name):
+    m = re.search(r"%s:(\d+)" % re.escape(name), text)
+    assert m, name
+    return int(m.group(1))
+
+
+def test_menu_stacks_above_sticky_bars_and_the_header():
+    """Desktop dropdowns must paint above the sticky header and action bar.
+    The link row must not clip them (overflow-x:auto also clips the Y axis)."""
+    text = (ROOT / "templates.py").read_text(encoding="utf-8")
+    content, sticky, header, dropdown = (
+        _z(text, "--z-content"), _z(text, "--z-sticky"),
+        _z(text, "--z-header"), _z(text, "--z-dropdown"))
+    assert content < sticky < header < dropdown
+    assert "z-index:var(--z-header)" in text
+    assert "z-index:var(--z-sticky)" in text
+    assert "z-index:var(--z-dropdown)" in text
+    assert "z-index:var(--z-overlay)" in text
+    links = re.search(r"\.nv-links\{[^}]+\}", text)
+    assert links and "overflow-x:auto" not in links.group(0)
+    assert "overflow:visible" in links.group(0)
+    assert 'id="nvBackdrop"' in text
+    assert "nv-floating" in text
 
 
 def test_retired_screens_redirect_permanently(client):
