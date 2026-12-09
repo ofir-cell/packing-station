@@ -22,12 +22,12 @@ Shared rules applied on every page that loads `_FONT` or `_NAVBAR_CSS` (the scre
 | Unlabeled `<button>` / `.btn` after the change | 0 (enforced by `tests/test_design_standards.py`) |
 | Destructive actions that already asked to confirm | left as they were (document delete, task delete, announcement delete, show delete, key revoke, return actions, role delete, channel remove) |
 | Destructive actions given a confirm in this pass | 4: remove a sticker mapping, remove a pay tier, remove a package, remove a box |
-| Primary action moved | Pick already pins “done” to the bottom. Nothing else was moved. |
+| Primary action moved | Pick already pins “done” to the bottom. Shipments (TikTok Orders), Inventory (New product), Team (Add user), Returns (Save return, with Discard on the left), and CS Hub (New ticket / Create) now sit in a sticky `.primary-bar`, bottom-right on a wide iPad. |
 | Dark mode | Pick only, and only when the iPad has no saved choice and the system asks for dark. Pack was left on the light floor. |
 
 ## Left on purpose
 
-- **One primary at the bottom of every admin view.** Login, inventory, returns, CS Hub, and the rest already have a single primary in the form or toolbar. Moving it to the viewport corner would rebuild each page. Pick is the floor screen that already docks its primary action on the bottom edge.
+- **One primary at the bottom of every admin view.** The main list screens (shipments, inventory, team, returns, CS Hub) now keep that one primary in `.primary-bar`. Login and the remaining admin forms still keep theirs in the card. Pick is the floor screen that already docks its primary action on the bottom edge. Putting a return back on the shelf stays the shelf scan, not a second Restock button.
 - **Pack dark mode.** Pack colors are still many hardcoded light values. `prefers-color-scheme` there would invert the shell and leave cards unreadable. The existing Pick light/dark toggle is the low-risk path, and it now follows the system the first time.
 - **Tenant `brand_color`.** It still tints `--decor` (the logo mark). It no longer replaces `--primary`, so a light pink cannot become button text or a button fill.
 - **Platform chips.** TikTok and Whatnot keep their own yellow and purple. Those name the marketplace, not the app theme.
@@ -43,7 +43,8 @@ Shared rules applied on every page that loads `_FONT` or `_NAVBAR_CSS` (the scre
 | `/login` | `LOGIN_HTML` | Fixed. Single primary stays in the card. |
 | `/badge-login` | `BADGE_LOGIN_HTML` | Fixed. |
 | `/home` | `HOME_HTML` | Fixed. |
-| `/dashboard` | `DASH_HTML` | Fixed. |
+| `/now` | `NOW_HTML` | New work queue. Read-only cards. |
+| `/dashboard` | redirect 301 | Search Recordings now opens `/admin/videos`. |
 | `/admin/inventory` | `INVENTORY_HTML` | Fixed. Products table uses tabular numbers. |
 | `/pick` | `PICK_HTML` | Fixed. 56px. Done bar already at the bottom. System dark mode when no saved theme. |
 | `/admin/returns` | `RETURNS_HTML` | Fixed. Receive action stays under the form. |
@@ -71,11 +72,12 @@ Shared rules applied on every page that loads `_FONT` or `_NAVBAR_CSS` (the scre
 | `/admin/profit` | `PROFIT_HTML` | Fixed. |
 | `/admin/hosts` | `HOSTS_HTML` | Fixed. Removing a pay tier now confirms. |
 | `/admin/packer-analytics` | `PACKER_HTML` | Fixed. |
-| `/operations` | `OPERATIONS_HTML` | Fixed. |
+| `/admin/picker-analytics` | redirect 301 | Picker analytics opens Warehouse Analytics. `/api/picker-analytics` stays. |
+| `/operations` | redirect 301 | Operations hub now opens `/now`. |
 | `/admin/settings` | `SETTINGS_HTML` | Fixed. Removing a package now confirms. |
 | `/admin/equipment` | `EQUIPMENT_HTML` | Fixed. |
 | `/admin/live` | `LIVE_HTML` | Fixed. |
-| `/admin/match-live` | `LIVE_MATCH_HTML` | Fixed. |
+| `/admin/match-live` | redirect 301 | Live Match now opens `/admin/live`. `/api/live/match` stays. |
 | `/admin/match-log` | `MATCH_LOG_HTML` | Fixed. |
 | `/admin/geo-analytics` | `GEO_HTML` | Fixed. |
 | `/admin/repeat-customers` | `REPEAT_HTML` | Fixed. |

@@ -18,7 +18,7 @@ def _staging_banner():
             "<style>.staging-banner{position:fixed;top:0;left:0;right:0;height:30px;z-index:9999;"
             "background:#b45309;color:#fff;font-weight:800;font-size:12.5px;display:flex;align-items:center;"
             "justify-content:center;letter-spacing:.3px;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}"
-            "body{padding-top:30px}.sidebar{top:30px!important}.sb-toggle{top:38px!important}.sb-nav2{top:38px!important}.sb-ov{top:30px}</style>")
+            "body{padding-top:30px}.sidebar{top:30px!important}.nav-v2-head{top:30px!important}.sb-toggle{top:38px!important}.sb-nav2{top:38px!important}.sb-ov{top:30px}</style>")
 
 
 def _brand():
@@ -56,11 +56,214 @@ def _initials(name):
     if len(parts) == 1: return parts[0][:2].upper()
     return (parts[0][:1] + parts[-1][:1]).upper()
 
+def _navbar_v2(active_page=""):
+    """Compact header for admin and manager: at most seven items, one search
+    box, and a bottom tab bar on an iPad. Item visibility is g.route_pages,
+    which follows the same role checks as the routes."""
+    from markupsafe import escape as _e
+    from flask import g as _g
+    role = session.get("role", "")
+    raw_name = session.get("name", "") or ""
+    name = str(_e(raw_name))
+    roles = set(session.get("roles") or [role])
+    def has(*rs):
+        return any(r in roles for r in rs)
+    brand = _brand()
+    initials = str(_e(_initials(raw_name)))
+    route = set(getattr(_g, "route_pages", None) or [])
+    always = {"announcements", "me", "onboarding", "documents", "now"}
+    def ok(key):
+        return key in always or key in route
+    groups = [
+        ("now", "Now", "/now", []),
+        ("orders", "Orders", None, [
+            ("shows", "/admin/shows", "Shows"),
+            ("shipments", "/admin/shipments", "Shipments"),
+            ("customers", "/customers", "Customers"),
+            ("combine", "/admin/combine", "Combine and labels"),
+            ("tiktok", "/admin/tiktok", "TikTok Shop"),
+            ("shipstatus", "/shipping-status", "Shipment health"),
+            ("track", "/admin/track", "Track"),
+            ("issues", "/admin/issues", "Issues"),
+        ]),
+        ("pickpack", "Pick &amp; Pack", None, [
+            ("pack", "/", "Pack"),
+            ("pick", "/pick", "Picking"),
+            ("live", "/admin/live", "Live"),
+            ("scanit", "/scanit", "Scanit"),
+            ("preshow", "/admin/preshow", "Match products"),
+            ("cleanup", "/admin/cleanup", "Table cleanup"),
+            ("giveaway", "/giveaway", "Giveaways"),
+            ("control", "/admin/control", "Warehouse control"),
+            ("matchlog", "/admin/match-log", "Match log"),
+        ]),
+        ("products", "Products", None, [
+            ("inventory", "/admin/inventory", "Inventory"),
+            ("purchasing", "/admin/purchasing", "Purchasing"),
+            ("sku_lookup", "/admin/sku-lookup", "SKU reconciliation"),
+            ("stocktake", "/admin/stocktake", "Stock take"),
+            ("productcleanup", "/admin/product-cleanup", "After-live cleanup"),
+            ("reprint", "/admin/reprint", "Reprint label"),
+            ("inbound", "/admin/inbound", "Inbound"),
+        ]),
+        ("returns", "Returns", "/admin/returns", [
+            ("returns", "/admin/returns", "Returns queue"),
+        ]),
+        ("cs", "Customer Service", "/admin/cs", [
+            ("cshub", "/admin/cs", "CS Hub"),
+            ("customers", "/customers", "Customers"),
+            ("repeat", "/admin/repeat-customers", "Repeat customers"),
+        ]),
+        ("more", "More", None, [
+            ("packer", "/admin/packer-analytics", "Warehouse analytics"),
+            ("analytics", "/analytics", "Analytics"),
+            ("geo", "/admin/geo-analytics", "Geography"),
+            ("hosts", "/admin/hosts", "Host analytics"),
+            ("profit", "/admin/profit", "Profit"),
+            ("users", "/users", "Team"),
+            ("hires", "/admin/hires", "New hires"),
+            ("badges", "/users/badges", "Badges"),
+            ("announcements", "/announcements", "News"),
+            ("guides", "/guides", "Guides"),
+            ("support", "/support", "Support"),
+            ("equipment", "/admin/equipment", "Equipment"),
+            ("leaderboard", "/leaderboard", "Leaderboard"),
+            ("me", "/me", "My profile"),
+            ("onboarding", "/onboarding", "Onboarding"),
+            ("documents", "/documents", "Documents"),
+            ("setup", "/setup", "Company setup"),
+            ("settings", "/admin/settings", "Settings"),
+            ("permissions", "/admin/permissions", "Permissions"),
+            ("access", "/admin/access", "Access"),
+            ("apikeys", "/admin/api-keys", "API keys"),
+            ("audit", "/admin/audit", "Audit log"),
+            ("pageviews", "/admin/page-views", "Page views"),
+            ("datacheck", "/admin/data-check", "Data check"),
+        ]),
+    ]
+    visible = []
+    for gid, label, url, kids in groups:
+        kept = [k for k in kids if ok(k[0])]
+        if kids and not kept:
+            continue
+        if not kids and not ok(gid):
+            continue
+        if len(kept) == 1 and gid != "more":
+            visible.append((gid, label, kept[0][1], []))
+        else:
+            visible.append((gid, label, url, kept))
+    if "cs" in roles and "admin" not in roles and "manager" not in roles:
+        pref = ["now", "orders", "returns", "cs", "more"]
+    elif "worker" in roles and not (roles & {"admin", "manager", "cs"}):
+        pref = ["now", "pickpack", "returns", "products", "more"]
+    else:
+        pref = ["now", "orders", "pickpack", "products", "more"]
+    by = {g[0]: g for g in visible}
+    tabs = [by[i] for i in pref if i in by][:5]
+    short = {"now": "Now", "orders": "Orders", "pickpack": "Pick", "products": "Products",
+             "returns": "Returns", "cs": "Service", "more": "More"}
+    _rlabel = {"admin": "ADMIN", "manager": "MANAGER", "cs": "CUSTOMER SERVICE",
+               "host": "HOST", "worker": "ASSOCIATE", "picker": "ASSOCIATE"}.get(role, (role or "").upper())
+    parts = [_staging_banner(), _brand_style(), '<script>document.body.classList.add("nav-v2");</script>']
+    imp = session.get("impersonator")
+    if imp:
+        parts.append('<div class="nv-imp">Support mode — <button type="button" onclick="impExit()">Exit to platform</button></div>'
+                     '<script>function impExit(){fetch("/api/impersonate/exit",{method:"POST"}).then(function(r){return r.json()}).then(function(d){location.href=(d&&d.redirect)||"/admin/organizations"})}</script>')
+    logo = ('<img src="' + str(_e(brand["logo_url"])) + '" alt="" class="brand-logo">') if brand.get("logo_url") else ""
+    parts.append('<header class="nav-v2-head" data-nav="v2"><div class="nv-bar">')
+    parts.append('<a class="nv-brand" href="/now">' + logo +
+                 '<span class="brand-txt"><span class="brand-mark">' + str(_e(brand["mark"])) +
+                 '</span><span class="brand-sub">' + str(_e(brand["sub"])) + '</span></span></a>')
+    if has("admin", "cs", "manager"):
+        parts.append('<div class="nv-search"><span class="gs-ico" aria-hidden="true">&#128269;</span>'
+                     '<input id="gSearch" type="search" autocomplete="off" spellcheck="false" '
+                     'placeholder="Search orders, products, returns" data-i18n-ph="nav_search" aria-label="Search">'
+                     '<div class="gsearch-panel" id="gSearchPanel"></div></div>')
+    parts.append('<div class="nv-user"><button type="button" class="nv-lang" id="langBtn">ES</button>'
+                 '<button type="button" class="nv-classic" id="classicToggle" data-i18n="nav_classic">Use classic menu</button>'
+                 '<span class="nv-avatar">' + initials + '</span><span class="nv-who"><b>' + name +
+                 '</b><small>' + str(_e(_rlabel)) + '</small></span>'
+                 '<a class="sb-logout" href="/logout">Logout</a></div></div>')
+    parts.append('<nav class="nv-links" aria-label="Main">')
+    for gid, label, url, kids in visible:
+        child_keys = [k[0] for k in kids]
+        on = active_page == gid or active_page in child_keys
+        if not kids:
+            parts.append('<a class="nv-top%s" data-nav-item="%s" data-i18n="nav_%s" href="%s">%s</a>'
+                         % (" on" if on else "", gid, gid, url, label))
+        else:
+            parts.append('<details class="%s"%s><summary data-nav-item="%s" data-i18n="nav_%s">%s</summary><div class="nv-menu">'
+                         % ("on" if on else "", " open" if on else "", gid, gid, label))
+            for k, u, lab in kids:
+                parts.append('<a href="%s"%s>%s</a>' % (u, ' class="on"' if active_page == k else "", lab))
+            parts.append("</div></details>")
+    parts.append("</nav></header>")
+    parts.append('<nav class="tabbar" aria-label="Shortcuts">')
+    for gid, label, url, kids in tabs:
+        label_s = short.get(gid, label)
+        if gid == "more":
+            parts.append('<button type="button" id="nvMoreBtn" data-i18n="nav_more">More</button>')
+            continue
+        href = url or (kids[0][1] if kids else "/now")
+        on = active_page == gid or active_page in [k[0] for k in kids]
+        parts.append('<a class="%s" href="%s" data-i18n="nav_%s">%s</a>' % ("on" if on else "", href, gid, label_s))
+    parts.append("</nav>")
+    tab_ids = {t[0] for t in tabs}
+    parts.append('<div class="nv-more" id="nvMore">')
+    for gid, label, url, kids in visible:
+        if gid in tab_ids and gid != "more":
+            continue
+        if kids:
+            for k, u, lab in kids:
+                parts.append('<a href="%s">%s</a>' % (u, lab))
+        elif url:
+            parts.append('<a href="%s">%s</a>' % (url, label))
+    parts.append("</div>")
+    parts.append(
+        '<script>(function(){'
+        'var NAVT={en:{nav_now:"Now",nav_orders:"Orders",nav_pickpack:"Pick & Pack",nav_products:"Products",'
+        'nav_returns:"Returns",nav_cs:"Customer Service",nav_more:"More",nav_classic:"Use classic menu",'
+        'nav_search:"Search orders, products, returns"},'
+        'es:{nav_now:"Ahora",nav_orders:"Pedidos",nav_pickpack:"Recoger y empacar",nav_products:"Productos",'
+        'nav_returns:"Devoluciones",nav_cs:"Servicio al cliente",nav_more:"Mas",nav_classic:"Usar menu clasico",'
+        'nav_search:"Buscar pedidos, productos, devoluciones"}};'
+        'var LANG=localStorage.getItem("lang")||"en";'
+        'function tr(k){var d=NAVT[LANG]||NAVT.en;return (d&&d[k])||NAVT.en[k]||"";}'
+        'document.querySelectorAll(".nav-v2-head [data-i18n], .tabbar [data-i18n], #nvMore [data-i18n]").forEach(function(e){var v=tr(e.getAttribute("data-i18n"));if(v)e.textContent=v;});'
+        'document.querySelectorAll(".nav-v2-head [data-i18n-ph]").forEach(function(e){var v=tr(e.getAttribute("data-i18n-ph"));if(v)e.placeholder=v;});'
+        'var lb=document.getElementById("langBtn");if(lb){lb.textContent=(LANG==="en"?"ES":"EN");'
+        'lb.onclick=function(){localStorage.setItem("lang",LANG==="en"?"es":"en");location.reload();};}'
+        'var ct=document.getElementById("classicToggle");if(ct)ct.onclick=function(){'
+        'fetch("/api/me/menu",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({classic:true})}).then(function(){location.reload();});};'
+        'var mb=document.getElementById("nvMoreBtn");var sheet=document.getElementById("nvMore");'
+        'if(mb&&sheet)mb.onclick=function(){sheet.classList.toggle("open");mb.classList.toggle("on");};'
+        '})();</script>')
+    if has("admin", "cs", "manager"):
+        parts.append(
+            '<script>(function(){'
+            'var inp=document.getElementById("gSearch");if(!inp)return;'
+            'var panel=document.getElementById("gSearchPanel");var t=null;var first=null;'
+            'function esc(s){return (s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");}'
+            'function close(){panel.classList.remove("open");panel.innerHTML="";first=null;}'
+            'function render(groups){first=null;if(!groups||!groups.length){panel.innerHTML="<div class=\\"gs-empty\\">No matches</div>";panel.classList.add("open");return;}'
+            'var h="";groups.forEach(function(g){h+="<div class=\\"gs-group\\">"+esc(g.label)+"</div>";'
+            'g.items.forEach(function(it){if(!first)first=it.url;'
+            'h+="<a class=\\"gs-item\\" href=\\""+esc(it.url)+"\\"><span class=\\"gs-t\\"><b>"+esc(it.title)+"</b><small>"+esc(it.sub||"")+"</small></span></a>";});});'
+            'panel.innerHTML=h;panel.classList.add("open");}'
+            'function run(q){fetch("/api/search?q="+encodeURIComponent(q)).then(function(r){return r.json()}).then(function(d){if((inp.value||"").trim()!==q)return;render((d&&d.groups)||[]);}).catch(function(){});}'
+            'inp.addEventListener("input",function(){var q=inp.value.trim();clearTimeout(t);if(q.length<1){close();return;}t=setTimeout(function(){run(q);},180);});'
+            'inp.addEventListener("keydown",function(e){if(e.key==="Enter"){e.preventDefault();if(first)location.href=first;}else if(e.key==="Escape"){inp.value="";close();inp.blur();}});'
+            'document.addEventListener("keydown",function(e){if((e.metaKey||e.ctrlKey)&&(e.key==="k"||e.key==="K")){e.preventDefault();inp.focus();inp.select();}});'
+            'document.addEventListener("click",function(e){if(!e.target.closest(".nv-search"))close();});'
+            '})();</script>')
+    return "".join(parts)
+
 def _navbar(active_page=""):
-    """Generate the unified top navigation bar based on user role.
-    Operations/workflow links stay in the top row; everything personal, the
-    team/admin config, and Logout live in the avatar menu at the top-right.
-    `active_page` is the current page key for highlighting."""
+    """Generate the navigation bar. Admin and manager get the compact menu
+    unless they turned on the classic menu. Other roles keep the classic sidebar."""
+    from flask import g as _navg
+    if session.get("role") not in ("", "superadmin") and not getattr(_navg, "classic_menu", True):
+        return _navbar_v2(active_page)
     from markupsafe import escape as _e
     role=session.get("role","")
     raw_name=session.get("name","")
@@ -182,7 +385,7 @@ def _navbar(active_page=""):
     # ── Render the sidebar ──
     logo = ('<img src="' + str(_e(brand["logo_url"])) + '" alt="" class="brand-logo">') if brand["logo_url"] else ""
     _home_url = "/admin/organizations" if role == "superadmin" else "/home"
-    show_search = (role != "superadmin") and has("admin", "cs")
+    show_search = (role != "superadmin") and has("admin", "cs", "manager")
     nav_html = _staging_banner() + _brand_style() + imp_banner
     nav_html += '<div class="sb-mbar"></div>'   # mobile top-bar backdrop so the nav buttons never cover page content
     nav_html += '<button class="sb-toggle" aria-label="Open menu" onclick="document.body.classList.toggle(\'sb-open\')">☰ Menu</button>'
@@ -194,7 +397,7 @@ def _navbar(active_page=""):
                  '<a class="sb-home" href="' + _home_url + '" aria-label="Home" title="Home menu">\U0001F3E0 Home</a>'
                  '</div>')
     nav_html += '<div class="sb-ov" onclick="document.body.classList.remove(\'sb-open\')"></div>'
-    nav_html += '<nav class="sidebar">'
+    nav_html += '<nav class="sidebar" data-nav="classic">'
     nav_html += ('<a class="sb-brand" href="' + _home_url + '">' + logo +
                  '<span class="brand-txt"><span class="brand-mark">' + str(_e(brand["mark"])) +
                  '</span><span class="brand-sub">' + str(_e(brand["sub"])) + '</span></span></a>')
@@ -231,11 +434,11 @@ def _navbar(active_page=""):
                          '" onclick="setSiteTheme(\'' + _tv + '\')"><span class="ts-dots">'
                          '<i style="background:' + _acc + '"></i><i style="background:' + _surf + '"></i>'
                          '</span>' + _tn + '</button>')
-        nav_html += '</div><a class="sb-logout" href="/logout">🚪 Logout</a></div>'
+        nav_html += '</div><button type="button" class="sb-classic" id="classicToggle">Use new menu</button><a class="sb-logout" href="/logout">🚪 Logout</a></div>'
     else:
         nav_html += '<div class="sb-user"><a class="sb-logout" href="/logout">🚪 Logout</a></div>'
     nav_html += '</nav>'
-    nav_html += '<script>(function(){try{var ct=localStorage.getItem("siteTheme")||"";document.querySelectorAll(".theme-swatch").forEach(function(s){s.classList.toggle("on",(s.getAttribute("data-theme")||"")===ct);});}catch(e){}document.querySelectorAll(".sb-sub a").forEach(function(a){a.addEventListener("click",function(){document.body.classList.remove("sb-open");});});})();</script>'
+    nav_html += '<script>(function(){try{var ct=localStorage.getItem("siteTheme")||"";document.querySelectorAll(".theme-swatch").forEach(function(s){s.classList.toggle("on",(s.getAttribute("data-theme")||"")===ct);});}catch(e){}document.querySelectorAll(".sb-sub a").forEach(function(a){a.addEventListener("click",function(){document.body.classList.remove("sb-open");});});var b=document.getElementById("classicToggle");if(b)b.onclick=function(){fetch("/api/me/menu",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({classic:false})}).then(function(){location.reload();});};})();</script>'
     if show_search:
         nav_html += ('<script>(function(){'
             'var inp=document.getElementById("gSearch");if(!inp)return;'
@@ -553,8 +756,80 @@ img,canvas,video{max-width:100%}
   [style*="repeat(6,"],[style*="repeat(7,"],[style*="repeat(8,"],[style*="1fr 1fr"]{
     grid-template-columns:1fr!important}
 }
+.sb-classic{display:block;width:calc(100% - 16px);margin:6px 8px 4px;padding:9px 12px;border-radius:9px;border:1px solid var(--border);background:var(--surface);color:var(--text);font-weight:700;font-size:13px;cursor:pointer;font-family:inherit;text-align:left}
+.sb-classic:hover{background:var(--surface-strong)}
+/* Compact menu (admin / manager). Seven items, header search, iPad tab bar. */
+body.nav-v2{padding-left:0!important}
+.nav-v2-head{position:sticky;top:0;z-index:140;background:var(--surface);border-bottom:1px solid var(--border);font-family:var(--font)}
+.nv-bar{display:flex;align-items:center;gap:12px;padding:8px 16px;min-height:56px}
+.nv-brand{display:flex;align-items:center;gap:8px;text-decoration:none;flex-shrink:0}
+.nv-brand .brand-mark{font-size:15px;font-weight:800;color:var(--brand-ink)}
+.nv-brand .brand-sub{font-size:12px;font-weight:700;color:var(--text-dim);letter-spacing:1px;text-transform:uppercase}
+.nv-search{position:relative;flex:1;display:flex;align-items:center;gap:8px;max-width:520px;height:44px;background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:0 12px}
+.nv-search:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-glow)}
+.nv-search input{border:none;background:none;outline:none;flex:1;min-width:0;font:inherit;font-size:14px;color:var(--text)}
+.nv-links{display:flex;gap:4px;padding:0 12px 8px;overflow-x:auto}
+.nv-top,.nv-links summary{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:8px 12px;border-radius:10px;font-size:14px;font-weight:700;color:var(--text-muted);text-decoration:none;white-space:nowrap;cursor:pointer;list-style:none}
+.nv-links summary::-webkit-details-marker,.nv-links summary::marker{display:none}
+.nv-top.on,.nv-links details.on>summary,.nv-top:hover,.nv-links summary:hover{background:var(--primary-soft);color:var(--primary-pressed)}
+.nv-links details{position:relative}
+.nv-menu{position:absolute;top:calc(100% + 4px);left:0;min-width:220px;max-height:70vh;overflow:auto;background:var(--surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 12px 32px rgba(31,36,48,.12);padding:6px;z-index:150}
+.nv-menu a{display:block;padding:10px 12px;border-radius:8px;text-decoration:none;color:var(--text);font-size:14px;font-weight:600;min-height:44px}
+.nv-menu a.on,.nv-menu a:hover{background:var(--primary-soft);color:var(--primary-pressed)}
+.nv-user{margin-left:auto;display:flex;align-items:center;gap:8px;flex-shrink:0}
+.nv-lang,.nv-classic{min-height:44px;border-radius:10px;border:1px solid var(--border);background:var(--surface);font-weight:700;font-size:13px;padding:0 12px;cursor:pointer;font-family:inherit;color:var(--text)}
+.nv-avatar{width:36px;height:36px;border-radius:50%;background:var(--primary);color:var(--on-primary);display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:800}
+.nv-who{display:flex;flex-direction:column;line-height:1.15}
+.nv-who b{font-size:13px}.nv-who small{font-size:12px;color:var(--text-dim);font-weight:700;letter-spacing:.4px}
+.tabbar{display:none}
+@media(max-width:1100px){
+  .tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:145;background:var(--surface);border-top:1px solid var(--border);padding:4px 6px env(safe-area-inset-bottom);justify-content:space-around;gap:2px}
+  body.nav-v2{padding-bottom:76px}
+  .nv-who{display:none}
+  .tabbar a,.tabbar button{flex:1;min-height:48px;min-width:44px;border:none;background:none;border-radius:10px;font-family:inherit;font-size:12px;font-weight:700;color:var(--text-muted);text-decoration:none;display:flex;align-items:center;justify-content:center;text-align:center;padding:4px}
+  .tabbar a.on,.tabbar button.on{background:var(--primary-soft);color:var(--primary-pressed)}
+}
+.nv-more{display:none;position:fixed;left:8px;right:8px;bottom:76px;z-index:146;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:0 12px 40px rgba(31,36,48,.16);max-height:60vh;overflow:auto;padding:8px}
+.nv-more.open{display:block}
+.nv-more a{display:block;padding:10px 12px;border-radius:8px;text-decoration:none;color:var(--text);font-weight:600;min-height:44px}
+.nv-more a:hover{background:var(--primary-soft)}
+/* iPad list tables: sticky header, pinned first column, scroll inside the table. */
+.floor-scroll{overflow:auto;max-width:100%;max-height:70vh;-webkit-overflow-scrolling:touch;border:1px solid var(--border);border-radius:14px;background:var(--surface)}
+.floor-scroll table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-variant-numeric:tabular-nums}
+.floor-scroll th,.floor-scroll td{height:44px;padding:0 14px;white-space:nowrap;background:var(--surface);box-sizing:border-box;font-variant-numeric:tabular-nums}
+.floor-scroll thead th{position:sticky;top:0;z-index:2;background:var(--surface-strong);font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--text-dim)}
+.floor-scroll tbody td:first-child,.floor-scroll thead th:first-child{position:sticky;left:0;z-index:1}
+.floor-scroll thead th:first-child{z-index:3;background:var(--surface-strong)}
+@media(max-width:720px){
+  .floor-scroll table{display:table;overflow:visible;width:max-content}
+}
+@media(max-width:700px){
+  .floor-scroll{overflow:visible;max-height:none;border:none;background:transparent}
+  .floor-scroll table,.floor-scroll tbody,.floor-scroll tr,.floor-scroll td{display:block;width:100%;min-width:0}
+  .floor-scroll thead{display:none}
+  .floor-scroll tr{border:1px solid var(--border);border-radius:12px;margin:0 0 10px;padding:4px 10px;background:var(--surface)}
+  .floor-scroll td{display:flex;justify-content:space-between;align-items:center;gap:12px;height:auto;min-height:44px;white-space:normal;border-bottom:1px solid var(--border);position:static;background:transparent}
+  .floor-scroll td:first-child{position:static;font-weight:800}
+  .floor-scroll td::before{content:attr(data-label);font-weight:700;color:var(--text-dim);font-size:12px;flex:none}
+}
+/* One primary action, sticky, bottom-right on a wide iPad. Destructive stays on the left. */
+.primary-bar{position:sticky;bottom:12px;z-index:36;display:flex;align-items:center;gap:8px;margin-top:16px;padding:10px 12px;background:var(--surface);border:1px solid var(--border);border-radius:14px;box-shadow:0 8px 24px rgba(31,36,48,.08)}
+.primary-bar .primary-slot{margin-left:auto;display:flex;gap:8px;align-items:center}
+.primary-bar .btn,.primary-bar button,.primary-bar .import-btn{width:auto}
+@media(max-width:700px){
+  .primary-bar{bottom:0;border-radius:0;margin-left:-12px;margin-right:-12px}
+}
+@media(max-width:1100px){
+  body.nav-v2 .primary-bar{bottom:76px}
+}
+@media(min-width:701px){
+  .primary-bar{width:max-content;max-width:calc(100% - 24px);margin-left:auto}
+}
 </style><script>(function(){try{var t=localStorage.getItem('siteTheme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();
-window.setSiteTheme=function(t){try{if(t){localStorage.setItem('siteTheme',t);document.documentElement.setAttribute('data-theme',t);}else{localStorage.removeItem('siteTheme');document.documentElement.removeAttribute('data-theme');}}catch(e){}document.querySelectorAll('.theme-swatch').forEach(function(s){s.classList.toggle('on',(s.getAttribute('data-theme')||'')===(t||''));});};</script>'''
+window.setSiteTheme=function(t){try{if(t){localStorage.setItem('siteTheme',t);document.documentElement.setAttribute('data-theme',t);}else{localStorage.removeItem('siteTheme');document.documentElement.removeAttribute('data-theme');}}catch(e){}document.querySelectorAll('.theme-swatch').forEach(function(s){s.classList.toggle('on',(s.getAttribute('data-theme')||'')===(t||''));});};
+(function(){function label(tbl){var heads=[].map.call(tbl.querySelectorAll("thead th"),function(th){return (th.textContent||"").trim();});tbl.querySelectorAll("tbody tr").forEach(function(tr){[].forEach.call(tr.children,function(td,i){if(heads[i]&&!td.getAttribute("data-label"))td.setAttribute("data-label",heads[i]);});});}
+function scan(){document.querySelectorAll(".floor-scroll table").forEach(label);}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",scan);else scan();try{new MutationObserver(function(){scan();}).observe(document.documentElement,{childList:true,subtree:true});}catch(e){}})();
+</script>'''
 
 
 _FONT = '<style>'+_DESIGN_CSS+'</style>'
@@ -1497,7 +1772,7 @@ function filterByWorkerDay(){
     document.getElementById('res').innerHTML='<div class="ld"><div class="spn"></div>Loading recordings…</div>';
     fetch('/api/recordings?worker='+encodeURIComponent(w||'')+'&date='+encodeURIComponent(dt||'')).then(function(r){return r.json()}).then(function(d){
         if(!d||!d.ok){document.getElementById('res').innerHTML='<div class="empty"><div class="ei">⚠️</div><div class="et">Could not load recordings</div></div>';return}
-        var head='<div class="rc" style="animation:none"><div class="rc-h"><span class="rc-t">🎥 '+esc(w||'All')+(dt?(' · '+esc(dt)):'')+'</span><div class="rc-m"><span>'+d.count+' recordings</span><a href="/dashboard" style="font-size:12px;color:var(--primary);font-weight:700;text-decoration:none">✕ Clear filter</a></div></div></div>';
+        var head='<div class="rc" style="animation:none"><div class="rc-h"><span class="rc-t">🎥 '+esc(w||'All')+(dt?(' · '+esc(dt)):'')+'</span><div class="rc-m"><span>'+d.count+' recordings</span><a href="/admin/videos" style="font-size:12px;color:var(--primary);font-weight:700;text-decoration:none">✕ Clear filter</a></div></div></div>';
         if(!d.items.length){document.getElementById('res').innerHTML=head+'<div class="empty"><div class="ei">📭</div><div class="et">No recordings for this packer on this day</div></div>';return}
         var h=head;
         d.items.forEach(function(v){
@@ -1564,7 +1839,7 @@ __NAVBAR__
 <input type="password" id="np" placeholder="Password">
 <input type="text" id="nn" placeholder="Display Name">
 <select id="nr"><option value="worker">Warehouse Associate</option><option value="manager">Warehouse Manager</option><option value="cs">Customer Service</option><option value="host">Host</option><option value="admin">Admin</option></select>
-<button class="add-btn" id="addBtn">+ Add User</button>
+<span id="addSlot"></span>
 <div style="flex-basis:100%;margin-top:8px;font-size:13px;color:#6b7280">Also does (optional — for people with more than one job):
   <label style="margin-left:8px"><input type="checkbox" class="xrole" value="worker"> Warehouse Associate</label>
   <label style="margin-left:8px"><input type="checkbox" class="xrole" value="cs"> Customer Service</label>
@@ -1595,8 +1870,9 @@ __NAVBAR__
       </select>
     </div>
   </div>
-  <table><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead><tbody id="ut"></tbody></table>
+  <div class="floor-scroll"><table><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Status</th><th>Last login</th><th>Actions</th></tr></thead><tbody id="ut"></tbody></table></div>
   <div id="uCount" style="font-size:12px;color:#6b7280;margin-top:10px"></div>
+  <div class="primary-bar"><div class="primary-slot"><button class="add-btn" id="addBtn">Add user</button></div></div>
 </div>
 <script>
 var URLBL={admin:'Admin',manager:'Warehouse Manager',cs:'Customer Service',host:'Host',worker:'Warehouse Associate',picker:'Warehouse Associate',assistant:'Host'};
@@ -3269,6 +3545,55 @@ load();setInterval(load,60000);
 </body></html>'''
 
 
+NOW_HTML = '''<!DOCTYPE html><html lang="en" dir="ltr"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+''' + _FONT + '''
+<title>Now</title>
+__NAVBAR_CSS__
+<style>
+body{margin:0;background:var(--bg);color:var(--text);font-family:var(--font)}
+.now{max-width:1100px;margin:0 auto;padding:22px 18px 96px}
+.now h1{margin:0;font-size:28px;font-weight:800;letter-spacing:-.3px}
+.now .lead{color:var(--text-muted);margin:6px 0 16px;font-size:14px}
+.now-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+.now-card{display:flex;flex-direction:column;gap:6px;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:16px;text-decoration:none;color:var(--text);min-height:112px}
+.now-card:hover{border-color:var(--primary)}
+.now-k{font-size:12px;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--text-dim)}
+.now-n{font-size:32px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1}
+.now-d{font-size:13px;color:var(--text-muted)}
+.now-wide{grid-column:1/-1}
+.now-worker{padding:8px 0;border-top:1px solid var(--border)}
+.now-worker b{font-size:14px}
+.now-worker ul{margin:4px 0 0;padding:0;list-style:none}
+.now-worker li{min-height:44px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-variant-numeric:tabular-nums}
+.now-worker a{color:var(--primary-pressed);font-weight:700;text-decoration:none}
+.now-empty{color:var(--text-muted);font-size:14px;margin:8px 0}
+.now-go{font-weight:700;color:var(--primary);text-decoration:none;min-height:44px;display:inline-flex;align-items:center}
+</style></head><body>
+__NAVBAR__
+<main class="now" id="now">
+<h1 data-i18n="now_title">Now</h1>
+<p class="lead" data-i18n="now_lead">What needs a person right now. Each card opens the screen that already does the work.</p>
+<div class="now-grid">__CARDS__</div>
+</main>
+<script>
+var LANG=localStorage.getItem("lang")||"en";
+var T={en:{now_title:"Now",now_lead:"What needs a person right now. Each card opens the screen that already does the work.",
+ now_pick:"Waiting to pick",now_pick_d:"Orders not picked yet",now_pack:"Waiting to pack",now_pack_d:"Picked, not packed yet",
+ now_hold:"On hold",now_hold_d:"Orders a manager stopped",now_boxes:"Open boxes",now_boxes_d:"Packs started and not finished",
+ now_boxes_empty:"No open box right now",now_open:"Open the list",now_shelf:"Back on the shelf",now_shelf_d:"Returns waiting to be put away",
+ now_tickets:"CS Hub",now_tickets_d:"Tickets that need a person",now_low:"Low stock",now_low_d:"At or below the reorder point"},
+ es:{now_title:"Ahora",now_lead:"Lo que necesita a una persona ahora. Cada tarjeta abre la pantalla que ya hace el trabajo.",
+ now_pick:"Por recoger",now_pick_d:"Pedidos sin recoger",now_pack:"Por empacar",now_pack_d:"Recogidos, aun sin empacar",
+ now_hold:"En espera",now_hold_d:"Pedidos que un gerente detuvo",now_boxes:"Cajas abiertas",now_boxes_d:"Empaques empezados y sin terminar",
+ now_boxes_empty:"No hay una caja abierta ahora",now_open:"Abrir la lista",now_shelf:"De vuelta al estante",now_shelf_d:"Devoluciones por guardar",
+ now_tickets:"Servicio al cliente",now_tickets_d:"Tickets que necesitan una persona",now_low:"Poco inventario",now_low_d:"En el punto de reorden o debajo"}};
+function tr(k){var d=T[LANG]||T.en;return (d&&d[k])||(T.en&&T.en[k])||"";}
+document.querySelectorAll("#now [data-i18n]").forEach(function(e){var v=tr(e.getAttribute("data-i18n"));if(v)e.textContent=v;});
+</script>
+</body></html>'''
+
+
 # ══════════════════════════════════════════════════════════
 # DOCUMENT LIBRARY — categorized file repository
 # ══════════════════════════════════════════════════════════
@@ -4175,17 +4500,19 @@ __NAVBAR__
       <div class="page-title">📦 Shipments</div>
       <div class="page-sub">Imported from TikTok and Whatnot · weight verification per package</div>
     </div>
-    <div class="import-btn-group">
-      <button class="import-btn" data-kind="tiktok_orders">＋ TikTok Orders</button>
-      <button class="import-btn import-btn-warn" data-kind="tiktok_cancel">＋ TikTok Cancellations</button>
-      <button class="import-btn import-btn-alt" data-kind="whatnot">＋ Whatnot</button>
-    </div>
   </div>
 
   <div class="stats" id="stats"></div>
 
   <div class="section-title"><span class="dot"></span>Recent shipments</div>
   <div id="listWrap"></div>
+  <div class="primary-bar">
+    <button class="import-btn import-btn-warn" data-kind="tiktok_cancel">TikTok Cancellations</button>
+    <div class="primary-slot">
+      <button class="import-btn import-btn-alt" data-kind="whatnot">Whatnot</button>
+      <button class="import-btn" data-kind="tiktok_orders">TikTok Orders</button>
+    </div>
+  </div>
 </div>
 
 <!-- Import modal -->
@@ -4310,7 +4637,7 @@ function renderTable(){
     return s.status===_statusFilter;
   });
   var DEL={DELIVERED:['#059669','✅ Delivered'],IN_TRANSIT:['#2563eb','✈️ In transit'],OUT_FOR_DELIVERY:['#0891b2','📬 Out for delivery'],PRE_TRANSIT:['#b45309','🚚 Shipped'],EXCEPTION:['#f43f5e','⚠️ Exception'],RETURNED:['#c2410c','↩️ Returned'],UNKNOWN:['#64748b','—']};
-  var html='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Shipment</th><th>Buyer</th><th>SKU</th><th>Tracking</th><th>Status</th><th>Ship by</th><th>USPS</th><th>Show date</th></tr></thead><tbody>';
+  var html='<div class="tbl-wrap floor-scroll"><table class="tbl"><thead><tr><th>Shipment</th><th>Buyer</th><th>SKU</th><th>Tracking</th><th>Status</th><th>Ship by</th><th>USPS</th><th>Show date</th></tr></thead><tbody>';
   view.forEach(function(s,i){
    try{
     var _st=s.status||'pending';   // cycle-90: a null/blank status must not crash the whole table render
@@ -8485,7 +8812,7 @@ __NAVBAR__
   <button class="btn btn-p" id="backfill" style="font-size:12px;padding:7px 12px">↻ Refresh delivery from TikTok</button></div>
 <div id="bfMsg" class="mut" style="margin:-4px 2px 10px;font-size:12px;color:#6b7280"></div>
 <div class="hcards" id="hcards"></div>
-<div id="hbox" style="display:none;margin-bottom:22px">
+<div id="hbox" class="floor-scroll" style="display:none;margin-bottom:22px">
   <table><thead><tr><th>Buyer</th><th>Tracking</th><th>Our status</th><th>TikTok</th><th>USPS</th><th>Show</th></tr></thead>
   <tbody id="hrows"></tbody></table>
 </div>
@@ -8495,8 +8822,8 @@ __NAVBAR__
 <button class="clr" id="fClear">Clear filters</button>
 </div>
 <div class="cards" id="cards"></div>
-<table><thead><tr><th>Buyer</th><th>Tracking</th><th>Status</th><th>Detail</th><th>Show</th><th>Delivered</th><th>Checked</th></tr></thead>
-<tbody id="rows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table>
+<div class="floor-scroll"><table><thead><tr><th>Buyer</th><th>Tracking</th><th>Status</th><th>Detail</th><th>Show</th><th>Delivered</th><th>Checked</th></tr></thead>
+<tbody id="rows"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody></table></div>
 </div>
 <div class="toast" id="t"></div>
 <script>
@@ -8946,7 +9273,6 @@ __NAVBAR__
     <select id="expShow" style="max-width:200px"><option value="">⬇️ Export by show…</option></select>
     <button class="btn btn-s adminOnly" id="resyncBtn" title="Recompute stock from the currently packed boxes and matches">♻️ Resync stock</button>
     <a class="btn btn-s" href="/admin/purchasing" style="text-decoration:none">📥 Purchasing</a>
-    <button class="btn btn-s" id="addBtn">+ New product</button>
     <button class="btn btn-s adminOnly" id="archViewBtn" title="Show products you've archived">🗄️ Archived</button>
   </div>
   <div id="bulkBar" style="display:none;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px 14px;background:var(--primary-soft);border:1px solid #f3c3d0;border-radius:12px">
@@ -8957,8 +9283,11 @@ __NAVBAR__
     <button class="btn btn-ghost btn-s" id="bClear">Clear</button>
     <span class="muted" style="font-size:12px">Tip: click a name to rename it inline.</span>
   </div>
-  <table><thead><tr><th style="width:34px"><input type="checkbox" id="selAll" title="Select all" onclick="toggleAll(this)"></th><th>SKU</th><th>Name</th><th>Barcode</th><th>On hand</th><th>Avg cost</th><th>Target</th><th>Label</th></tr></thead>
-  <tbody id="rows"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody></table>
+  <div class="floor-scroll"><table><thead><tr><th style="width:34px"><input type="checkbox" id="selAll" title="Select all" onclick="toggleAll(this)"></th><th>SKU</th><th>Name</th><th>Barcode</th><th>On hand</th><th>Avg cost</th><th>Target</th><th>Label</th></tr></thead>
+  <tbody id="rows"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody></table></div>
+  <div class="primary-bar">
+    <div class="primary-slot"><button class="btn btn-p" id="addBtn">New product</button></div>
+  </div>
 </div>
 </div>
 
@@ -9000,7 +9329,7 @@ __NAVBAR__
     </div>
   </div>
   <div class="muted" id="pResult" style="margin:12px 0;font-size:13px"></div>
-  <div style="display:flex;gap:10px;justify-content:space-between;align-items:center;margin-top:6px">
+  <div class="primary-bar" style="justify-content:space-between">
     <div style="display:flex;gap:10px;align-items:center">
       <a id="pLabel" href="#" target="_blank" class="btn btn-s" style="text-decoration:none;visibility:hidden">🏷️ Print label</a>
       <button class="btn btn-s" id="pHistCsv" style="display:none" onclick="if(curSku)window.open('/api/product/'+encodeURIComponent(curSku)+'/moves.csv','_blank')">⬇️ Export history</button>
@@ -10878,7 +11207,7 @@ function renderShift(shift,workerName){
   Array.prototype.forEach.call(document.querySelectorAll('#shiftBody .packedBar'),function(el){
     el.addEventListener('click',function(){
       var day=this.getAttribute('data-day');
-      window.location.href='/dashboard?worker='+encodeURIComponent(workerName)+'&date='+encodeURIComponent(day);
+      window.location.href='/admin/videos?worker='+encodeURIComponent(workerName)+'&date='+encodeURIComponent(day);
     });
   });
 }
@@ -11161,7 +11490,7 @@ function renderShift(shift,workerName){
   Array.prototype.forEach.call(document.querySelectorAll('#shiftBody .packedBar'),function(el){
     el.addEventListener('click',function(){
       var day=this.getAttribute('data-day');
-      window.location.href='/dashboard?worker='+encodeURIComponent(workerName)+'&date='+encodeURIComponent(day);
+      window.location.href='/admin/videos?worker='+encodeURIComponent(workerName)+'&date='+encodeURIComponent(day);
     });
   });
 }
@@ -12201,7 +12530,7 @@ __NAVBAR__
     <label>What were you trying to do? (steps)</label><textarea id="steps" placeholder="1) I clicked Import  2) chose the file  3) it froze…"></textarea>
     <div class="grid2">
       <div><label>When did it start / how often?</label><input type="text" id="when" placeholder="e.g. since this morning, every time"></div>
-      <div><label>Which page/URL? (optional)</label><input type="text" id="url" placeholder="e.g. /operations shipments"></div>
+      <div><label>Which page/URL? (optional)</label><input type="text" id="url" placeholder="e.g. /admin/shipments"></div>
     </div>
     <label>📷 Screenshot (optional — this helps us a lot)</label>
     <input type="file" id="shot" accept="image/*,.pdf">
@@ -15720,7 +16049,7 @@ __NAVBAR__
       <input id="fSearch" placeholder="Search tracking / order / customer">
       <button class="chip" id="fGo">Search</button>
     </div>
-    <div class="card" style="padding:4px 8px"><table><thead><tr><th>Case</th><th>Received</th><th>Tracking</th><th>Platform</th><th>Customer</th><th>Items</th><th>📷</th><th>Status</th></tr></thead><tbody id="qrows"><tr><td colspan="8" class="muted" style="padding:14px">Loading…</td></tr></tbody></table></div>
+    <div class="card floor-scroll" style="padding:4px 8px"><table><thead><tr><th>Case</th><th>Received</th><th>Tracking</th><th>Platform</th><th>Customer</th><th>Items</th><th>Photos</th><th>Status</th></tr></thead><tbody id="qrows"><tr><td colspan="8" class="muted" style="padding:14px">Loading…</td></tr></tbody></table></div>
   </div>
 
   <!-- DETAIL -->
@@ -15806,7 +16135,7 @@ function loadRecCase(id){
       '<label style="margin-top:12px;display:block">Return type</label><div class="chips" id="recTypes">'+tChips+'</div>'+
       '<label>Photos · min 2</label><div class="photos" id="recPhotos">'+phHtml+'</div>'+
       '<label>Items — qty received + condition</label>'+items+
-      '<button class="btn" id="recSave">✓ Save return → next package</button>';
+      '<div class="primary-bar"><div class="primary-slot"><button class="btn" id="recSave">Save return</button></div></div>';
     // wire
     document.querySelectorAll('#recTypes .chip').forEach(function(ch){ch.onclick=function(){
       CUR_TYPE=this.getAttribute('data-t');document.querySelectorAll('#recTypes .chip').forEach(function(x){x.classList.remove('on')});this.classList.add('on');};});
@@ -15888,7 +16217,7 @@ function openCase(id){
       '<div class="block"><h3>Decision</h3><div class="chips" id="decChips">'+decChips+'</div></div>'+
       '<div class="block"><h3>Timeline</h3>'+(log||'<span class="muted">—</span>')+
         '<div style="display:flex;gap:8px;margin-top:8px"><input id="noteIn" placeholder="Add a note…" style="flex:1;border:1.5px solid var(--border,#e4e7ec);border-radius:10px;padding:8px"><button class="chip" id="noteBtn">Add</button></div></div>'+
-      '<label>'+esc(t('other'))+'</label><div class="acts"><button type="button" data-a="discarded">'+esc(t('discard'))+'</button><button type="button" data-a="reshipped">'+esc(t('reship'))+'</button></div>';
+      '<div class="primary-bar acts"><button type="button" data-a="discarded">'+esc(t('discard'))+'</button><div class="primary-slot"><button type="button" data-a="reshipped">'+esc(t('reship'))+'</button></div></div>';
     show('vDet'); OPEN_ID=c.id;
     document.getElementById('backBtn').onclick=function(){document.getElementById('tabQ').click();};
     document.querySelectorAll('#decChips .chip').forEach(function(ch){ch.onclick=function(){
@@ -16146,8 +16475,7 @@ textarea{width:100%;border:1.5px solid var(--bd);border-radius:10px;padding:9px;
       <select id="fPlatform"><option value="">All platforms</option><option value="whatnot">Whatnot</option><option value="tiktok">TikTok</option></select>
       <select id="fType"><option value="">All types</option><option value="refund_return">Refund / return</option><option value="where_order">Where is my order</option><option value="damaged_missing">Damaged / missing</option><option value="question">Question</option><option value="cancel">Cancel</option></select>
       <select id="fAssigned"><option value="">Anyone</option><option value="me">Me</option><option value="unassigned">Unassigned</option></select>
-      <button class="btn g" id="reload" aria-label="Refresh">↻ Refresh</button>
-      <button class="btn" id="newBtn">➕ New ticket</button>
+      <button class="btn g" id="reload" aria-label="Refresh">Refresh</button>
     </div>
     <div id="newForm" class="box" style="display:none">
       <b>New ticket</b>
@@ -16160,10 +16488,11 @@ textarea{width:100%;border:1.5px solid var(--bd);border-radius:10px;padding:9px;
       </div>
       <label style="margin-top:8px">Customer message</label>
       <textarea id="nMsg" placeholder="What the customer wrote…"></textarea>
-      <button class="btn" id="nSave">Create</button> <button class="btn g" id="nCancel">Cancel</button>
+      <div class="primary-bar"><button class="btn g" id="nCancel">Cancel</button><div class="primary-slot"><button class="btn" id="nSave">Create</button></div></div>
     </div>
-    <table><thead><tr><th>Risk</th><th>Platform</th><th>Buyer</th><th>Issue</th><th>Type</th><th>Status</th><th>Handling</th><th>Deadline</th><th></th></tr></thead>
-    <tbody id="rows"><tr><td colspan="9" class="mut">Loading…</td></tr></tbody></table>
+    <div class="floor-scroll"><table><thead><tr><th>Risk</th><th>Platform</th><th>Buyer</th><th>Issue</th><th>Type</th><th>Status</th><th>Handling</th><th>Deadline</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="9" class="mut">Loading…</td></tr></tbody></table></div>
+    <div class="primary-bar"><div class="primary-slot"><button class="btn" id="newBtn">New ticket</button></div></div>
   </div>
 
   <div id="vTicket" style="display:none"></div>
