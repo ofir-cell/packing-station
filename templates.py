@@ -10853,8 +10853,8 @@ __NAVBAR__
 <div class="cards" id="kpis"></div>
 <div class="card">
   <h2>👷 By worker</h2>
-  <table><thead><tr><th>Worker</th><th>Packages</th><th>Items</th><th>Avg / package</th><th>Avg / item</th><th>Pkgs / hr</th><th>Active hrs</th></tr></thead>
-  <tbody id="wrows"><tr><td colspan="7" class="muted">Loading…</td></tr></tbody></table>
+  <table><thead><tr><th>Worker</th><th>Packages</th><th>Items</th><th>Avg / package</th><th>Avg / item</th><th>Pkgs / hr</th><th>Active hrs</th><th title="First to last packed box on the floor">Floor hrs</th><th title="Packages ÷ time on the floor — real utilization">Pkgs / floor hr</th></tr></thead>
+  <tbody id="wrows"><tr><td colspan="9" class="muted">Loading…</td></tr></tbody></table>
 </div>
 <div class="card">
   <h2>📺 By show <span class="muted" id="livesNote"></span></h2>
@@ -10904,14 +10904,17 @@ function load(){
       '<div class="kpi sp"><div class="l">Avg / package</div><div class="v">'+secFmt(o.avg_sec_pkg)+'</div></div>'+
       '<div class="kpi it"><div class="l">Avg / item</div><div class="v">'+secFmt(o.avg_sec_item)+'</div></div>'+
       '<div class="kpi hr"><div class="l">Packages / hour</div><div class="v">'+o.pkgs_per_hr+'</div></div>'+
-      '<div class="kpi act"><div class="l">Active hours</div><div class="v">'+o.active_hours+'</div></div>';
+      '<div class="kpi act"><div class="l">Active hours</div><div class="v">'+o.active_hours+'</div></div>'+
+      '<div class="kpi flr"><div class="l">Floor hours</div><div class="v">'+(o.floor_hours!=null?o.floor_hours:'—')+'</div></div>'+
+      '<div class="kpi util"><div class="l">Pkgs / floor hr</div><div class="v">'+(o.pkgs_per_floor_hr!=null?o.pkgs_per_floor_hr:'—')+'</div></div>';
     var avg=o.avg_sec_pkg||0;
     document.getElementById('wrows').innerHTML=(d.workers.length?d.workers.map(function(w){
       var cls=w.avg_sec_pkg<=avg?'fast':'slow';
       return '<tr><td><b>'+esc(w.worker)+'</b></td><td>'+w.packages+'</td><td>'+w.items+'</td>'+
         '<td class="'+cls+'">'+secFmt(w.avg_sec_pkg)+'</td><td>'+secFmt(w.avg_sec_item)+'</td>'+
-        '<td>'+w.pkgs_per_hr+'</td><td>'+w.active_hours+'</td></tr>';
-    }).join(''):'<tr><td colspan="7" class="muted">No packing records for this filter</td></tr>');
+        '<td>'+w.pkgs_per_hr+'</td><td>'+w.active_hours+'</td>'+
+        '<td>'+(w.floor_hours!=null?w.floor_hours:'—')+'</td><td><b>'+(w.pkgs_per_floor_hr!=null?w.pkgs_per_floor_hr:'—')+'</b></td></tr>';
+    }).join(''):'<tr><td colspan="9" class="muted">No packing records for this filter</td></tr>');
     // By show: which lives were packed in the range + how 'closed' each one is.
     var shs=d.shows||[], lv=d.lives||{touched:0,closed:0,pct_closed:0};
     document.getElementById('livesNote').textContent=lv.touched?(lv.closed+' of '+lv.touched+' lives closed · '+lv.pct_closed+'%'):'';

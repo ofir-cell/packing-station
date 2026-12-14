@@ -12035,14 +12035,30 @@ def api_packer_analytics():
                 except Exception: dur=0
                 if dur<=0 or dur>3600: continue   # ignore bogus durations
                 _trk=row.get("tracking_number","") or ""
-                rows.append({"worker":wk,"date":d,"station":stn,"dur":dur,
+                rows.append({"worker":wk,"date":d,"station":stn,"dur":dur,"time":row.get("time","") or "",
                              "items":tmap.get(_trk,0),"label":tlabel.get(_trk,"")})
+    def _tsec(t):
+        try:
+            hh,mm,ss=(t or "").split(":"); return int(hh)*3600+int(mm)*60+int(ss)
+        except Exception: return None
     def agg(items):
         pk=len(items); sec=sum(x["dur"] for x in items); it=sum(x["items"] for x in items)
+        # cycle-95: FLOOR time = first→last packed box per day (the span the worker was packing on
+        # the floor), summed over days; never less than the active packing time that day. Lets the
+        # manager divide cartons by real time on the floor for a true utilization number.
+        byday={}
+        for x in items: byday.setdefault(x["date"],[]).append(x)
+        floor=0.0
+        for _d,xs in byday.items():
+            secs=[s for s in (_tsec(x.get("time")) for x in xs) if s is not None]
+            span=(max(secs)-min(secs)) if len(secs)>=2 else 0
+            floor += max(span, sum(x["dur"] for x in xs))
         return {"packages":pk,"items":it,"avg_sec_pkg":round(sec/pk,1) if pk else 0,
                 "avg_sec_item":round(sec/it,1) if it else 0,
                 "pkgs_per_hr":round(3600.0/(sec/pk),1) if pk and sec else 0,
-                "active_hours":round(sec/3600,2)}
+                "active_hours":round(sec/3600,2),
+                "floor_hours":round(floor/3600,2),
+                "pkgs_per_floor_hr":round(pk/(floor/3600),1) if floor else 0}
     W={}
     for r in rows: W.setdefault(r["worker"],[]).append(r)
     workers=[dict({"worker":w},**agg(v)) for w,v in W.items()]
