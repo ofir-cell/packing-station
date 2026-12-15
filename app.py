@@ -10073,10 +10073,10 @@ def api_po_scan_receive(poid):
 @app.route("/api/products/template.csv")
 @req_role("admin")
 def api_products_template():
-    rows=("SKU,Name,Barcode,Category,Quantity,Unit Cost\r\n"
-          ",Matte Lipstick - Red,012345678905,Lips,24,3.50\r\n"
-          ",Velvet Blush,012345678912,Cheeks,12,2.10\r\n"
-          "1042,House Brush (no barcode),,Tools,40,1.25\r\n")
+    rows=("SKU,Name,Barcode,Category,Quantity,Unit Cost,Target Price,MSRP\r\n"
+          ",Matte Lipstick - Red,012345678905,Lips,24,3.50,9.00,12.00\r\n"
+          ",Velvet Blush,012345678912,Cheeks,12,2.10,7.00,10.00\r\n"
+          "1042,House Brush (no barcode),,Tools,40,1.25,4.00,6.00\r\n")
     return Response(rows,mimetype="text/csv",
                     headers={"Content-Disposition":"attachment;filename=product_import_template.csv"})
 
@@ -10138,6 +10138,123 @@ def api_products_import():
     c.commit(); c.close()
     return jsonify({"ok":True,"created":created,"updated":updated,"stocked":stocked,
                     "skipped":skipped,"mode":mode})
+
+def _csv_pick(row,*keys):
+    for k in list(row.keys()):
+        if (k or "").strip().lower() in keys:
+            return (row[k] or "").strip()
+    return ""
+
+def _csv_num(s):
+    try:
+        s=str(s).replace("$","").replace(",","").strip()
+        return round(float(s),4) if s!="" else None
+    except Exception:
+        return None
+
+def _parse_catalog_csv(text):
+    """Parse the bulk catalog CSV into normalized rows, now including Target Price and MSRP."""
+    import csv, io as _io
+    rdr=csv.DictReader(_io.StringIO(text))
+    out=[]
+    for row in rdr:
+        name=_csv_pick(row,"name","product","product name","title","description")
+        sku=_csv_pick(row,"sku","id","code","item","item id")
+        barcode=_csv_pick(row,"barcode","upc","ean","gtin","bar code")
+        category=_csv_pick(row,"category","cat","type","department")
+        qs=_csv_pick(row,"qty","quantity","on hand","on_hand","onhand","stock","count")
+        cost=_csv_num(_csv_pick(row,"cost","unit cost","unit_cost","unitcost","avg cost","avg_cost"))
+        target=_csv_num(_csv_pick(row,"target","target price","target_price","target $","sell","sell price","sell $"))
+        msrp=_csv_num(_csv_pick(row,"msrp","retail","retail price","retail_price","rrp","list price","list"))
+        if not (name or sku or barcode): continue
+        try: qty=int(float(qs)) if qs else 0
+        except Exception: qty=0
+        out.append({"sku":sku,"name":name,"barcode":barcode,"category":category,
+                    "qty":qty,"cost":cost,"target":target,"msrp":msrp})
+    return out
+
+@app.route("/api/products/import/preview",methods=["POST"])
+@req_role("admin")
+def api_products_import_preview():
+    """Cross-reference a catalog CSV against what's already stored BEFORE importing: for each matched
+    product, show current vs new Cost / Target / MSRP so the admin can pick which price updates to
+    apply. Returns the parsed rows (for the apply step) + just the changed ones for the diff table."""
+    f=request.files.get("file")
+    if not f: return jsonify({"ok":False,"error":"No file uploaded"})
+    try: text=f.read().decode("utf-8-sig",errors="replace")
+    except Exception as e: return jsonify({"ok":False,"error":"Could not read file: "+str(e)})
+    rows=_parse_catalog_csv(text)
+    c=sdb(); items=[]; changes=[]; new_n=0; matched_n=0
+    def _diff(cur,new): return (new is not None) and (round(cur or 0,4)!=round(new,4))
+    for r in rows:
+        ex=None
+        if r["sku"]: ex=c.execute("SELECT sku,name,avg_cost,target_price,retail_price FROM products WHERE sku=?",(r["sku"],)).fetchone()
+        if not ex and r["barcode"]: ex=c.execute("SELECT sku,name,avg_cost,target_price,retail_price FROM products WHERE barcode=?",(r["barcode"],)).fetchone()
+        matched=bool(ex)
+        it=dict(r)
+        it["matched"]=matched
+        if matched:
+            matched_n+=1
+            it["sku"]=r["sku"] or ex["sku"]
+            it["cur_cost"]=round(ex["avg_cost"] or 0,2); it["cur_target"]=round(ex["target_price"] or 0,2); it["cur_msrp"]=round(ex["retail_price"] or 0,2)
+            it["chg_cost"]=_diff(ex["avg_cost"],r["cost"]); it["chg_target"]=_diff(ex["target_price"],r["target"]); it["chg_msrp"]=_diff(ex["retail_price"],r["msrp"])
+            if it["chg_cost"] or it["chg_target"] or it["chg_msrp"]: changes.append(it)
+        else:
+            new_n+=1
+            it["cur_cost"]=it["cur_target"]=it["cur_msrp"]=None
+            it["chg_cost"]=r["cost"] is not None; it["chg_target"]=r["target"] is not None; it["chg_msrp"]=r["msrp"] is not None
+        items.append(it)
+    c.close()
+    return jsonify({"ok":True,"items":items,"changes":changes,
+                    "new_count":new_n,"matched_count":matched_n,"change_count":len(changes)})
+
+@app.route("/api/products/import/apply",methods=["POST"])
+@req_role("admin")
+def api_products_import_apply():
+    """Apply a previewed catalog import. Base fields (name/barcode/category) + stock import as usual;
+    price fields (cost/target/MSRP) are written only where approved — a NEW product takes all its CSV
+    prices, a matched product takes a price only when that field's checkbox was left on (set_*)."""
+    d=request.get_json() or {}
+    mode=(d.get("mode") or "add").lower()
+    items=d.get("items") or []
+    now=datetime.now().isoformat(timespec='seconds')
+    c=sdb(); created=0; updated=0; stocked=0; priced=0
+    for it in items:
+        sku=(it.get("sku") or "").strip(); name=(it.get("name") or "").strip()
+        barcode=(it.get("barcode") or "").strip(); category=(it.get("category") or "").strip()
+        try: qty=int(it.get("qty") or 0)
+        except Exception: qty=0
+        cost=_csv_num(it.get("cost")); target=_csv_num(it.get("target")); msrp=_csv_num(it.get("msrp"))
+        if not (name or sku or barcode): continue
+        existed=bool(c.execute("SELECT 1 FROM products WHERE sku=?",(sku,)).fetchone()) if sku else False
+        if not sku: sku=_gen_sku()
+        # A new product takes all its prices; a matched one only the approved fields.
+        do_cost = (cost is not None) and ((not existed) or bool(it.get("set_cost")))
+        do_target = (target is not None) and ((not existed) or bool(it.get("set_target")))
+        do_msrp = (msrp is not None) and ((not existed) or bool(it.get("set_msrp")))
+        c.execute("""INSERT INTO products(sku,name,barcode,category,updated_at) VALUES(?,?,?,?,?)
+                     ON CONFLICT(sku) DO UPDATE SET name=excluded.name,
+                        barcode=COALESCE(NULLIF(excluded.barcode,''),products.barcode),
+                        category=COALESCE(NULLIF(excluded.category,''),products.category),
+                        updated_at=excluded.updated_at""",
+                  (sku,name or sku,barcode or None,category or None,now))
+        if mode=="replace":
+            if cost is not None:
+                c.execute("UPDATE products SET on_hand=?,avg_cost=? WHERE sku=?",(qty,round(float(cost),4),sku))
+            else:
+                c.execute("UPDATE products SET on_hand=? WHERE sku=?",(qty,sku))
+            if qty: stocked+=1
+        else:
+            if qty>0:
+                _receive_stock(c,sku,qty,float(cost or 0),note="CSV import",name=name,barcode=barcode); stocked+=1
+        if do_cost: c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(round(float(cost),4),sku))
+        if do_target: c.execute("UPDATE products SET target_price=? WHERE sku=?",(round(float(target),4),sku))
+        if do_msrp: c.execute("UPDATE products SET retail_price=? WHERE sku=?",(round(float(msrp),4),sku))
+        if (do_cost or do_target or do_msrp) and existed: priced+=1
+        updated+=1 if existed else 0
+        created+=0 if existed else 1
+    c.commit(); c.close()
+    return jsonify({"ok":True,"created":created,"updated":updated,"stocked":stocked,"priced":priced})
 
 def _ai_extract_line_items(f):
     """Read a supplier PO / invoice (PDF or image) with Claude and return

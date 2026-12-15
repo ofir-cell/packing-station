@@ -8752,7 +8752,7 @@ __NAVBAR__
 </div>
 <div class="card">
   <h2>📄 Bulk import (CSV)</h2>
-  <div class="muted" style="font-size:13px;margin-bottom:12px">Load your whole catalog + stock at once. Columns (any order): <b>SKU, Name, Barcode, Category, Quantity, Unit Cost</b>. Leave SKU blank for an auto 4-digit number. <a href="/api/products/template.csv" style="color:#4f46e5;text-decoration:underline">Download template</a></div>
+  <div class="muted" style="font-size:13px;margin-bottom:12px">Load your whole catalog + stock at once. Columns (any order): <b>SKU, Name, Barcode, Category, Quantity, Unit Cost, Target Price, MSRP</b>. Leave SKU blank for an auto 4-digit number. On upload we cross-reference Cost / Target / MSRP against what's already stored and let you pick which price updates to apply. <a href="/api/products/template.csv" style="color:#4f46e5;text-decoration:underline">Download template</a></div>
   <div class="row">
     <div class="f" style="flex:1;min-width:220px"><label>CSV file</label><input id="csvFile" type="file" accept=".csv,text/csv" style="width:100%;padding:9px"></div>
     <div class="f"><label>On-hand mode</label>
@@ -8760,9 +8760,10 @@ __NAVBAR__
         <option value="add">Add to stock (receive)</option>
         <option value="replace">Replace on-hand (set)</option>
       </select></div>
-    <button class="btn btn-p" id="csvBtn">Import →</button>
+    <button class="btn btn-p" id="csvBtn">Review prices →</button>
   </div>
   <div class="muted" id="csvResult" style="margin-top:10px;font-size:13px"></div>
+  <div id="csvPreview" style="display:none;margin-top:12px"></div>
 
   <div style="border-top:1px dashed rgba(17,24,39,0.12);margin:18px 0 14px"></div>
   <h2 style="font-size:16px">📑 Import from supplier PO / invoice (PDF)</h2>
@@ -8998,16 +8999,70 @@ document.getElementById('rBtn').addEventListener('click',function(){
     toast('Received ✓');load();
   });
 });
-// ── CSV bulk import ──
+// ── CSV bulk import — cross-reference prices, then apply ──
+var CSV_ITEMS=[];
+function money(v){return (v==null||v==='')?'—':('$'+Number(v).toFixed(2));}
+function priceCell(id,cur,nw,changed){
+  if(nw==null) return '<td style="color:#9ca3af">'+money(cur)+'</td>';
+  if(!changed) return '<td>'+money(nw)+'</td>';
+  return '<td><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">'+
+    '<input type="checkbox" class="'+id+'" checked>'+
+    '<span><span style="color:#9ca3af;text-decoration:line-through">'+money(cur)+'</span> '+
+    '<b style="color:#047857">→ '+money(nw)+'</b></span></label></td>';
+}
 document.getElementById('csvBtn').addEventListener('click',function(){
   var fi=document.getElementById('csvFile');
   if(!fi.files||!fi.files[0]){toast('Choose a CSV file first',true);return}
-  var fd=new FormData();fd.append('file',fi.files[0]);fd.append('mode',document.getElementById('csvMode').value);
-  document.getElementById('csvResult').textContent='Importing…';
-  fetch('/api/products/import',{method:'POST',body:fd}).then(function(r){return r.json()}).then(function(d){
+  var fd=new FormData();fd.append('file',fi.files[0]);
+  document.getElementById('csvResult').textContent='Reading…';
+  document.getElementById('csvPreview').style.display='none';
+  fetch('/api/products/import/preview',{method:'POST',body:fd}).then(function(r){return r.json()}).then(function(d){
     if(!d.ok){document.getElementById('csvResult').innerHTML='<span style="color:#f43f5e">'+esc(d.error||'Failed')+'</span>';return}
-    document.getElementById('csvResult').innerHTML='✓ '+d.created+' new · '+d.updated+' updated · '+d.stocked+' stocked'+(d.skipped?(' · '+d.skipped+' skipped'):'');
-    toast('Imported ✓');fi.value='';load();
+    CSV_ITEMS=d.items||[];
+    document.getElementById('csvResult').innerHTML='Found <b>'+d.new_count+'</b> new · <b>'+d.matched_count+'</b> matched · <b>'+d.change_count+'</b> with price changes.';
+    var pv=document.getElementById('csvPreview');
+    var changes=d.changes||[];
+    var h='';
+    if(changes.length){
+      h+='<div style="font-weight:800;margin-bottom:8px">Price changes on existing products — untick any you don\\'t want to apply:</div>';
+      h+='<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">'+
+         '<thead><tr style="text-align:left;color:#6b7280"><th style="padding:6px 10px">Product</th><th style="padding:6px 10px">Cost</th><th style="padding:6px 10px">Target</th><th style="padding:6px 10px">MSRP</th></tr></thead><tbody>';
+      changes.forEach(function(it){
+        h+='<tr data-sku="'+esc(it.sku)+'" style="border-top:1px solid #eee">'+
+           '<td style="padding:6px 10px"><b>'+esc(it.name||it.sku)+'</b><div style="color:#9ca3af;font-size:11px">'+esc(it.sku)+'</div></td>'+
+           priceCell('ck-cost',it.cur_cost,it.cost,it.chg_cost)+
+           priceCell('ck-target',it.cur_target,it.target,it.chg_target)+
+           priceCell('ck-msrp',it.cur_msrp,it.msrp,it.chg_msrp)+
+           '</tr>';
+      });
+      h+='</tbody></table></div>';
+    } else {
+      h+='<div style="color:#6b7280;margin-bottom:8px">No price changes on existing products. New products and stock will still import.</div>';
+    }
+    h+='<div style="margin-top:12px;display:flex;gap:10px"><button class="btn btn-p" id="csvApply">Apply import →</button>'+
+       '<button class="btn btn-s" id="csvCancel">Cancel</button></div>';
+    pv.innerHTML=h; pv.style.display='block';
+    document.getElementById('csvCancel').onclick=function(){pv.style.display='none';};
+    document.getElementById('csvApply').onclick=function(){
+      // Read the per-row checkboxes back onto the matching items.
+      var sel={};
+      pv.querySelectorAll('tr[data-sku]').forEach(function(tr){
+        var sku=tr.getAttribute('data-sku');
+        sel[sku]={cost:!!tr.querySelector('.ck-cost:checked'),target:!!tr.querySelector('.ck-target:checked'),msrp:!!tr.querySelector('.ck-msrp:checked')};
+      });
+      var items=CSV_ITEMS.map(function(it){
+        var s=sel[it.sku];
+        return Object.assign({},it,{set_cost:s?s.cost:false,set_target:s?s.target:false,set_msrp:s?s.msrp:false});
+      });
+      document.getElementById('csvApply').disabled=true;
+      fetch('/api/products/import/apply',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({mode:document.getElementById('csvMode').value,items:items})})
+        .then(function(r){return r.json()}).then(function(d){
+          if(!d.ok){toast(d.error||'Failed',true);document.getElementById('csvApply').disabled=false;return}
+          document.getElementById('csvResult').innerHTML='✓ '+d.created+' new · '+d.updated+' updated · '+d.stocked+' stocked · '+d.priced+' prices changed';
+          pv.style.display='none';toast('Imported ✓');fi.value='';CSV_ITEMS=[];load();
+        }).catch(function(){toast('Upload failed',true);document.getElementById('csvApply').disabled=false;});
+    };
   }).catch(function(){document.getElementById('csvResult').innerHTML='<span style="color:#f43f5e">Upload failed</span>'});
 });
 // ── Supplier PO (PDF) import + SKU mapping ──
