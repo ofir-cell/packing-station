@@ -9067,9 +9067,12 @@ document.getElementById('csvBtn').addEventListener('click',function(){
 });
 // ── Supplier PO (PDF) import + SKU mapping ──
 var PO_ITEMS=[];
+var PO_PRICES={};   // cycle-97: sku -> {target, msrp, cost} so a manual remap can prefill existing prices
 function poFillSkuList(){
   fetch('/api/products').then(function(r){return r.json()}).then(function(d){
     var arr=(d&&d.products)||(Array.isArray(d)?d:[]);var dl=document.getElementById('storeSkus');
+    PO_PRICES={};
+    arr.forEach(function(p){ PO_PRICES[(p.sku||'').toUpperCase()]={target:p.target_price,msrp:p.retail_price,cost:p.avg_cost}; });
     dl.innerHTML=arr.map(function(p){return '<option value="'+esc(p.sku)+'">'+esc((p.name||''))+'</option>'}).join('');
   }).catch(function(){});
 }
@@ -9091,8 +9094,18 @@ function poRenderRows(){
   }).join('');
   tb.querySelectorAll('.poSet').forEach(function(b){b.addEventListener('click',function(){poSetRow(+this.getAttribute('data-i'))})});
   tb.querySelectorAll('.poS').forEach(function(inp){inp.addEventListener('input',function(){
-    var i=+this.getAttribute('data-i');PO_ITEMS[i].store_sku=this.value.trim();
-    this.parentNode.querySelector('.poTag').innerHTML=this.value.trim()?'<span style="color:#6b7280">set</span>':'<span style="color:#f59e0b">new</span>';
+    var i=+this.getAttribute('data-i');var sku=this.value.trim();PO_ITEMS[i].store_sku=sku;
+    // cycle-97: picking an existing store SKU pulls its current Target / MSRP into this row.
+    var pr=PO_PRICES[sku.toUpperCase()];
+    if(pr){
+      PO_ITEMS[i].target_price=pr.target||''; PO_ITEMS[i].retail_price=pr.msrp||'';
+      var row=this.closest('tr');
+      if(row){ var t=row.querySelector('.poT'),m=row.querySelector('.poM');
+        if(t&&pr.target)t.value=pr.target; if(m&&pr.msrp)m.value=pr.msrp; }
+      this.parentNode.querySelector('.poTag').innerHTML='<span style="color:#10b981;font-weight:700">✓ mapped</span>';
+    } else {
+      this.parentNode.querySelector('.poTag').innerHTML=sku?'<span style="color:#6b7280">set</span>':'<span style="color:#f59e0b">new</span>';
+    }
   })});
   tb.querySelectorAll('.poQ').forEach(function(inp){inp.addEventListener('input',function(){PO_ITEMS[+this.getAttribute('data-i')].qty=parseInt(this.value||'0')})});
   tb.querySelectorAll('.poC').forEach(function(inp){inp.addEventListener('input',function(){PO_ITEMS[+this.getAttribute('data-i')].unit_cost=parseFloat(this.value||'0')})});

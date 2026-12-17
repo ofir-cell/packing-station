@@ -10321,12 +10321,21 @@ def api_products_import_pdf():
                 # If the supplier code already equals one of our SKUs, pre-select it.
                 if c.execute("SELECT 1 FROM products WHERE sku=? COLLATE NOCASE",(ssku,)).fetchone():
                     store_sku=ssku
+        cur_target=None; cur_msrp=None; cur_cost=None
         if store_sku:
-            p=c.execute("SELECT name FROM products WHERE sku=? COLLATE NOCASE",(store_sku,)).fetchone()
-            store_name=(p["name"] if p else "") or ""
+            # cycle-97: pull the matched product's EXISTING Target / MSRP (and cost) so the review
+            # table shows what's already on file instead of a blank "—" — the admin can then see
+            # them and update on import.
+            p=c.execute("SELECT name,target_price,retail_price,avg_cost FROM products WHERE sku=? COLLATE NOCASE",(store_sku,)).fetchone()
+            if p:
+                store_name=(p["name"] or "")
+                cur_target=round(p["target_price"] or 0,2) or None
+                cur_msrp=round(p["retail_price"] or 0,2) or None
+                cur_cost=round(p["avg_cost"] or 0,2) or None
         out.append({"name":it["name"],"supplier_sku":ssku,"qty":it["qty"],
                     "unit_cost":it["unit_cost"],"store_sku":store_sku,
-                    "matched":matched,"store_name":store_name})
+                    "matched":matched,"store_name":store_name,
+                    "target_price":cur_target,"retail_price":cur_msrp,"cur_cost":cur_cost})
     c.close()
     return jsonify({"ok":True,"items":out})
 
