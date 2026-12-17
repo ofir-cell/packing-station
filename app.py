@@ -10249,7 +10249,9 @@ def api_products_import_apply():
                 _receive_stock(c,sku,qty,float(cost or 0),note="CSV import",name=name,barcode=barcode); stocked+=1
         if do_cost: c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(round(float(cost),4),sku))
         if do_target: c.execute("UPDATE products SET target_price=? WHERE sku=?",(round(float(target),4),sku))
-        if do_msrp: c.execute("UPDATE products SET retail_price=? WHERE sku=?",(round(float(msrp),4),sku))
+        # cycle-98: tag an imported MSRP as 'manual' (your own list) so Scanit treats it as authoritative
+        # and the external web/AI lookup can never overwrite it — your price always wins.
+        if do_msrp: c.execute("UPDATE products SET retail_price=?, msrp_source='manual' WHERE sku=?",(round(float(msrp),4),sku))
         if (do_cost or do_target or do_msrp) and existed: priced+=1
         updated+=1 if existed else 0
         created+=0 if existed else 1
