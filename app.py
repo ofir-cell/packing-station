@@ -839,6 +839,50 @@ def _gen_recovery_codes(n=8):
     plain=["-".join(secrets.token_hex(2) for _ in range(2)) for _ in range(n)]  # e.g. 'a1b2-c3d4'
     return plain, [_h(p) for p in plain]
 
+# ── TRUSTED DEVICE ("remember this device for 14 days") ──────────────────────
+# After a successful 2FA code, the admin may trust this browser so the TOTP step is
+# skipped for 14 days. The token is a signed cookie bound to the account's CURRENT TOTP
+# secret (+ a per-user trusted_ver), so resetting 2FA — or bumping the version — instantly
+# revokes every trusted device. It never replaces the password step.
+_TRUSTED_DEVICE_DAYS=14
+_TRUSTED_COOKIE="gwn_td"
+
+def _trusted_binding(user):
+    u=user or {}
+    base=(u.get("twofa_secret","") or "")+"|"+str(u.get("trusted_ver","") or "")
+    return hashlib.sha256(base.encode()).hexdigest()[:16]
+
+def _trusted_sig(payload):
+    import hmac as _hmac
+    key=app.secret_key if isinstance(app.secret_key,(bytes,bytearray)) else (app.secret_key or "").encode()
+    return _hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
+
+def _trusted_make(u, user):
+    exp=int(time.time())+_TRUSTED_DEVICE_DAYS*86400
+    payload="%s|%d|%s"%(u, exp, _trusted_binding(user))
+    return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")+"."+_trusted_sig(payload)
+
+def _trusted_ok(u, user):
+    """True when the request carries a valid, unexpired trusted-device cookie for THIS admin."""
+    tok=request.cookies.get(_TRUSTED_COOKIE,"") or ""
+    if "." not in tok: return False
+    try:
+        b64,sig=tok.rsplit(".",1)
+        pad="="*(-len(b64)%4)
+        payload=base64.urlsafe_b64decode((b64+pad).encode()).decode()
+        if not secrets.compare_digest(_trusted_sig(payload), sig): return False
+        pu,pexp,pbind=payload.split("|")
+        if pu!=u: return False
+        if int(pexp)<int(time.time()): return False
+        return secrets.compare_digest(pbind, _trusted_binding(user))
+    except Exception:
+        return False
+
+def _set_trusted_cookie(resp, u, user):
+    resp.set_cookie(_TRUSTED_COOKIE, _trusted_make(u,user),
+                    max_age=_TRUSTED_DEVICE_DAYS*86400, secure=True, httponly=True, samesite="Lax")
+    return resp
+
 def _twofa_required(user):
     """2FA is mandatory for admins (org policy). Returns True if this account must have it."""
     u=user or {}
@@ -5209,8 +5253,12 @@ def api_login():
         if not user.get("password","").startswith("$2"):
             with update_json(USERS_FILE) as uu:
                 if u in uu: uu[u]["password"]=_h(p)
-        # Admin with 2FA already enabled → password is step 1; require the TOTP code next.
+        # Admin with 2FA already enabled → password is step 1; require the TOTP code next,
+        # UNLESS this device was trusted in the last 14 days (cycle-99) — then skip straight in.
         if user.get("twofa_enabled"):
+            if _trusted_ok(u, user):
+                _finalize_login(u, user)
+                return jsonify({"ok":True,"role":user["role"],"trusted":True})
             session.clear()
             session["pending_2fa"]={"user":u,"ts":int(time.time())}
             return jsonify({"ok":True,"twofa":True})
@@ -5270,7 +5318,11 @@ def api_login_2fa():
     _login_rate_clear(request.remote_addr,u+":2fa")
     session.pop("pending_2fa",None)
     _finalize_login(u, user)
-    return jsonify({"ok":True,"role":user["role"],"used_recovery":used_recovery})
+    resp=jsonify({"ok":True,"role":user["role"],"used_recovery":used_recovery})
+    # cycle-99: "remember this device for 14 days" — set the signed trusted-device cookie.
+    if d.get("remember") is True:
+        _set_trusted_cookie(resp, u, user)
+    return resp
 
 # ── 2FA management (admin only; from the "Me" screen) ──
 @app.route("/api/2fa/status")

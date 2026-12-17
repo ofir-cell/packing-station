@@ -516,6 +516,8 @@ body{font-family:'DM Sans',sans-serif;background:#ffffff;color:#1a2130;display:f
 <div id="tfaStep" style="display:none">
 <div class="field"><label>6-digit code from your authenticator app</label>
 <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="123456"></div>
+<label style="display:flex;align-items:center;gap:8px;font-size:14px;color:#374151;margin:4px 0 14px;cursor:pointer">
+  <input type="checkbox" id="rememberDev" style="width:18px;height:18px;cursor:pointer"> Remember this device for 14 days</label>
 <button class="btn btn-primary" id="tfaBtn">Verify &amp; continue</button>
 <p class="sub" style="margin-top:12px">Lost your phone? Enter a recovery code above.</p>
 </div>
@@ -550,7 +552,8 @@ async function login(){
 async function verify2fa(){
     var code=document.getElementById('code').value.trim();
     if(!code){document.getElementById('e').textContent='Enter the code';return}
-    var r=await fetch('/api/login/2fa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})});
+    var remember=!!document.getElementById('rememberDev').checked;
+    var r=await fetch('/api/login/2fa',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code,remember:remember})});
     var d=await r.json();
     if(d.ok){ window.location.href='/'; }
     else if(d.expired){ window.location.href='/login'; }
