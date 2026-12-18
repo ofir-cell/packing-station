@@ -18848,6 +18848,31 @@ def _tt_room_customs(c):
     except Exception: pass
     return out
 
+def _tt_room_set_name(org, room_id, name):
+    """Set a sticky hand-chosen name for one LIVE room (survives regroup; always wins over the
+    auto label). Upserts the room row so CS can name a live even before its orders are pulled.
+    Also relabels any shipments already under this room's current label."""
+    name=(name or "").strip()[:90]
+    if not room_id or not name: return
+    c=sdb(org)
+    try:
+        _tt_rooms_ensure(c)
+        row=c.execute("SELECT label FROM tiktok_rooms WHERE room_id=?",(str(room_id),)).fetchone()
+        old=row["label"] if row else None
+        if row:
+            c.execute("UPDATE tiktok_rooms SET custom_name=?, label=?, named=1 WHERE room_id=?",
+                      (name, name, str(room_id)))
+        else:
+            c.execute("INSERT INTO tiktok_rooms(room_id, label, custom_name, named) VALUES(?,?,?,1)",
+                      (str(room_id), name, name))
+        if old and old!=name:
+            for tbl in ("shipments","show_state","cleanup_state","show_product_map","live_sales","live_reconcile"):
+                try: c.execute("UPDATE %s SET import_label=? WHERE import_label=?"%tbl,(name, old))
+                except Exception: pass
+        c.commit()
+    finally:
+        c.close()
+
 def _tt_room_names(c, orders):
     """Build {room_id: label} for a batch of orders. Label = a hand-set custom name if the user
     gave the live one; otherwise the room's dominant non-store base listing + the date of the
@@ -19901,9 +19926,12 @@ def _tt_store_raw_orders_bulk(org, orders):
         c.close()
     return n
 
-def _tt_pull_core(org, days=30):
+def _tt_pull_core(org, days=30, room_id=None):
     """Pull recent real orders from the connected shop and materialize them into shows.
-    Returns a result dict (never raises). Shared by the Sync button and the regroup action."""
+    Returns a result dict (never raises). Shared by the Sync button and the regroup action.
+    When room_id is given, only orders from that one LIVE room are stored/materialized — this
+    is the CS 'selection-only' pull: nothing is auto-filled; a person picks one live and we
+    bring in just that live's orders (see /api/tiktok/pull-live)."""
     c=pdb()
     row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
@@ -19935,6 +19963,11 @@ def _tt_pull_core(org, days=30):
         page_token=data.get("next_page_token") or ""
         pages+=1
         if not page_token: break
+    # Selection-only pull: when a room_id is chosen, drop every order from other lives BEFORE
+    # we store or materialize anything, so only the picked live's orders enter the warehouse.
+    if room_id:
+        want=str(room_id)
+        orders=[o for o in orders if _tt_room_id(o)==want]
     stored=0; preview=[]
     for o in orders:
         oid=str(o.get("id") or "")
@@ -19969,6 +20002,103 @@ def api_tiktok_pull():
     try: days=int((request.get_json(silent=True) or {}).get("days") or 30)
     except Exception: days=30
     return jsonify(_tt_pull_core(org, days))
+
+@app.route("/api/tiktok/pull-live", methods=["POST"])
+@req_role("admin","cs")
+def api_tiktok_pull_live():
+    """Selection-only pull for one LIVE room. Customer service picks a live from the list and
+    we bring in just that live's orders — the API never auto-fills the warehouse on its own.
+    Works even while the org's auto-sweep is paused (this is a deliberate, person-triggered
+    pull; the pause only stops the background/webhook auto-ingest). Optionally rename the live
+    in one call via custom_name, which sticks across regroups."""
+    org=current_org() or DEFAULT_ORG
+    d=request.get_json(silent=True) or {}
+    room_id=str(d.get("room_id") or "").strip()
+    if not room_id: return jsonify({"ok":False,"error":"room_id required"})
+    try: days=int(d.get("days") or 45)
+    except Exception: days=45
+    name=(d.get("custom_name") or "").strip()
+    if name:
+        try: _tt_room_set_name(org, room_id, name)
+        except Exception as e: _tt_log("pull-live rename failed: %r"%e)
+    return jsonify(_tt_pull_core(org, days, room_id=room_id))
+
+def _tt_scan_rooms(org, days=45):
+    """READ-ONLY: list the LIVE rooms visible in the recent order window WITHOUT storing or
+    materializing anything. This is the picker source for the CS 'choose a live' screen — it
+    never touches the warehouse. Each room: its current name (hand-set wins), order count, and
+    first/last order time. Sorted newest-first."""
+    c=pdb()
+    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
+    c.close()
+    if not row: return {"ok":False,"error":"No connected shop. Connect a shop first."}
+    row=dict(row); shop_id=row["shop_id"]
+    tok=_tt_valid_token(org, shop_id)
+    if not tok or not tok.get("access_token"): return {"ok":False,"error":"No valid access token for the shop."}
+    tok=_tt_ensure_cipher(org, shop_id, tok)
+    ge=int(time.time())-days*86400
+    base_params={"page_size":100,"sort_field":"create_time","sort_order":"DESC"}
+    if tok.get("shop_cipher"): base_params["shop_cipher"]=tok["shop_cipher"]
+    orders=[]; page_token=""; pages=0
+    while pages<50:
+        p=dict(base_params)
+        if page_token: p["page_token"]=page_token
+        try:
+            res=_tt_request("POST", TIKTOK_API_BASE+"/order/%s/orders/search"%TIKTOK_API_VERSION,
+                            params=p, body={"create_time_ge":ge}, signed=True, access_token=tok["access_token"])
+        except Exception as e:
+            if orders: break
+            return {"ok":False,"error":"Request failed: "+str(e)[:300]}
+        if res.get("code"):
+            if orders: break
+            return {"ok":False,"error":(res.get("message") or ("code "+str(res.get("code")))),"code":res.get("code")}
+        data=res.get("data") or {}
+        orders.extend(data.get("orders") or [])
+        page_token=data.get("next_page_token") or ""
+        pages+=1
+        if not page_token: break
+    # Summarize by live room. custom_name (hand-set) wins for the display label.
+    sc=sdb(org); customs={}
+    try:
+        _tt_rooms_ensure(sc)
+        customs=_tt_room_customs(sc)
+        kws=_tt_store_keywords(sc)
+    except Exception:
+        kws=set()
+    finally:
+        sc.close()
+    rooms={}
+    for o in orders:
+        rid=_tt_room_id(o)
+        if not rid: continue
+        try: ct=int(o.get("create_time") or 0)
+        except Exception: ct=0
+        r=rooms.setdefault(rid, {"room_id":rid,"orders":0,"first_ts":ct or None,"last_ts":ct or None,"sample":""})
+        r["orders"]+=1
+        if ct:
+            if not r["first_ts"] or ct<r["first_ts"]: r["first_ts"]=ct
+            if not r["last_ts"] or ct>r["last_ts"]: r["last_ts"]=ct
+        if not r["sample"]:
+            for li in (o.get("line_items") or []):
+                nm=(li.get("product_name") or "").strip()
+                if nm and not any(k in nm.lower() for k in kws): r["sample"]=nm[:70]; break
+    out=[]
+    for rid,r in rooms.items():
+        name=customs.get(rid) or r["sample"] or ("Live "+rid[-6:])
+        out.append({"room_id":rid,"name":name,"named":rid in customs,
+                    "orders":r["orders"],"first_ts":r["first_ts"],"last_ts":r["last_ts"],
+                    "when":(_tt_daytime(r["last_ts"]) if r["last_ts"] else "")})
+    out.sort(key=lambda x:(x["last_ts"] or 0), reverse=True)
+    return {"ok":True,"shop":row.get("shop_name") or shop_id,"rooms":out,"window_days":days}
+
+@app.route("/api/tiktok/rooms")
+@req_role("admin","cs")
+def api_tiktok_rooms():
+    """List recent LIVE rooms for the CS selection screen (read-only; no warehouse changes)."""
+    org=current_org() or DEFAULT_ORG
+    try: days=int(request.args.get("days") or 45)
+    except Exception: days=45
+    return jsonify(_tt_scan_rooms(org, days))
 
 def _tt_regroup_begin(org):
     """Non-destructive regroup, step 1. Instead of DELETING every API shipment (which reset
@@ -21375,6 +21505,10 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
     <button id="sessBtn" class="btn g" style="background:#ede9fe;color:#5b21b6">🎬 Pull live sessions (names + windows)</button>
     <span class="mut">Pulls your real LIVE sessions from TikTok (needs the Analytics scope + a re-authorized shop). Orders then group by the real live and its name. Shows a raw sample so we can confirm the fields.</span>
   </div>
+  <div class="row" style="margin:0 0 12px">
+    <a id="chooseLive" class="btn g" href="/tiktok/lives" style="background:#dcfce7;color:#166534">🎯 Choose a live to load (selection)</a>
+    <span class="mut">Selection-only: pick ONE live from a list and load just its orders — nothing fills in by itself. Customer service can use this too, and rename the live.</span>
+  </div>
   <div id="sessMsg" class="mut" style="margin:0 0 10px"></div>
   <div id="pullMsg" class="mut"></div>
   <div id="orders" class="mut">Loading…</div>
@@ -21586,6 +21720,89 @@ document.getElementById('dvRefresh').onclick=function(){var b=this;b.disabled=tr
 </body></html>"""
     return (html.replace("__NAVBAR__",nav).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
                 .replace("var IS_STAGING=false","var IS_STAGING="+("true" if IS_STAGING else "false")))
+
+@app.route("/tiktok/lives")
+@req_role("admin","cs")
+def tiktok_lives_page():
+    """Selection-only TikTok screen for customer service: list recent LIVE sessions, pick one,
+    pull just that live's orders into the warehouse, and (optionally) give the live a name.
+    Nothing auto-fills — the API only ever loads a live a person chose here."""
+    nav=_navbar("tiktok")
+    html="""<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>TikTok — choose a live</title>
+__NAVBAR_CSS__
+<style>
+body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,sans-serif;background:#f6f7fb;color:#1a2130}
+.wrap{max-width:860px;margin:0 auto;padding:20px 16px 80px}
+h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bottom:18px}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:16px 18px;margin-bottom:14px;box-shadow:0 2px 8px rgba(20,27,38,.04)}
+.btn{display:inline-block;background:linear-gradient(135deg,#ff0050,#ee1d52);color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:800;cursor:pointer;text-decoration:none}
+.btn.g{background:#eef2ff;color:#4338ca}
+.btn:disabled{opacity:.5;cursor:default}
+.live{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #f0f1f4;flex-wrap:wrap}
+.live:last-child{border-bottom:none}
+.nm{font-weight:800;font-size:15px}
+.meta{color:#6b7280;font-size:12px}
+.pin{background:#dcfce7;color:#166534;border-radius:999px;padding:2px 8px;font-size:11px;font-weight:700}
+input.rn{padding:8px 10px;border:1px solid #d1d5db;border-radius:9px;font-size:13px;min-width:160px}
+.mut{color:#9aa1ab;font-size:13px}
+.grow{flex:1;min-width:180px}
+</style></head><body>__NAVBAR__
+<div class="wrap">
+<h1>🎬 Choose a live to load</h1>
+<div class="sub">Pick the live whose orders you want in the system. Only the live you choose is loaded — nothing comes in on its own. You can also give the live a clearer name.</div>
+<div class="card">
+  <div class="live" style="border:none;padding-top:0">
+    <div class="grow"><label class="meta">Look back</label><br>
+      <select id="days" class="rn"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="45" selected>Last 45 days</option></select></div>
+    <button id="refresh" class="btn g">↻ Refresh list</button>
+  </div>
+  <div id="msg" class="mut" style="margin:8px 0"></div>
+  <div id="list" class="mut">Loading lives…</div>
+</div>
+<div class="mut">Need the full admin controls? <a href="/admin/tiktok">TikTok Shop settings →</a></div>
+</div>
+<script>
+function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+var LIST=document.getElementById('list'),MSG=document.getElementById('msg');
+function load(){
+  LIST.innerHTML='Loading lives…';MSG.textContent='';
+  var days=document.getElementById('days').value;
+  fetch('/api/tiktok/rooms?days='+days).then(function(r){return r.json();}).then(function(d){
+    if(!d.ok){LIST.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'Could not load')+'</span>';return;}
+    if(!d.rooms||!d.rooms.length){LIST.innerHTML='<span class="mut">No lives found in this window.</span>';return;}
+    LIST.innerHTML=d.rooms.map(function(r){
+      return '<div class="live" data-room="'+esc(r.room_id)+'">'+
+        '<div class="grow"><div class="nm">'+esc(r.name)+(r.named?' <span class="pin">named</span>':'')+'</div>'+
+        '<div class="meta">'+esc(r.when||'')+' · '+(r.orders||0)+' order(s)</div></div>'+
+        '<input class="rn" placeholder="Rename this live (optional)" value="'+(r.named?esc(r.name):'')+'">'+
+        '<button class="btn pull">⤓ Load this live</button></div>';
+    }).join('');
+    Array.prototype.forEach.call(LIST.querySelectorAll('.pull'),function(btn){
+      btn.onclick=function(){
+        var row=btn.closest('.live');var room=row.getAttribute('data-room');
+        var name=row.querySelector('.rn').value.trim();
+        btn.disabled=true;var old=btn.textContent;btn.textContent='Loading…';MSG.textContent='';
+        var body={room_id:room,days:parseInt(document.getElementById('days').value,10)||45};
+        if(name)body.custom_name=name;
+        fetch('/api/tiktok/pull-live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+         .then(function(r){return r.json();}).then(function(d){
+           btn.disabled=false;btn.textContent=old;
+           if(!d.ok){MSG.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'failed')+'</span>';return;}
+           var shw=(d.shows&&d.shows.length)?(' → '+d.shows.map(esc).join(', ')):'';
+           MSG.innerHTML='<span style="color:#166534">✓ Loaded '+(d.loaded||0)+' order(s) from this live'+shw+'.</span>';
+           load();
+         }).catch(function(){btn.disabled=false;btn.textContent=old;MSG.innerHTML='<span style="color:#b91c1c">Network error</span>';});
+      };
+    });
+  }).catch(function(){LIST.innerHTML='<span style="color:#b91c1c">Network error</span>';});
+}
+document.getElementById('refresh').onclick=load;
+document.getElementById('days').onchange=load;
+load();
+</script>
+</body></html>"""
+    return html.replace("__NAVBAR__",nav).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
 
 @app.route("/admin/tiktok/routing")
 @req_role("admin")
