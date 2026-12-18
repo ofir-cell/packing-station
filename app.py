@@ -18405,6 +18405,158 @@ def api_whatnot_probe():
                           "label+address need Whatnot customer-data approval")
     return jsonify(report)
 
+# ── Whatnot Seller API (Phase 1: read-only ingestion layer) ──────────────────────
+# Pull a live's orders + products from the API so the floor can pick them WITHOUT a CSV.
+# All read-only here — no DB writes, no stock, no money. Materialization (building shipments)
+# is a separate phase that reuses these helpers. The token has NO buyer/address/label-document
+# access (see the probe), so these return pickable content + status + ship-by only.
+_WN_PAGE_PAUSE = float(os.environ.get("WHATNOT_PAGE_PAUSE", "0.55"))   # ~2 req/s rate limit
+
+def _wn_rows(data):
+    """Pull the row list out of a Seller API list response ({data:[...]} envelope or bare array)."""
+    if isinstance(data, list): return data
+    if isinstance(data, dict):
+        for k in ("data", "orders", "shipments", "results", "items", "shows"):
+            v = data.get(k)
+            if isinstance(v, list): return v
+    return []
+
+def _wn_next_cursor(data):
+    if isinstance(data, dict):
+        return data.get("next_cursor") or (data.get("paging") or {}).get("next_cursor") or ""
+    return ""
+
+def _wn_list(path, params=None, max_pages=80, stop=None):
+    """Paginate a Seller API list endpoint newest-first. `stop(row)` → True ends pagination
+    early (rows are newest-first, so once we pass the window we can stop). Returns (rows, err).
+    Paces calls for the 2 req/s limit; _wn_request already retries 429/5xx."""
+    rows = []; cursor = ""; pages = 0
+    while pages < max_pages:
+        p = dict(params or {})
+        if cursor: p["cursor"] = cursor
+        sc, body = _wn_request("GET", path, params=p)
+        if sc in (401, 403): return rows, "Token rejected (%d) — check scopes." % sc
+        if sc and sc >= 400: return rows, (isinstance(body, dict) and body.get("error")) or ("HTTP %d" % sc)
+        if sc == 0: return (rows if rows else []), (isinstance(body, dict) and body.get("error")) or "network error"
+        batch = _wn_rows(body)
+        for r in batch:
+            if stop and stop(r):
+                return rows, None          # this row is past the window — drop it and stop
+            rows.append(r)
+        cursor = _wn_next_cursor(body)
+        pages += 1
+        if not cursor or not batch: break
+        time.sleep(_WN_PAGE_PAUSE)
+    return rows, None
+
+def _wn_get_show(show_id):
+    """One live's metadata: {id,title,status,start,end}. None on failure."""
+    sc, body = _wn_request("GET", "/shows/%s" % show_id)
+    if sc != 200 or not isinstance(body, dict): return None
+    return {"show_id": body.get("id") or show_id, "title": (body.get("title") or "").strip(),
+            "status": body.get("status") or "", "start": body.get("scheduled_start_at") or "",
+            "end": body.get("ended_at") or ""}
+
+def _wn_norm_order(o):
+    """Normalize one Order object (no PII in it — buyer is null at our scope)."""
+    if not isinstance(o, dict): return None
+    amt = ((o.get("amounts") or {}).get("total") or {}).get("amount")
+    try: total = float(amt) if amt not in (None, "") else 0.0
+    except Exception: total = 0.0
+    return {"order_id": str(o.get("id") or ""), "show_id": o.get("show_id") or "",
+            "status": o.get("status") or "", "transaction_type": o.get("transaction_type") or "",
+            "total": total, "cancelled_at": o.get("cancelled_at"),
+            "failure_reason": o.get("failure_reason"), "created_at": o.get("created_at") or ""}
+
+def _wn_norm_item(it):
+    """Normalize one order item → pickable line. seller SKU is usually null for live auction items."""
+    if not isinstance(it, dict): return None
+    pi = it.get("purchased_item") or {}
+    return {"item_id": str(it.get("id") or ""), "order_id": str(it.get("order_id") or ""),
+            "product_id": str(it.get("product_id") or ""), "variant_id": it.get("variant_id") or "",
+            "title": (pi.get("title") or "").strip(),
+            "sku": (pi.get("sku") or it.get("product_external_id") or "") or "",
+            "qty": int(it.get("quantity") or 1), "shipment_id": str(it.get("shipment_id") or "")}
+
+def _wn_order_items(order_id):
+    """Every pickable line of one order. Returns (items, err)."""
+    rows, err = _wn_list("/orders/%s/items" % order_id, max_pages=20)
+    return [x for x in (_wn_norm_item(r) for r in rows) if x], err
+
+def _wn_norm_shipment(s):
+    """Normalize a shipment → includes whether Whatnot has made the label yet (label_ready).
+    A live pulled before labels exist has status 'created' + null tracking → label_ready False."""
+    if not isinstance(s, dict): return None
+    trk = s.get("tracking") or {}
+    code = trk.get("tracking_code") or trk.get("last_mile_tracking_code") or ""
+    st = s.get("status") or ""
+    return {"shipment_id": str(s.get("id") or ""), "status": st,
+            "carrier": trk.get("carrier") or "", "service": trk.get("service") or "",
+            "tracking_code": code, "dropoff_due": s.get("dropoff_due") or "",
+            "hazmat": (s.get("hazardous_material") or "") not in ("", "not_hazardous"),
+            "label_ready": bool(code) or st not in ("", "created")}
+
+def _wn_shipment(shipment_id):
+    sc, body = _wn_request("GET", "/shipments/%s" % shipment_id)
+    if sc != 200: return None
+    return _wn_norm_shipment(body)
+
+def _wn_orders_for_show(show_id, since_iso=None, max_pages=80):
+    """All orders of one live, filtered client-side by show_id (the list endpoint has no show
+    filter). Orders come newest-first; once we pass an order older than the show's start we stop,
+    because no earlier order can belong to this live. Returns (orders, err)."""
+    want = str(show_id); got = []
+    floor_iso = since_iso or ""
+    def _stop(r):
+        ca = (r or {}).get("created_at") or ""
+        return bool(floor_iso) and ca and ca < floor_iso
+    rows, err = _wn_list("/orders", params={"limit": 50, "reverse": "true"}, max_pages=max_pages, stop=_stop)
+    for r in rows:
+        n = _wn_norm_order(r)
+        if n and n["show_id"] == want:
+            got.append(n)
+    return got, err
+
+def _wn_collect_show(show_id, with_shipments=False):
+    """READ-ONLY: assemble one live's pickable picture — show meta + orders + each order's items,
+    and label-readiness. No DB writes. This is what the picker/CS screens and the (next phase)
+    materializer both build on. Respects the rate limit via _wn_list's pacing."""
+    show = _wn_get_show(show_id)
+    since = (show or {}).get("start") or None
+    orders, err = _wn_orders_for_show(show_id, since_iso=since)
+    if err and not orders:
+        return {"ok": False, "error": err, "show": show}
+    out_orders = []; ship_cache = {}; labels_pending = 0
+    for o in orders:
+        items, ierr = _wn_order_items(o["order_id"])
+        time.sleep(_WN_PAGE_PAUSE)
+        ship_ids = sorted({it["shipment_id"] for it in items if it["shipment_id"]})
+        label_ready = None
+        if with_shipments and ship_ids:
+            label_ready = True
+            for sid in ship_ids:
+                if sid not in ship_cache:
+                    ship_cache[sid] = _wn_shipment(sid); time.sleep(_WN_PAGE_PAUSE)
+                sh = ship_cache[sid]
+                if not sh or not sh.get("label_ready"): label_ready = False
+            if not label_ready: labels_pending += 1
+        out_orders.append({**o, "items": items, "shipment_ids": ship_ids, "label_ready": label_ready})
+    return {"ok": True, "show": show, "orders": out_orders, "count": len(out_orders),
+            "labels_pending": labels_pending if with_shipments else None}
+
+@app.route("/api/whatnot/show-orders")
+@req_true_admin
+def api_whatnot_show_orders():
+    """READ-ONLY diagnostic (admin): one live's orders + pickable items straight from the Whatnot
+    API, so we can confirm the real content and label-readiness before building materialization.
+    Usage: /api/whatnot/show-orders?show_id=...&shipments=1 . No DB writes."""
+    if not _wn_ready():
+        return jsonify({"ok": False, "error": "WHATNOT_API_TOKEN not set in Railway variables."})
+    show_id = (request.args.get("show_id") or "").strip()
+    if not show_id: return jsonify({"ok": False, "error": "show_id required"})
+    with_ship = request.args.get("shipments") in ("1", "true", "yes")
+    return jsonify(_wn_collect_show(show_id, with_shipments=with_ship))
+
 def _tt_token_exchange(auth_code):
     return _tt_request("GET", TIKTOK_AUTH_BASE+"/api/v2/token/get",
         params={"app_key":TIKTOK_APP_KEY,"app_secret":TIKTOK_APP_SECRET,
