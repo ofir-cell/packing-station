@@ -18308,6 +18308,7 @@ def _tt_request(method, url, params=None, headers=None, body=None, signed=False,
 def _wn_request(method, path, params=None, timeout=15):
     """One Bearer-authed REST call to the Whatnot Seller API. Returns (status_code, json|None).
     Retries 429/5xx a couple of times. The token is never logged. Read-only use only here."""
+    import urllib.request as _ur, urllib.parse as _up, urllib.error as _ue
     tok=_wn_token()
     if not tok: return (0, {"error":"WHATNOT_API_TOKEN not set"})
     url=WHATNOT_API_BASE+("" if path.startswith("/") else "/")+path

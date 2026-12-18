@@ -20,6 +20,30 @@ def _fake_wn(mapping):
     return _req
 
 
+def test_wn_request_builds_url_with_params(appmod, monkeypatch):
+    """Regression: _wn_request used _up/_ur/_ue without importing them → NameError('_up')
+    on every real call (the Phase-0 probe was never exercised in prod). It must build a
+    query string and parse JSON without raising."""
+    import json as _json
+    monkeypatch.setattr(appmod, "_wn_token", lambda: "wn_pat_tk_test")
+
+    class FakeResp:
+        status = 200
+        def read(self): return _json.dumps({"data": [{"id": "s1"}], "next_cursor": ""}).encode()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    seen = {}
+    import urllib.request as _ur
+    def fake_urlopen(req, timeout=15):
+        seen["url"] = req.full_url
+        return FakeResp()
+    monkeypatch.setattr(_ur, "urlopen", fake_urlopen)
+    sc, body = appmod._wn_request("GET", "/shows", params={"status": "ended", "limit": 50})
+    assert sc == 200 and body["data"][0]["id"] == "s1"
+    assert "status=ended" in seen["url"] and "/shows?" in seen["url"]
+
+
 def test_orders_for_show_filters_by_show_and_stops_on_window(appmod, monkeypatch):
     # Newest-first page: two orders in our show, one in another show, one BEFORE the show start.
     orders = {"data": [
