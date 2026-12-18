@@ -18542,6 +18542,7 @@ def _wn_collect_show(show_id, with_shipments=False):
             if not label_ready: labels_pending += 1
         out_orders.append({**o, "items": items, "shipment_ids": ship_ids, "label_ready": label_ready})
     return {"ok": True, "show": show, "orders": out_orders, "count": len(out_orders),
+            "ships": {k: v for k, v in ship_cache.items() if v},
             "labels_pending": labels_pending if with_shipments else None}
 
 @app.route("/api/whatnot/show-orders")
@@ -18556,6 +18557,167 @@ def api_whatnot_show_orders():
     if not show_id: return jsonify({"ok": False, "error": "show_id required"})
     with_ship = request.args.get("shipments") in ("1", "true", "yes")
     return jsonify(_wn_collect_show(show_id, with_shipments=with_ship))
+
+# ── Whatnot Seller API (Phase 2: materialize a live into shipments) ──────────────
+# Turn a collected live (show + orders + items) into the SAME shipments/shipment_items the CSV
+# importer and every screen use — isolated as import_batch='whatnot-api'. Mirrors the TikTok
+# materializer's invariants: never touch a non-API shipment, dedupe against CSV, deduct stock
+# once (preserve picked/depleted markers), never move warehouse progress backwards, giveaways
+# by transaction_type. A live pulled before Whatnot made the label still builds (pickable);
+# tracking/ship-by fill in on a later re-pull. No buyer/address at our token scope.
+_WN_KEEP_LOCAL_STATUS = ("picked", "issue", "packed", "shipped", "cancelled")   # never move progress backwards
+
+def _wn_iso_epoch(iso):
+    try:
+        s = (iso or "").strip().replace("Z", "+00:00")
+        if not s: return 0
+        return int(datetime.fromisoformat(s).timestamp())
+    except Exception:
+        return 0
+
+def _wn_shows_ensure(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS whatnot_shows(
+        show_id TEXT PRIMARY KEY, label TEXT, custom_name TEXT, start_ts INTEGER)""")
+
+def _wn_label_for_show(c, show):
+    """Stable show label. A hand-set custom_name always wins (sticky across re-pull); otherwise
+    the live's real title + its date. Whatnot gives a clean title, unlike TikTok."""
+    _wn_shows_ensure(c)
+    sid = (show or {}).get("show_id") or ""
+    row = c.execute("SELECT custom_name FROM whatnot_shows WHERE show_id=?", (sid,)).fetchone()
+    if row and (row["custom_name"] or ""):
+        return row["custom_name"]
+    title = ((show or {}).get("title") or "").strip() or "Whatnot live"
+    st = _wn_iso_epoch((show or {}).get("start"))
+    return "%s · %s" % (title[:70], _tt_daytime(st)) if st else title[:80]
+
+def _wn_order_in_nonapi(c, oid, tracking=None, pkg=None):
+    """True if this order already lives in a NON-Whatnot-API shipment (a CSV the floor is
+    working, or TikTok) — so the API never creates a duplicate."""
+    if oid and c.execute("""SELECT 1 FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                   WHERE i.order_id=? AND COALESCE(s.import_batch,'')<>'whatnot-api' LIMIT 1""", (oid,)).fetchone():
+        return True
+    if tracking and c.execute("SELECT 1 FROM shipments WHERE tracking_code=? AND COALESCE(import_batch,'')<>'whatnot-api' LIMIT 1",
+                              (tracking,)).fetchone():
+        return True
+    if pkg and c.execute("SELECT 1 FROM shipments WHERE shipment_id=? AND COALESCE(import_batch,'')<>'whatnot-api' LIMIT 1",
+                         (pkg,)).fetchone():
+        return True
+    return False
+
+def _wn_apply_order(c, order, label, ships=None, skus=None, overhead=30):
+    """Create/update shipment(s) for ONE collected Whatnot order. Idempotent. Groups the order's
+    items by Whatnot shipment_id (several orders sharing a shipment_id = a combined package).
+    Returns the number of shipment lines written, or 0 if skipped."""
+    ships = ships or {}
+    oid = str(order.get("order_id") or "")
+    if not oid: return 0
+    st = (order.get("status") or "").lower()
+    ttype = (order.get("transaction_type") or "").lower()
+    if st == "failed":                 # not a real sale; a retried-and-paid one returns as pending on re-pull
+        return 0
+    is_cancelled = (st == "cancelled") or bool(order.get("cancelled_at"))
+    is_gift = (ttype == "giveaway")
+    # Dedupe: never duplicate an order the warehouse already has from CSV/TikTok.
+    if _wn_order_in_nonapi(c, oid):
+        return 0
+    items = [it for it in (order.get("items") or []) if it]
+    if not items: return 0
+    # Group this order's lines by their shipment_id (usually one).
+    groups = {}
+    for it in items:
+        groups.setdefault(str(it.get("shipment_id") or ("WN-" + oid)), []).append(it)
+    written = 0
+    for ship_id, lines in groups.items():
+        _own = c.execute("SELECT COALESCE(import_batch,'') ib, status FROM shipments WHERE shipment_id=?", (ship_id,)).fetchone()
+        if _own and _own["ib"] != "whatnot-api":
+            continue                   # protect a non-API (CSV/TikTok) shipment of the same id
+        shp = ships.get(ship_id) or {}
+        tracking = (shp.get("tracking_code") or "").strip() or None
+        ship_by = _wn_iso_epoch(shp.get("dropoff_due"))
+        wn_status = shp.get("status") or ""
+        created_iso = (order.get("created_at") or "")[:10]
+        if is_cancelled: new_status = "cancelled"
+        elif is_gift: new_status = "giveaway"
+        else: new_status = "pending"
+        ex = c.execute("SELECT status FROM shipments WHERE shipment_id=?", (ship_id,)).fetchone()
+        if ex and ex["status"] in _WN_KEEP_LOCAL_STATUS and not is_cancelled:
+            new_status = ex["status"]   # never move warehouse progress backwards
+        if ex:
+            c.execute("""UPDATE shipments SET tracking_code=COALESCE(?,tracking_code),
+                           platform='whatnot', import_label=COALESCE(import_label,?), status=?,
+                           ship_by=CASE WHEN ?>0 THEN ? ELSE ship_by END,
+                           tt_status=COALESCE(NULLIF(?,''),tt_status)
+                         WHERE shipment_id=?""",
+                      (tracking, label, new_status, ship_by, ship_by, wn_status, ship_id))
+        else:
+            c.execute("""INSERT INTO shipments
+                (shipment_id, tracking_code, show_date, status, platform, import_batch,
+                 import_label, ship_by, tt_status)
+                VALUES (?,?,?,?, 'whatnot', 'whatnot-api', ?,?,?)""",
+                      (ship_id, tracking, created_iso, new_status, label, ship_by, wn_status))
+        # Rebuild ONLY this order's lines in this shipment, preserving floor progress (picked)
+        # and inventory markers (depleted_*) so stock is deducted exactly once on re-pull.
+        prev = {}
+        for pr in c.execute("""SELECT sku, product_name, picked, picked_at, depleted_qty, depleted_sku
+                               FROM shipment_items WHERE shipment_id=? AND order_id=?""", (ship_id, oid)).fetchall():
+            prev[((pr["sku"] or "").strip(), (pr["product_name"] or "").strip())] = pr
+        c.execute("DELETE FROM shipment_items WHERE shipment_id=? AND order_id=?", (ship_id, oid))
+        for it in lines:
+            title = (it.get("title") or "").strip()
+            sku = (it.get("sku") or "").strip() or title     # live items have no SKU → key on title
+            qty = max(1, int(it.get("qty") or 1))
+            w = (skus or {}).get(sku)
+            p = prev.get((sku.strip(), title))
+            item_cancel = 1 if is_cancelled else 0
+            c.execute("""INSERT INTO shipment_items
+                         (shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
+                          created_time, cancelled, cancel_reason, picked, picked_at, depleted_qty, depleted_sku)
+                         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                      (ship_id, oid, sku, title, qty, w, 0, order.get("created_at"),
+                       item_cancel, (order.get("failure_reason") if item_cancel else None),
+                       (p["picked"] if p else 0), (p["picked_at"] if p else None),
+                       (p["depleted_qty"] if p else 0), (p["depleted_sku"] if p else None)))
+        try: _recompute_shipment_weight(c, ship_id, overhead=overhead)
+        except Exception: pass
+        written += 1
+    return written
+
+def _wn_materialize_show(org, show_id, collected=None):
+    """Build one live's shipments from the Whatnot API. Pass `collected` (a _wn_collect_show
+    result) to avoid a network pull — the test path. Returns a result dict (never raises)."""
+    if collected is None:
+        collected = _wn_collect_show(show_id, with_shipments=True)
+    if not collected or not collected.get("ok"):
+        return {"ok": False, "error": (collected or {}).get("error") or "collect failed"}
+    show = collected.get("show") or {"show_id": show_id}
+    orders = collected.get("orders") or []
+    ships = collected.get("ships") or {}
+    sc = sdb(org); loaded = 0; skipped = 0
+    try:
+        try: sc.execute("PRAGMA busy_timeout=60000")
+        except Exception: pass
+        _wn_shows_ensure(sc)
+        label = _wn_label_for_show(sc, show)
+        sc.execute("""INSERT INTO whatnot_shows(show_id,label,start_ts) VALUES(?,?,?)
+                      ON CONFLICT(show_id) DO UPDATE SET label=excluded.label, start_ts=excluded.start_ts""",
+                   ((show or {}).get("show_id") or show_id, label, _wn_iso_epoch((show or {}).get("start"))))
+        skus = {r["sku"]: r["weight_g"] for r in sc.execute("SELECT sku, weight_g FROM sku_weights").fetchall()}
+        _cfg = sc.execute("SELECT packaging_overhead_g FROM weight_config WHERE id=1").fetchone()
+        ovh = _cfg["packaging_overhead_g"] if _cfg else 30
+        for o in orders:
+            try:
+                n = _wn_apply_order(sc, o, label, ships=ships, skus=skus, overhead=ovh)
+                if n: loaded += n
+                else: skipped += 1
+            except Exception as e:
+                skipped += 1; _tt_log("wn apply failed %s: %r" % (o.get("order_id"), e))
+        sc.commit()
+    finally:
+        sc.close()
+    return {"ok": True, "show": label, "show_id": (show or {}).get("show_id") or show_id,
+            "orders": len(orders), "loaded": loaded, "skipped": skipped,
+            "labels_pending": collected.get("labels_pending")}
 
 def _tt_token_exchange(auth_code):
     return _tt_request("GET", TIKTOK_AUTH_BASE+"/api/v2/token/get",
