@@ -5737,7 +5737,7 @@ var T={en:{
  reopenbundle:'🧩 + Bundle',
  wrongshow:'WRONG LIVE',wrongshowsub:'This label is from a different live than the one you picked.',
  wrongshowlabel:"Label's live:",wrongshowsel:'You selected:',wrongshowback:'Back to the live list',
- wrongshowanyway:'Pick it anyway (manager)',whichlive:'Which live are you working on?'
+ wrongshowanyway:'Pick it anyway (manager)',whichlive:'Which live are you working on?',autonext:'✓ All scanned — next order'
 },es:{
  switchpack:'📦 Cambiar a Empaque',logout:'Salir',step1:'Paso 1',whichshow:'¿Qué show estás recolectando?',
  showhelp:'Elige el show del que recolectarás pedidos. Puedes cambiar después si cambias de mesa.',
@@ -5765,7 +5765,7 @@ var T={en:{
  reopenbundle:'🧩 + Bundle',
  wrongshow:'LIVE INCORRECTO',wrongshowsub:'Esta etiqueta es de un live distinto al que elegiste.',
  wrongshowlabel:'Live de la etiqueta:',wrongshowsel:'Elegiste:',wrongshowback:'Volver a la lista de lives',
- wrongshowanyway:'Recolectar de todos modos (gerente)',whichlive:'¿En qué live estás trabajando?'
+ wrongshowanyway:'Recolectar de todos modos (gerente)',whichlive:'¿En qué live estás trabajando?',autonext:'✓ Todo escaneado — siguiente pedido'
 }};
 function t(k){return (T[LANG]&&T[LANG][k])||T.en[k]||k}
 function toggleLang(){LANG=(LANG==='en'?'es':'en');localStorage.setItem('lang',LANG);location.reload()}
@@ -6263,7 +6263,7 @@ function doScanPick(itemId,code,override){
         if(!d.ok){ sndError(); showToast(d.error||t('notrecognized'),true); var si=document.getElementById('pickScanInput'); if(si)si.focus(); return; }
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it){ it.picked=1; it._skipped=false; it._prod=d.product?{name:d.product.name,in_stock:d.product.in_stock,cost:d.product.cost,auto:d.auto_created}:null; }
-        fixItemId=null; sndCheck(); renderItems();
+        fixItemId=null; sndCheck(); renderItems(); maybeAutoComplete();
      }).catch(function(){ sndError(); showToast(t('lookupfailed'),true); });
 }
 // Re-scan: a product scanned by mistake. Un-pick it, make it the current target; the next scan
@@ -6284,7 +6284,7 @@ function doSkipPick(itemId){
         if(!d.ok){ sndError(); showToast(d.error||'Error',true); return; }
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it){ it.picked=1; it._skipped=true; it._prod=null; }
-        fixItemId=null; sndClick(); renderItems();
+        fixItemId=null; sndClick(); renderItems(); maybeAutoComplete();
      });
 }
 // cycle-74: collect the product PHOTO on the move during picking (no-barcode items). One tap opens
@@ -6319,7 +6319,7 @@ function pkUpload(blob,itemId){
         if(!d.ok){ sndError(); showToast(d.error||'Error',true); return; }
         var it=currentItems.find(function(x){return x.id===itemId});
         if(it){ it.picked=1; it._skipped=true; it._prod=null; it._photo=true; }
-        fixItemId=null; sndClick(); renderItems();   // cycle-87: clear re-scan pin so it advances to the next item
+        fixItemId=null; sndClick(); renderItems(); maybeAutoComplete();   // cycle-87/100: advance, and auto-finish if last
     }).catch(function(){ sndError(); showToast('Upload failed',true); });
 }
 (function(){
@@ -6415,7 +6415,7 @@ function doBundlePhoto(itemId){ _pkBundle=true; doPhotoPick(itemId); }
   var bx=document.getElementById('pickBundleClose'); if(bx)bx.addEventListener('click',function(){ exitBundle(); renderItems(); });
   var bd=document.getElementById('pickBundleDone'); if(bd)bd.addEventListener('click',function(){
     if(!bundleComps.length){ showToast(t('bundleempty'),true); return; }
-    exitBundle(); fixItemId=null; renderItems();
+    exitBundle(); fixItemId=null; renderItems(); maybeAutoComplete();
   });
 })();
 function toggleGiveaway(gid){
@@ -6424,7 +6424,7 @@ function toggleGiveaway(gid){
     var newAdded=!g.added;
     g.added=newAdded;                 // optimistic
     if(newAdded)sndCheck();else sndClick();
-    renderItems();
+    renderItems(); if(newAdded)maybeAutoComplete();   // cycle-100: adding the last giveaway can finish the order
     fetch('/api/giveaway/'+gid+'/mark-added',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({added:newAdded})})
     .then(function(r){return r.json()}).then(function(d){
@@ -6439,6 +6439,20 @@ function refreshMyStats(){
     });
 }
 
+// cycle-100: once every item in the order is scanned, finish it automatically and jump back to the
+// scan screen for the next order — no DONE tap. Held back while re-scanning, while a bundle is open,
+// or while a giveaway still needs adding, so nothing is skipped.
+var _autoCompleting=false;
+function maybeAutoComplete(){
+    if(_autoCompleting || !currentDetail) return;
+    if(fixItemId!=null || bundleItemId!=null) return;
+    var active=currentItems.filter(function(i){return !i.cancelled});
+    if(!active.length || active.some(function(i){return !i.picked})) return;
+    if((currentGiveaways||[]).some(function(g){return !g.added})) return;
+    _autoCompleting=true;
+    showToast(t('autonext')||'✓ All scanned — next order',true);
+    setTimeout(function(){ _autoCompleting=false; completePick(); }, 650);
+}
 function completePick(){
     if(!currentDetail)return;
     var active=currentItems.filter(function(i){return !i.cancelled});
