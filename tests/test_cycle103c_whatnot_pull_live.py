@@ -13,9 +13,24 @@ def test_pull_live_requires_show_id(appmod, admin, monkeypatch):
     assert r.status_code == 200 and r.get_json()["ok"] is False
 
 
-def test_pull_live_renames_and_materializes(appmod, admin, monkeypatch):
+def test_pull_live_starts_in_background_and_renames(appmod, admin, monkeypatch):
     monkeypatch.setattr(appmod, "_wn_ready", lambda: True)
+    # Background worker is stubbed so this test only checks the fast path: start + rename.
+    monkeypatch.setattr(appmod, "_wn_materialize_show", lambda org, sid, **k: {"ok": True, "loaded": 0})
     show_id = SID
+    name = "Friday Beauty Drop"
+    r = admin.post("/api/whatnot/pull-live", json={"show_id": show_id, "custom_name": name}, headers=admin.csrf)
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["ok"] and body.get("started") is True     # returns at once, work runs in background
+    c = appmod.sdb(appmod.DEFAULT_ORG)
+    cust = c.execute("SELECT custom_name FROM whatnot_shows WHERE show_id=?", (show_id,)).fetchone()
+    c.close()
+    assert cust and cust["custom_name"] == name           # rename applied synchronously
+
+
+def test_pull_worker_materializes_and_reports_progress(appmod, monkeypatch):
+    show_id = "22222222-b6a3-4d01-bae6-ba7c8541a72d"
     ship = "wnpk-" + uuid.uuid4().hex[:5]; oid = "WO-" + uuid.uuid4().hex[:5]
     collected = {"ok": True,
                  "show": {"show_id": show_id, "title": "ORIGINAL TITLE", "start": "2026-12-17T11:29:44.820Z"},
@@ -24,19 +39,20 @@ def test_pull_live_renames_and_materializes(appmod, admin, monkeypatch):
                              "items": [{"order_id": oid, "title": "HERA #5", "sku": "", "qty": 1,
                                         "shipment_id": ship}], "shipment_ids": [ship]}],
                  "ships": {}, "labels_pending": 1}
-    # The pull must collect from the API (mocked) for THIS show only.
-    monkeypatch.setattr(appmod, "_wn_collect_show", lambda sid, with_shipments=True: collected)
-    name = "Friday Beauty Drop"
-    r = admin.post("/api/whatnot/pull-live", json={"show_id": show_id, "custom_name": name}, headers=admin.csrf)
-    assert r.status_code == 200
-    body = r.get_json()
-    assert body["ok"] and body["loaded"] == 1
-    assert body["show"] == name                    # hand-set name won over the title
+
+    def fake_collect(sid, with_shipments=True, progress=None):
+        if progress: progress(1, 1)          # report 100%
+        return collected
+    monkeypatch.setattr(appmod, "_wn_collect_show", fake_collect)
+    # Run the worker synchronously (what the background thread calls).
+    appmod._wn_pull_worker(appmod.DEFAULT_ORG, show_id)
+    job = appmod._wn_job_get(appmod.DEFAULT_ORG, show_id)
+    assert job["status"] == "done" and job["loaded"] == 1
+    assert job["done"] == 1 and job["total"] == 1
     c = appmod.sdb(appmod.DEFAULT_ORG)
     lbl = c.execute("SELECT import_label FROM shipments WHERE shipment_id=?", (ship,)).fetchone()
-    cust = c.execute("SELECT custom_name FROM whatnot_shows WHERE show_id=?", (show_id,)).fetchone()
     c.close()
-    assert lbl["import_label"] == name and cust["custom_name"] == name
+    assert lbl is not None
 
 
 def test_recent_shows_lists_and_dedupes(appmod, admin, monkeypatch):

@@ -18519,17 +18519,23 @@ def _wn_orders_for_show(show_id, since_iso=None, max_pages=80):
             got.append(n)
     return got, err
 
-def _wn_collect_show(show_id, with_shipments=False):
+def _wn_collect_show(show_id, with_shipments=False, progress=None):
     """READ-ONLY: assemble one live's pickable picture — show meta + orders + each order's items,
     and label-readiness. No DB writes. This is what the picker/CS screens and the (next phase)
-    materializer both build on. Respects the rate limit via _wn_list's pacing."""
+    materializer both build on. Respects the rate limit via _wn_list's pacing.
+    progress(done, total) is called as each order is processed, so a background pull can report
+    a percentage."""
     show = _wn_get_show(show_id)
     since = (show or {}).get("start") or None
     orders, err = _wn_orders_for_show(show_id, since_iso=since)
     if err and not orders:
         return {"ok": False, "error": err, "show": show}
+    total = len(orders)
+    if progress:
+        try: progress(0, total)
+        except Exception: pass
     out_orders = []; ship_cache = {}; labels_pending = 0
-    for o in orders:
+    for i, o in enumerate(orders):
         items, ierr = _wn_order_items(o["order_id"])
         time.sleep(_WN_PAGE_PAUSE)
         ship_ids = sorted({it["shipment_id"] for it in items if it["shipment_id"]})
@@ -18543,6 +18549,9 @@ def _wn_collect_show(show_id, with_shipments=False):
                 if not sh or not sh.get("label_ready"): label_ready = False
             if not label_ready: labels_pending += 1
         out_orders.append({**o, "items": items, "shipment_ids": ship_ids, "label_ready": label_ready})
+        if progress and (i + 1 == total or (i + 1) % 3 == 0):
+            try: progress(i + 1, total)
+            except Exception: pass
     return {"ok": True, "show": show, "orders": out_orders, "count": len(out_orders),
             "ships": {k: v for k, v in ship_cache.items() if v},
             "labels_pending": labels_pending if with_shipments else None}
@@ -18685,11 +18694,12 @@ def _wn_apply_order(c, order, label, ships=None, skus=None, overhead=30):
         written += 1
     return written
 
-def _wn_materialize_show(org, show_id, collected=None):
+def _wn_materialize_show(org, show_id, collected=None, progress=None):
     """Build one live's shipments from the Whatnot API. Pass `collected` (a _wn_collect_show
-    result) to avoid a network pull — the test path. Returns a result dict (never raises)."""
+    result) to avoid a network pull — the test path. `progress(done,total)` is forwarded to the
+    collect so a background pull can report a percentage. Returns a result dict (never raises)."""
     if collected is None:
-        collected = _wn_collect_show(show_id, with_shipments=True)
+        collected = _wn_collect_show(show_id, with_shipments=True, progress=progress)
     if not collected or not collected.get("ok"):
         return {"ok": False, "error": (collected or {}).get("error") or "collect failed"}
     show = collected.get("show") or {"show_id": show_id}
@@ -18790,12 +18800,75 @@ def api_whatnot_shows():
     shows, err = _wn_recent_shows()
     return jsonify({"ok": not (err and not shows), "error": err, "shows": shows})
 
+def _wn_jobs_ensure(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS whatnot_pull_jobs(
+        show_id TEXT PRIMARY KEY, status TEXT, label TEXT, loaded INTEGER DEFAULT 0,
+        orders INTEGER DEFAULT 0, labels_pending INTEGER, error TEXT,
+        done INTEGER DEFAULT 0, total INTEGER DEFAULT 0,
+        started_at TEXT, updated_at TEXT)""")
+    for _name, _ddl in (("done", "done INTEGER DEFAULT 0"), ("total", "total INTEGER DEFAULT 0")):
+        try: c.execute("ALTER TABLE whatnot_pull_jobs ADD COLUMN " + _ddl)
+        except Exception: pass
+
+def _wn_job_get(org, show_id):
+    c = sdb(org)
+    try:
+        _wn_jobs_ensure(c)
+        r = c.execute("SELECT * FROM whatnot_pull_jobs WHERE show_id=?", (str(show_id),)).fetchone()
+        return dict(r) if r else None
+    finally:
+        c.close()
+
+def _wn_pull_worker(org, show_id):
+    """Background: pull ONE live and materialize it. A full live over Whatnot's 2 req/s API takes
+    far longer than a web request allows (a 44s client timeout was seen), so the request returns
+    at once and this runs the work, writing progress/result to whatnot_pull_jobs. Idempotent —
+    a re-run never double-counts stock or moves progress backwards."""
+    now = datetime.now().isoformat(timespec="seconds")
+    try:
+        ic = sdb(org); _wn_jobs_ensure(ic)
+        ic.execute("""INSERT INTO whatnot_pull_jobs(show_id,status,started_at,updated_at)
+                      VALUES(?,'running',?,?) ON CONFLICT(show_id) DO NOTHING""", (str(show_id), now, now))
+        ic.commit(); ic.close()
+    except Exception: pass
+    def _progress(done, total):
+        try:
+            pc = sdb(org); _wn_jobs_ensure(pc)
+            pc.execute("UPDATE whatnot_pull_jobs SET done=?, total=?, updated_at=? WHERE show_id=?",
+                       (int(done), int(total), datetime.now().isoformat(timespec="seconds"), str(show_id)))
+            pc.commit(); pc.close()
+        except Exception: pass
+    try:
+        res = _wn_materialize_show(org, show_id, progress=_progress)
+        c = sdb(org)
+        try:
+            _wn_jobs_ensure(c)
+            if res.get("ok"):
+                c.execute("""UPDATE whatnot_pull_jobs SET status='done', label=?, loaded=?, orders=?,
+                               labels_pending=?, error=NULL, updated_at=? WHERE show_id=?""",
+                          (res.get("show"), res.get("loaded") or 0, res.get("orders") or 0,
+                           res.get("labels_pending"), now, str(show_id)))
+            else:
+                c.execute("UPDATE whatnot_pull_jobs SET status='error', error=?, updated_at=? WHERE show_id=?",
+                          ((res.get("error") or "failed")[:300], now, str(show_id)))
+            c.commit()
+        finally:
+            c.close()
+    except Exception as e:
+        _tt_log("whatnot pull worker failed %s: %r" % (show_id, e))
+        try:
+            c = sdb(org); _wn_jobs_ensure(c)
+            c.execute("UPDATE whatnot_pull_jobs SET status='error', error=?, updated_at=? WHERE show_id=?",
+                      (str(e)[:300], now, str(show_id))); c.commit(); c.close()
+        except Exception: pass
+
 @app.route("/api/whatnot/pull-live", methods=["POST"])
 @req_role("admin", "cs")
 def api_whatnot_pull_live():
     """Selection-only pull for ONE Whatnot live: CS picks a show and we bring in just its orders
-    — the API never auto-fills the warehouse. Optional custom_name renames the live (sticky).
-    Keeps the CSV path as backup; dedupes against anything already imported."""
+    — the API never auto-fills the warehouse. Runs in the BACKGROUND (a full live is slower than
+    one web request at Whatnot's 2 req/s) and returns at once; the screen polls pull-status.
+    Optional custom_name renames the live (sticky). CSV stays as backup; dedupes on re-pull."""
     if not _wn_ready():
         return jsonify({"ok": False, "error": "WHATNOT_API_TOKEN not set in Railway variables."})
     org = current_org() or DEFAULT_ORG
@@ -18806,7 +18879,45 @@ def api_whatnot_pull_live():
     if name:
         try: _wn_show_set_name(org, show_id, name)
         except Exception as e: _tt_log("whatnot pull-live rename failed: %r" % e)
-    return jsonify(_wn_materialize_show(org, show_id))
+    now = datetime.now().isoformat(timespec="seconds")
+    c = sdb(org)
+    try:
+        _wn_jobs_ensure(c)
+        ex = c.execute("SELECT status, started_at FROM whatnot_pull_jobs WHERE show_id=?", (show_id,)).fetchone()
+        if ex and ex["status"] == "running":
+            # Guard against a stuck job: only block if it started recently.
+            fresh = True
+            try: fresh = (datetime.now() - datetime.fromisoformat(ex["started_at"])).total_seconds() < 1800
+            except Exception: fresh = True
+            if fresh:
+                c.close(); return jsonify({"ok": True, "started": False, "running": True})
+        c.execute("""INSERT INTO whatnot_pull_jobs(show_id,status,loaded,orders,error,started_at,updated_at)
+                     VALUES(?,?,0,0,NULL,?,?)
+                     ON CONFLICT(show_id) DO UPDATE SET status='running', loaded=0, orders=0,
+                       error=NULL, started_at=excluded.started_at, updated_at=excluded.updated_at""",
+                  (show_id, "running", now, now))
+        c.commit()
+    finally:
+        c.close()
+    threading.Thread(target=_wn_pull_worker, args=(org, show_id), daemon=True,
+                     name="wn-pull-%s" % show_id[:8]).start()
+    return jsonify({"ok": True, "started": True})
+
+@app.route("/api/whatnot/pull-status")
+@req_role("admin", "cs")
+def api_whatnot_pull_status():
+    """Progress of a background live-pull (see pull-live). Returns the job row or {status:'none'}."""
+    org = current_org() or DEFAULT_ORG
+    show_id = (request.args.get("show_id") or "").strip()
+    if not show_id: return jsonify({"ok": False, "error": "show_id required"})
+    job = _wn_job_get(org, show_id)
+    if not job: return jsonify({"ok": True, "status": "none"})
+    done = job.get("done") or 0; total = job.get("total") or 0
+    pct = 100 if job.get("status") == "done" else (int(done * 100 / total) if total else 0)
+    return jsonify({"ok": True, "status": job.get("status"), "label": job.get("label"),
+                    "loaded": job.get("loaded"), "orders": job.get("orders"),
+                    "done": done, "total": total, "percent": pct,
+                    "labels_pending": job.get("labels_pending"), "error": job.get("error")})
 
 @app.route("/whatnot/lives")
 @req_role("admin", "cs")
@@ -18861,15 +18972,30 @@ function load(){
     Array.prototype.forEach.call(LIST.querySelectorAll('.pull'),function(btn){
       btn.onclick=function(){
         var row=btn.closest('.live');var show=row.getAttribute('data-show');var name=row.querySelector('.rn').value.trim();
-        btn.disabled=true;var old=btn.textContent;btn.textContent='Loading…';MSG.textContent='';
+        btn.disabled=true;var old=btn.textContent;btn.textContent='Starting…';MSG.textContent='';
         var body={show_id:show};if(name)body.custom_name=name;
+        function poll(){
+          fetch('/api/whatnot/pull-status?show_id='+encodeURIComponent(show)).then(function(r){return r.json();}).then(function(s){
+            if(s.status==='running'){
+              var pct=(s.percent!=null?s.percent:0);
+              btn.textContent='Loading… '+pct+'%';
+              MSG.innerHTML='<span class="mut">Pulling from Whatnot (2/sec limit) — '+(s.done||0)+'/'+(s.total||0)+' orders, '+pct+'%…</span>';
+              setTimeout(poll,2500);return;
+            }
+            btn.disabled=false;btn.textContent=old;
+            if(s.status==='done'){
+              var pend=(s.labels_pending?(' · '+s.labels_pending+' awaiting a Whatnot label'):'');
+              MSG.innerHTML='<span style="color:#166534">✓ Loaded '+(s.loaded||0)+' order line(s) into “'+esc(s.label||'')+'”'+pend+'.</span>';
+              load();
+            } else if(s.status==='error'){
+              MSG.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(s.error||'failed')+'</span>';
+            } else { setTimeout(poll,2500); }
+          }).catch(function(){setTimeout(poll,3500);});
+        }
         fetch('/api/whatnot/pull-live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
          .then(function(r){return r.json();}).then(function(d){
-           btn.disabled=false;btn.textContent=old;
-           if(!d.ok){MSG.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'failed')+'</span>';return;}
-           var pend=(d.labels_pending?(' · '+d.labels_pending+' awaiting a Whatnot label'):'');
-           MSG.innerHTML='<span style="color:#166534">✓ Loaded '+(d.loaded||0)+' order line(s) into “'+esc(d.show||'')+'”'+pend+'.</span>';
-           load();
+           if(!d.ok){btn.disabled=false;btn.textContent=old;MSG.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'failed')+'</span>';return;}
+           btn.textContent='Loading… 0%';poll();
          }).catch(function(){btn.disabled=false;btn.textContent=old;MSG.innerHTML='<span style="color:#b91c1c">Network error</span>';});
       };
     });
