@@ -7,7 +7,7 @@ All tests feed a pre-collected dict, so no network.
 """
 import uuid
 
-SHOW = {"show_id": "30beb00b-b6a3-4d01-bae6-ba7c8541a72d",
+SHOW = {"show_id": "11111111-b6a3-4d01-bae6-ba7c8541a72d",   # distinct from other test files (shared DB)
         "title": "FREE SHIPPING THURSDAY", "status": "ended",
         "start": "2026-12-17T11:29:44.820Z", "end": "2026-12-18T05:12:10.850Z"}
 
