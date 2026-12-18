@@ -8656,6 +8656,7 @@ PAGES = [
     ("shows","/admin/shows","Shows & orders","Live & orders"),
     ("combine","/admin/combine","Combine & Labels","Live & orders"),
     ("tiktok","/admin/tiktok","TikTok Shop","Live & orders"),
+    ("whatnotlive","/whatnot/lives","Whatnot — load a live","Live & orders"),
     ("shipments","/admin/shipments","Shipments","Fulfillment"),
     ("shipstatus","/shipping-status","Shipment Health","Fulfillment"),
     ("track","/admin/track","Track","Fulfillment"),
@@ -18718,6 +18719,165 @@ def _wn_materialize_show(org, show_id, collected=None):
     return {"ok": True, "show": label, "show_id": (show or {}).get("show_id") or show_id,
             "orders": len(orders), "loaded": loaded, "skipped": skipped,
             "labels_pending": collected.get("labels_pending")}
+
+# ── Whatnot Seller API (Phase 3: CS selection screen — pick a live to load) ──────
+def _wn_recent_shows(limit=40):
+    """List recent LIVE sessions for the CS picker: live now, just stopped, and ended — newest
+    first, with the hand-set name (if any) winning over the title. Read-only; no DB writes
+    beyond reading the sticky-name table. Returns (shows, err)."""
+    out = []; err = None; seen = set()
+    for status in ("live", "stopped", "ended"):
+        rows, e = _wn_list("/shows", params={"status": status, "limit": 50, "reverse": "true"}, max_pages=2)
+        if e and not rows: err = e
+        for r in rows or []:
+            sid = r.get("id") or ""
+            if not sid or sid in seen: continue
+            seen.add(sid)
+            out.append({"show_id": sid, "title": (r.get("title") or "").strip(),
+                        "status": r.get("status") or status,
+                        "start": r.get("scheduled_start_at") or "", "end": r.get("ended_at") or ""})
+    # Sticky custom names + already-loaded?  (read from this org's data)
+    try:
+        sc = sdb(current_org() or DEFAULT_ORG)
+        _wn_shows_ensure(sc)
+        customs = {x["show_id"]: x["custom_name"] for x in
+                   sc.execute("SELECT show_id, custom_name FROM whatnot_shows WHERE COALESCE(custom_name,'')<>''").fetchall()}
+        loaded = {x["import_label"] for x in
+                  sc.execute("SELECT DISTINCT import_label FROM shipments WHERE import_batch='whatnot-api'").fetchall()}
+        labels = {x["show_id"]: x["label"] for x in sc.execute("SELECT show_id, label FROM whatnot_shows").fetchall()}
+        sc.close()
+    except Exception:
+        customs = {}; loaded = set(); labels = {}
+    for s in out:
+        s["named"] = s["show_id"] in customs
+        if s["named"]: s["name"] = customs[s["show_id"]]
+        else: s["name"] = s["title"] or ("Whatnot live " + s["show_id"][:8])
+        s["loaded"] = labels.get(s["show_id"]) in loaded if labels.get(s["show_id"]) else False
+    def _key(s):
+        return s.get("end") or s.get("start") or ""
+    out.sort(key=_key, reverse=True)
+    return out[:limit], err
+
+def _wn_show_set_name(org, show_id, name):
+    """Sticky hand-chosen name for a Whatnot live (wins across re-pull); relabels any shipments
+    already under this show's current label."""
+    name = (name or "").strip()[:90]
+    if not show_id or not name: return
+    c = sdb(org)
+    try:
+        _wn_shows_ensure(c)
+        row = c.execute("SELECT label FROM whatnot_shows WHERE show_id=?", (str(show_id),)).fetchone()
+        old = row["label"] if row else None
+        if row:
+            c.execute("UPDATE whatnot_shows SET custom_name=?, label=? WHERE show_id=?", (name, name, str(show_id)))
+        else:
+            c.execute("INSERT INTO whatnot_shows(show_id,label,custom_name) VALUES(?,?,?)", (str(show_id), name, name))
+        if old and old != name:
+            for tbl in ("shipments", "show_state", "cleanup_state", "show_product_map", "live_sales", "live_reconcile"):
+                try: c.execute("UPDATE %s SET import_label=? WHERE import_label=?" % tbl, (name, old))
+                except Exception: pass
+        c.commit()
+    finally:
+        c.close()
+
+@app.route("/api/whatnot/shows")
+@req_role("admin", "cs")
+def api_whatnot_shows():
+    """Recent Whatnot lives for the CS selection screen (read-only)."""
+    if not _wn_ready():
+        return jsonify({"ok": False, "error": "WHATNOT_API_TOKEN not set in Railway variables."})
+    shows, err = _wn_recent_shows()
+    return jsonify({"ok": not (err and not shows), "error": err, "shows": shows})
+
+@app.route("/api/whatnot/pull-live", methods=["POST"])
+@req_role("admin", "cs")
+def api_whatnot_pull_live():
+    """Selection-only pull for ONE Whatnot live: CS picks a show and we bring in just its orders
+    — the API never auto-fills the warehouse. Optional custom_name renames the live (sticky).
+    Keeps the CSV path as backup; dedupes against anything already imported."""
+    if not _wn_ready():
+        return jsonify({"ok": False, "error": "WHATNOT_API_TOKEN not set in Railway variables."})
+    org = current_org() or DEFAULT_ORG
+    d = request.get_json(silent=True) or {}
+    show_id = str(d.get("show_id") or "").strip()
+    if not show_id: return jsonify({"ok": False, "error": "show_id required"})
+    name = (d.get("custom_name") or "").strip()
+    if name:
+        try: _wn_show_set_name(org, show_id, name)
+        except Exception as e: _tt_log("whatnot pull-live rename failed: %r" % e)
+    return jsonify(_wn_materialize_show(org, show_id))
+
+@app.route("/whatnot/lives")
+@req_role("admin", "cs")
+def whatnot_lives_page():
+    """CS screen: list recent Whatnot lives, pick one to load its orders, rename the live."""
+    nav = _navbar("")
+    html = """<!doctype html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>Whatnot — choose a live</title>
+__NAVBAR_CSS__
+<style>
+body{margin:0;font-family:-apple-system,'Segoe UI',Roboto,sans-serif;background:#f6f7fb;color:#1a2130}
+.wrap{max-width:860px;margin:0 auto;padding:20px 16px 80px}
+h1{font-size:22px;margin:14px 0 4px}.sub{color:#6b7280;font-size:14px;margin-bottom:18px}
+.card{background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:16px 18px;margin-bottom:14px;box-shadow:0 2px 8px rgba(20,27,38,.04)}
+.btn{display:inline-block;background:linear-gradient(135deg,#ffd43b,#f59f00);color:#1a1a1a;border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-weight:800;cursor:pointer;text-decoration:none}
+.btn.g{background:#eef2ff;color:#4338ca}
+.btn:disabled{opacity:.5;cursor:default}
+.live{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #f0f1f4;flex-wrap:wrap}
+.live:last-child{border-bottom:none}
+.nm{font-weight:800;font-size:15px}.meta{color:#6b7280;font-size:12px}
+.pin{border-radius:999px;padding:2px 8px;font-size:11px;font-weight:700}
+.pin.n{background:#e0e7ff;color:#3730a3}.pin.l{background:#dcfce7;color:#166534}.pin.s{background:#fee2e2;color:#991b1b}
+input.rn{padding:8px 10px;border:1px solid #d1d5db;border-radius:9px;font-size:13px;min-width:160px}
+.mut{color:#9aa1ab;font-size:13px}.grow{flex:1;min-width:180px}
+</style></head><body>__NAVBAR__
+<div class="wrap">
+<h1>🎬 Choose a Whatnot live to load</h1>
+<div class="sub">Pick the live whose orders you want in the system. Only the live you choose is loaded — nothing comes in on its own. You can also give the live a clearer name.</div>
+<div class="card">
+  <div class="live" style="border:none;padding-top:0"><div class="grow mut" id="hint">Loading lives…</div>
+    <button id="refresh" class="btn g">↻ Refresh</button></div>
+  <div id="msg" class="mut" style="margin:8px 0"></div>
+  <div id="list"></div>
+</div>
+</div>
+<script>
+function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+var LIST=document.getElementById('list'),MSG=document.getElementById('msg'),HINT=document.getElementById('hint');
+function load(){
+  LIST.innerHTML='';HINT.textContent='Loading lives…';MSG.textContent='';
+  fetch('/api/whatnot/shows').then(function(r){return r.json();}).then(function(d){
+    if(!d.ok&&(!d.shows||!d.shows.length)){HINT.textContent='';LIST.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'Could not load')+'</span>';return;}
+    HINT.textContent=(d.shows||[]).length+' recent live(s)';
+    LIST.innerHTML=(d.shows||[]).map(function(s){
+      var tags=(s.named?'<span class="pin n">named</span> ':'')+(s.status==='live'?'<span class="pin l">LIVE</span> ':'')+(s.loaded?'<span class="pin l">loaded</span> ':'');
+      return '<div class="live" data-show="'+esc(s.show_id)+'">'+
+        '<div class="grow"><div class="nm">'+tags+esc(s.name)+'</div>'+
+        '<div class="meta">'+esc((s.end||s.start||'').slice(0,10))+' · '+esc(s.status)+'</div></div>'+
+        '<input class="rn" placeholder="Rename this live (optional)" value="'+(s.named?esc(s.name):'')+'">'+
+        '<button class="btn pull">⤓ Load this live</button></div>';
+    }).join('');
+    Array.prototype.forEach.call(LIST.querySelectorAll('.pull'),function(btn){
+      btn.onclick=function(){
+        var row=btn.closest('.live');var show=row.getAttribute('data-show');var name=row.querySelector('.rn').value.trim();
+        btn.disabled=true;var old=btn.textContent;btn.textContent='Loading…';MSG.textContent='';
+        var body={show_id:show};if(name)body.custom_name=name;
+        fetch('/api/whatnot/pull-live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+         .then(function(r){return r.json();}).then(function(d){
+           btn.disabled=false;btn.textContent=old;
+           if(!d.ok){MSG.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'failed')+'</span>';return;}
+           var pend=(d.labels_pending?(' · '+d.labels_pending+' awaiting a Whatnot label'):'');
+           MSG.innerHTML='<span style="color:#166534">✓ Loaded '+(d.loaded||0)+' order line(s) into “'+esc(d.show||'')+'”'+pend+'.</span>';
+           load();
+         }).catch(function(){btn.disabled=false;btn.textContent=old;MSG.innerHTML='<span style="color:#b91c1c">Network error</span>';});
+      };
+    });
+  }).catch(function(){HINT.textContent='';LIST.innerHTML='<span style="color:#b91c1c">Network error</span>';});
+}
+document.getElementById('refresh').onclick=load;load();
+</script>
+</body></html>"""
+    return html.replace("__NAVBAR__", nav).replace("__NAVBAR_CSS__", _NAVBAR_CSS)
 
 def _tt_token_exchange(auth_code):
     return _tt_request("GET", TIKTOK_AUTH_BASE+"/api/v2/token/get",

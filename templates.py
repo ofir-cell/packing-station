@@ -117,6 +117,7 @@ def _navbar(active_page=""):
             ("shows", "/admin/shows", "Shows & orders") if _allowed("shows") else None,
             ("combine", "/admin/combine", "Combine & Labels") if _allowed("combine") else None,
             ("tiktok", "/admin/tiktok", "TikTok Shop") if _allowed("tiktok") else None,
+            ("whatnotlive", "/whatnot/lives", "Whatnot — load a live") if _allowed("whatnotlive") else None,
           ])),
           ("Fulfillment", "📦", _vis([
             ("shipments", "/admin/shipments", "Shipments") if _allowed("shipments") else None,
