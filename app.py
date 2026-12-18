@@ -19248,6 +19248,13 @@ def _tt_is_paused(org):
     except Exception:
         return False
 
+def _tt_autosync_on():
+    """GLOBAL switch for TikTok auto-ingestion (the background sweep + webhook push). OFF by
+    default: the app is selection-only — CS chooses which live to load via /tiktok/lives, and
+    nothing is pulled in automatically for ANY org. Set TIKTOK_AUTOSYNC=1 in Railway to restore
+    the old always-on polling. The manual pull (_tt_pull_core) is never gated by this."""
+    return os.environ.get("TIKTOK_AUTOSYNC", "").strip().lower() in ("1", "true", "yes", "on")
+
 def _tt_set_paused(org, paused):
     c=pdb()
     c.execute("CREATE TABLE IF NOT EXISTS tiktok_control(org_id TEXT PRIMARY KEY, paused INTEGER DEFAULT 0)")
@@ -19882,6 +19889,7 @@ def _tt_sweep_once(window_sec=7200):
     Run often with a short window for near-real-time; occasionally wide as a safety net.
     Fully idempotent — _tt_apply_order never touches non-API shows."""
     if not _tiktok_ready(): return
+    if not _tt_autosync_on(): return   # selection-only: no auto-ingest for any org (CS pulls lives)
     c=pdb()
     shops=[dict(r) for r in c.execute("SELECT DISTINCT org_id, shop_id FROM tiktok_shops WHERE active=1").fetchall()]
     c.close()
@@ -20176,7 +20184,7 @@ def api_tiktok_webhook():
         org=_tt_org_for_shop_exact(shop_id)
         # cycle-101: when ingestion is paused (manual/selection-only mode) the webhook must NOT
         # auto-ingest — the order stays on TikTok and is pulled only when CS syncs that live.
-        if ttype==1 and order_id and org and not _tt_is_paused(org):
+        if ttype==1 and order_id and org and _tt_autosync_on() and not _tt_is_paused(org):
             _tt_last_event=time.time(); _tt_mark_live()
             _tt_enqueue_ingest(org, shop_id, order_id)
         return jsonify({"code":0,"message":"success"})
@@ -20201,8 +20209,9 @@ def api_tiktok_webhook():
     # event row above is logged and the 5s live sweep picks the order up anyway.
     if ttype==1:
         _tt_last_event=time.time(); _tt_mark_live()
-        # cycle-101: honour the pause (manual/selection-only mode) — don't auto-ingest; CS pulls the live.
-        if order_id and org and not _tt_is_paused(org):
+        # cycle-101/104: selection-only — don't auto-ingest unless auto-sync is explicitly on and
+        # the org isn't paused; otherwise CS pulls the live from /tiktok/lives.
+        if order_id and org and _tt_autosync_on() and not _tt_is_paused(org):
             _tt_enqueue_ingest(org, shop_id, order_id)
     return jsonify({"code":0,"message":"success"})
 

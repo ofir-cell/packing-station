@@ -6,6 +6,14 @@ because the order fetch ran inline, holding all 4 gunicorn workers so packing st
 waited (502s / 30s p95). See the Packing Station review doc, section 1.
 """
 import hashlib, hmac, json, os, threading, time, uuid
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _autosync_on(appmod, monkeypatch):
+    # cycle-104: the webhook auto-ingest is OFF by default (selection-only). These tests validate
+    # the async-ingest mechanics, which only run when auto-sync is explicitly enabled.
+    monkeypatch.setattr(appmod, "_tt_autosync_on", lambda: True)
 
 
 def _sign(A, body):
