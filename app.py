@@ -19548,7 +19548,9 @@ def api_tiktok_webhook():
     status=str(d.get("order_status") or d.get("status") or "")
     if not verified:
         org=_tt_org_for_shop_exact(shop_id)
-        if ttype==1 and order_id and org:
+        # cycle-101: when ingestion is paused (manual/selection-only mode) the webhook must NOT
+        # auto-ingest — the order stays on TikTok and is pulled only when CS syncs that live.
+        if ttype==1 and order_id and org and not _tt_is_paused(org):
             _tt_last_event=time.time(); _tt_mark_live()
             _tt_enqueue_ingest(org, shop_id, order_id)
         return jsonify({"code":0,"message":"success"})
@@ -19573,7 +19575,8 @@ def api_tiktok_webhook():
     # event row above is logged and the 5s live sweep picks the order up anyway.
     if ttype==1:
         _tt_last_event=time.time(); _tt_mark_live()
-        if order_id and org:
+        # cycle-101: honour the pause (manual/selection-only mode) — don't auto-ingest; CS pulls the live.
+        if order_id and org and not _tt_is_paused(org):
             _tt_enqueue_ingest(org, shop_id, order_id)
     return jsonify({"code":0,"message":"success"})
 
