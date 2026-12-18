@@ -4960,6 +4960,9 @@ def api_today():
 
     BACKLOG_DAYS=45   # older open shows are stale leftovers, not current backlog
     shows=[]; stale=0; ful_p=ful_k=ful_e=0
+    chan={}   # per-channel (platform) fulfillment split for the same backlog set
+    def _chan(p):
+        return chan.setdefault(p or "other", {"packed":0,"picked":0,"pending":0,"sold":0,"revenue":0.0,"not_moving":0})
     # Shows the user has closed (marked DONE) must drop off "how far behind are we",
     # even if a few stuck orders still read 'pending'. Without this the list never
     # updates when you close a live.
@@ -4971,6 +4974,7 @@ def api_today():
     _now_ts=int(time.time())
     try:
         rows=c.execute("""SELECT import_label lbl, MIN(show_date) sd, MAX(imported_at) imp, COUNT(*) total,
+                            GROUP_CONCAT(DISTINCT COALESCE(NULLIF(platform,''),'other')) plat,
                             SUM(CASE WHEN status IN ('packed','shipped') THEN 1 ELSE 0 END) packed,
                             SUM(CASE WHEN status='picked' THEN 1 ELSE 0 END) picked,
                             SUM(CASE WHEN status='pending' THEN 1 ELSE 0 END) pending,
@@ -4989,6 +4993,8 @@ def api_today():
             if age>BACKLOG_DAYS: stale+=1; continue   # drop ancient leftovers
             tot=r["total"] or 1
             ful_p+=r["packed"] or 0; ful_k+=r["picked"] or 0; ful_e+=r["pending"] or 0
+            _pl=(r.get("plat") or "other").split(",")[0] or "other"   # dominant platform of the show
+            _cp=_chan(_pl); _cp["packed"]+=r["packed"] or 0; _cp["picked"]+=r["picked"] or 0; _cp["pending"]+=r["pending"] or 0
             # picked progress = anything that's been picked at least (picked + already packed/shipped).
             _done=(r["packed"] or 0); _pickprog=_done+(r["picked"] or 0)
             shows.append({"name":r["lbl"],"date":(r["sd"] or "")[:10],"age_days":max(0,age),"total":r["total"],
@@ -5025,15 +5031,23 @@ def api_today():
     try: out["issues"]=c.execute("SELECT COUNT(*) n FROM shipments WHERE status='issue'").fetchone()["n"]
     except Exception: out["issues"]=0
 
-    # ALERT: packed here but TikTok still doesn't show it moving/delivered a couple of days on —
-    # these are the dangerous ones (lost / stolen / label made but parcel never scanned).
+    # ALERT: packed here but the channel still doesn't show it moving/delivered a couple of days on —
+    # the dangerous ones (lost / stolen / label made but parcel never scanned; Whatnot: no label/tracking).
+    # Channel-aware: TikTok uses its order status; Whatnot uses its shipment status (no tracking yet).
+    out["packed_not_moving"]=0
     try:
-        out["packed_not_moving"]=c.execute(
-            """SELECT COUNT(*) n FROM shipments
-               WHERE status IN ('packed','shipped') AND COALESCE(tt_status,'') IN ('AWAITING_SHIPMENT','AWAITING_COLLECTION')
-                 AND COALESCE(packed_at,'')<>'' AND julianday('now')-julianday(substr(packed_at,1,10)) > ?""",
-            (_SHIP_NOMOVE_DAYS,)).fetchone()["n"]
-    except Exception: out["packed_not_moving"]=0
+        for r in c.execute(
+            """SELECT COALESCE(NULLIF(platform,''),'other') plat, COUNT(*) n FROM shipments
+               WHERE status IN ('packed','shipped') AND COALESCE(packed_at,'')<>''
+                 AND julianday('now')-julianday(substr(packed_at,1,10)) > ?
+                 AND ( (COALESCE(platform,'')='tiktok' AND COALESCE(tt_status,'') IN ('AWAITING_SHIPMENT','AWAITING_COLLECTION'))
+                    OR (COALESCE(platform,'')='whatnot' AND COALESCE(tt_status,'') IN ('','created','label_created')
+                        AND COALESCE(tracking_code,'')='') )
+               GROUP BY plat""",
+            (_SHIP_NOMOVE_DAYS,)).fetchall():
+            out["packed_not_moving"]+=r["n"] or 0
+            _chan(r["plat"])["not_moving"]=r["n"] or 0
+    except Exception: pass
 
     if is_admin:
         money={"sold_today":0,"revenue_today":0,"repeat_buyers":0}
@@ -5055,6 +5069,14 @@ def api_today():
             money["repeat_buyers"]=rb["n"] or 0
         except Exception: pass
         out["money"]=money
+        # per-channel sold + revenue today
+        try:
+            for r in c.execute("""SELECT COALESCE(NULLIF(s.platform,''),'other') plat,
+                                     COUNT(DISTINCT i.shipment_id) orders, COALESCE(SUM(i.revenue),0) rev
+                                   FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                                   WHERE substr(COALESCE(i.created_time,''),1,10)=? GROUP BY plat""",(today,)).fetchall():
+                cc=_chan(r["plat"]); cc["sold"]=r["orders"] or 0; cc["revenue"]=round(r["rev"] or 0,2)
+        except Exception: pass
 
     tc=0
     try:
@@ -5063,6 +5085,17 @@ def api_today():
             if not cp.get("is_clean", True): tc+=1
     except Exception: pass
     out["tables_to_clean"]=tc
+    # Per-channel breakdown (TikTok / Whatnot / other) for the dashboard. Money fields are only
+    # populated for admins (see above); managers still get the fulfillment + not-moving split.
+    _CH_NAMES={"tiktok":"TikTok","whatnot":"Whatnot","other":"Other"}
+    by_channel=[]
+    for p in sorted(chan.keys(), key=lambda x:(x!="tiktok", x!="whatnot", x)):
+        v=chan[p]
+        by_channel.append({"key":p,"name":_CH_NAMES.get(p,p.title()),
+                           "sold":v["sold"],"revenue":v["revenue"] if is_admin else None,
+                           "packed":v["packed"],"picked":v["picked"],"pending":v["pending"],
+                           "not_moving":v["not_moving"]})
+    out["by_channel"]=by_channel
     c.close()
 
     if not is_mgr:

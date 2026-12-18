@@ -3093,6 +3093,12 @@ body{margin:0;font-family:'DM Sans',-apple-system,sans-serif;background:var(--su
 .donutwrap{display:flex;align-items:center;gap:18px}
 .leg{display:flex;flex-direction:column;gap:8px}.leg div{display:flex;align-items:center;gap:8px;font-size:13px}.leg i{width:11px;height:11px;border-radius:3px;display:block}.leg b{margin-left:auto;font-weight:800;padding-left:14px}
 .bars{display:flex;align-items:flex-end;gap:10px;height:140px}.bars .b{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;height:100%;justify-content:flex-end}.bars .b .bar{width:24px;background:var(--brand);border-radius:6px 6px 0 0;min-height:3px}.bars .b.today .bar{background:var(--brand-glow);border:1px solid var(--brand)}.bars .b small{font-size:11px;color:var(--text-dim)}
+table.chan{width:100%;border-collapse:collapse;font-size:13px}
+table.chan th{text-align:right;font-size:11px;text-transform:uppercase;letter-spacing:.3px;color:var(--text-dim);font-weight:700;padding:6px 8px;border-bottom:1px solid var(--border)}
+table.chan th:first-child{text-align:left}
+table.chan td{text-align:right;padding:8px;border-bottom:1px solid var(--border)}
+table.chan td:first-child{text-align:left}
+table.chan tbody tr:last-child td{border-bottom:none}
 .att{background:var(--bg);border:1px solid var(--border);border-radius:16px;padding:6px 8px}
 .att a{display:flex;align-items:center;gap:12px;padding:12px;text-decoration:none;color:var(--text)}.att a+a{border-top:1px solid var(--border)}.att a:hover{background:var(--surface)}
 .att a .ic{font-size:19px;width:24px;text-align:center}.att a .t{flex:1}.att a .t b{font-size:14px;font-weight:700;display:block}.att a .t small{font-size:12px;color:var(--text-muted)}
@@ -3160,9 +3166,21 @@ function numbersBlock(d){var m=d.money||{};var f=d.floor;
   '<div class="leg"><div><i style="background:var(--brand)"></i>Packed <b>'+fu.packed+'</b></div><div><i style="background:#6fb3ac"></i>Picked only <b>'+fu.picked+'</b></div><div><i style="background:var(--surface-strong)"></i>Pending <b>'+fu.pending+'</b></div></div></div></div>'+
   '<div class="card"><div class="h3">Packed — last 7 days</div><div class="subt">Daily throughput</div><div class="bars">';
  seven.forEach(function(x){h+='<div class="b'+(x.today?' today':'')+'"><div class="bar" style="height:'+Math.round(x.count/mx*100)+'%"></div><small>'+x.day+'</small></div>';});
- h+='</div></div></div>';return h;}
+ h+='</div></div></div>';
+ h+=channelBlock(d);
+ return h;}
+function channelBlock(d){var ch=d.by_channel||[];if(!ch.length)return '';
+ var rows=ch.map(function(c){
+   var rev=(c.revenue!=null)?('$'+(c.revenue||0).toLocaleString()):'—';
+   var nm=(c.not_moving?('<b style="color:#b91c1c">'+c.not_moving+'</b>'):'0');
+   return '<tr><td style="font-weight:800">'+esc(c.name)+'</td><td>'+(c.sold||0)+'</td><td>'+rev+'</td>'+
+     '<td>'+(c.packed||0)+'</td><td>'+(c.picked||0)+'</td><td>'+(c.pending||0)+'</td><td>'+nm+'</td></tr>';
+ }).join('');
+ return '<div class="card" style="margin-top:14px"><div class="h3">By channel</div>'+
+   '<div class="subt">Today, split by sales channel</div>'+
+   '<table class="chan"><thead><tr><th>Channel</th><th>Sold</th><th>Revenue</th><th>Packed</th><th>Picked</th><th>Pending</th><th>Not moving</th></tr></thead><tbody>'+rows+'</tbody></table></div>';}
 function attBlock(d){var pnm=d.packed_not_moving||0;return '<div class="sec">Needs your attention</div><div class="att">'+
-  (pnm?('<a href="/shipping-status"><span class="ic">🚨</span><span class="t"><b>Packed but not shipped</b><small>Packed here but TikTok shows no movement — check for lost/stolen parcels</small></span><span class="n warn" style="color:#b91c1c">'+pnm+'</span></a>'):'')+
+  (pnm?('<a href="/shipping-status"><span class="ic">🚨</span><span class="t"><b>Packed but not shipped</b><small>Packed here but the channel shows no movement (TikTok &amp; Whatnot) — check for lost/stolen parcels or a missing label</small></span><span class="n warn" style="color:#b91c1c">'+pnm+'</span></a>'):'')+
   '<a href="/admin/issues"><span class="ic">🚧</span><span class="t"><b>Picking / Packing Issues</b><small>Flagged orders waiting on a decision</small></span><span class="n warn">'+(d.issues||0)+'</span></a>'+
   '<a href="/admin/cleanup"><span class="ic">🧹</span><span class="t"><b>Tables to clean</b><small>Clear between shows to free stock</small></span><span class="n">'+(d.tables_to_clean||0)+'</span></a></div>';}
 function workerBlock(d){var me=d.me||{};
