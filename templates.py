@@ -15230,8 +15230,29 @@ h1{font-size:24px;font-weight:900;margin:0 0 4px}
 .rec .acts .none{color:var(--text-dim);font-size:12.5px;align-self:center}
 .empty{padding:40px;text-align:center;color:var(--text-dim)}
 .empty .big{font-size:34px;margin-bottom:8px}
+.recwrap{background:var(--bg);border:1px solid var(--border);border-radius:14px;overflow:hidden}
+.recwrap .rec{border:none;border-radius:0;background:transparent}
+.items{border-top:1px solid var(--border);padding:12px 16px;background:var(--surface)}
+.items .ihd{font-size:12.5px;color:var(--text-muted);margin-bottom:10px}
+.items .ihd b{color:var(--brand-ink)}
+.igrid{display:flex;flex-direction:column;gap:8px}
+.it{display:flex;align-items:center;gap:12px;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--bg)}
+.it .th{width:48px;height:48px;border-radius:8px;object-fit:cover;background:var(--surface-strong);flex:0 0 auto;cursor:zoom-in}
+.it .thx{width:48px;height:48px;border-radius:8px;background:var(--surface-strong);display:flex;align-items:center;justify-content:center;font-size:18px;color:var(--text-dim);flex:0 0 auto}
+.it .inm{flex:1;min-width:0}
+.it .inm .n{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.it .inm .s{font-size:12px;color:var(--text-muted);margin-top:2px}
+.it .pt{font-size:11px;font-weight:800;padding:2px 7px;border-radius:999px;background:var(--surface-strong);color:var(--text)}
+.it .pk{font-size:12px;font-weight:700;white-space:nowrap}
+.it .pk.y{color:#059669}.it .pk.n{color:#b45309}
+.it.cx{opacity:.55}.it.cx .n{text-decoration:line-through}
+.itcancel{font-size:11px;font-weight:800;color:#e11d48}
+.lb{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out}
+.lb img{max-width:92vw;max-height:92vh;border-radius:10px}
+.lb.on{display:flex}
 </style></head><body>
 __NAVBAR__
+<div class="lb" id="lb" onclick="this.classList.remove('on')"><img id="lbimg" src=""></div>
 <div class="wrap">
 <h1>🎥 Packing Videos</h1>
 <div class="sub">Scan or type a tracking number to pull up that order's packing video and photo.</div>
@@ -15243,16 +15264,37 @@ __NAVBAR__
 function esc(s){return (s==null?'':String(s)).replace(/[&<>]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;'}[c];});}
 var inp=document.getElementById('q'),res=document.getElementById('res'),t=null;
 function fmtDur(s){s=parseInt(s||'0',10);if(!s)return '';var m=Math.floor(s/60),x=s%60;return m+':'+(x<10?'0':'')+x;}
+function lightbox(src){var lb=document.getElementById('lb');document.getElementById('lbimg').src=src;lb.classList.add('on');}
+function pickedWhen(s){if(!s)return '';var t=String(s).replace('T',' ').slice(0,16);return t;}
+function itemsHTML(d){
+ if(!d||!d.found)return '<div class="items"><div class="ihd">No picked items on record for this shipment.</div></div>';
+ var its=d.items||[];
+ var hd='Picked by <b>'+esc(d.picked_by||'—')+'</b>'+(d.picked_at?(' · '+esc(pickedWhen(d.picked_at))):'')+' · <b>'+its.length+'</b> product'+(its.length===1?'':'s')+(d.show?(' · '+esc(d.show)):'');
+ var rows=its.map(function(it){
+   var th=it.photo_url?('<img class="th" src="'+esc(it.photo_url)+'" onclick="lightbox(\\''+esc(it.photo_url)+'\\')" onerror="this.outerHTML=\\'<div class=thx>📦</div>\\'">'):'<div class="thx">📦</div>';
+   var pk=it.picked?('<span class="pk y">✓ '+esc(pickedWhen(it.picked_at)||'picked')+'</span>'):'<span class="pk n">not picked</span>';
+   if(it.cancelled){pk='<span class="itcancel">cancelled</span>';}
+   var part=it.part?('<span class="pt">Part '+it.part+'</span>'):'';
+   return '<div class="it'+(it.cancelled?' cx':'')+'">'+th+'<div class="inm"><div class="n">'+esc(it.product_name||it.sku||'—')+(it.qty>1?(' ×'+it.qty):'')+'</div><div class="s">'+esc(it.sku||'')+'</div></div>'+part+pk+'</div>';
+ }).join('');
+ return '<div class="items"><div class="ihd">'+hd+'</div><div class="igrid">'+rows+'</div></div>';
+}
 function render(items){
  if(!items||!items.length){res.innerHTML='<div class="empty"><div class="big">🔎</div>No packing video found for that tracking number.</div>';return;}
- res.innerHTML=items.map(function(r){
+ res.innerHTML=items.map(function(r,idx){
   var dur=fmtDur(r.duration_seconds);
   var acts='';
   if(r.video_url)acts+='<a class="v" href="'+esc(r.video_url)+'" target="_blank">🎥 Watch'+(dur?(' ('+dur+')'):'')+'</a>';
   if(r.photo_url)acts+='<a class="p" href="'+esc(r.photo_url)+'" target="_blank">📷 Photo</a>';
   if(!acts)acts='<span class="none">No media file saved</span>';
-  return '<div class="rec"><div class="mn"><div class="t">'+esc(r.tracking||'')+'</div><div class="m">Packed by <b>'+esc(r.worker||'?')+'</b> · Picked by <b>'+esc(r.picked_by||(r.pick_started_by?(r.pick_started_by+' (in progress)'):'—'))+'</b> · '+esc(r.date||'')+' '+esc(r.time||'')+(r.station?(' · '+esc(r.station)):'')+'</div></div><div class="acts">'+acts+'</div></div>';
+  return '<div class="recwrap"><div class="rec"><div class="mn"><div class="t">'+esc(r.tracking||'')+'</div><div class="m">Packed by <b>'+esc(r.worker||'?')+'</b> · Picked by <b>'+esc(r.picked_by||(r.pick_started_by?(r.pick_started_by+' (in progress)'):'—'))+'</b> · '+esc(r.date||'')+' '+esc(r.time||'')+(r.station?(' · '+esc(r.station)):'')+'</div></div><div class="acts">'+acts+'</div></div><div id="items-'+idx+'"><div class="items"><div class="ihd">Loading products…</div></div></div></div>';
  }).join('');
+ items.forEach(function(r,idx){
+  if(!r.tracking)return;
+  fetch('/api/recording-detail?tracking='+encodeURIComponent(r.tracking)).then(function(x){return x.json()}).then(function(d){
+    var el=document.getElementById('items-'+idx);if(el)el.innerHTML=itemsHTML(d);
+  }).catch(function(){var el=document.getElementById('items-'+idx);if(el)el.innerHTML='';});
+ });
 }
 function run(q){fetch('/api/recordings?q='+encodeURIComponent(q)).then(function(r){return r.json()}).then(function(d){if((inp.value||'').trim()!==q)return;render((d&&d.items)||[]);}).catch(function(){});}
 inp.addEventListener('input',function(){var q=inp.value.trim();clearTimeout(t);if(q.length<3){res.innerHTML='';return;}t=setTimeout(function(){run(q);},250);});

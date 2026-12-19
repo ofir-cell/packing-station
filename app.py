@@ -5768,6 +5768,44 @@ def api_recordings():
         if p: i["picked_by"]=p["picked_by"]; i["pick_started_by"]=p["pick_started_by"]; i["status"]=p["status"]
     return jsonify({"ok":True,"worker":worker,"date":date,"count":len(items),"items":items})
 
+@app.route("/api/recording-detail")
+@req_role("admin","cs")
+def api_recording_detail():
+    """For the Packing Videos screen: given a scanned/typed tracking (or shipment id), return the
+    shipment's picked/packed attribution plus EVERY product in it — who picked the order, when each
+    line was picked, and a photo of any item that was photographed during picking (no-barcode items
+    and products with a saved image). Read-only."""
+    code=(request.args.get("tracking") or request.args.get("q") or "").strip()
+    if not code: return jsonify({"ok":False,"error":"tracking required"})
+    c=sdb()
+    try:
+        row=_resolve_shipment_by_code(c, code)
+        if not row:
+            return jsonify({"ok":True,"found":False})
+        row=dict(row); sid=row["shipment_id"]
+        items=[]
+        for r in c.execute("""SELECT i.sku, i.product_name, i.quantity, i.picked, i.picked_at,
+                                 COALESCE(i.cancelled,0) cancelled, i.order_id, p.image_key
+                               FROM shipment_items i LEFT JOIN products p ON p.sku=i.sku
+                               WHERE i.shipment_id=? ORDER BY COALESCE(i.picked_at,''), i.id""",(sid,)).fetchall():
+            r=dict(r); sku=(r["sku"] or "").strip()
+            has_photo=bool(r["image_key"]) or sku.startswith("NB-")
+            try: part=_sticker_part(r["product_name"]) or 0
+            except Exception: part=0
+            items.append({"sku":sku,"product_name":r["product_name"] or "",
+                          "part":int(part or 0),"qty":r["quantity"] or 1,
+                          "picked":bool(r["picked"]),"picked_at":r["picked_at"] or "",
+                          "cancelled":bool(r["cancelled"]),"order_id":r["order_id"] or "",
+                          "photo_url":("/bundle-photo/"+_urlparse.quote(sku, safe='')) if (has_photo and sku) else ""})
+        return jsonify({"ok":True,"found":True,"shipment_id":sid,
+                        "tracking":row.get("tracking_code") or "","show":row.get("import_label") or "",
+                        "buyer_name":row.get("buyer_name") or "","status":row.get("status") or "",
+                        "picked_by":row.get("picked_by") or "","picked_at":row.get("picked_at") or "",
+                        "packed_by":row.get("packed_by") or "","packed_at":row.get("packed_at") or "",
+                        "items":items})
+    finally:
+        c.close()
+
 @app.route("/api/stats")
 @req_role("admin","cs")
 def api_stats():
