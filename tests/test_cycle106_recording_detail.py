@@ -34,6 +34,27 @@ def test_recording_detail_lists_items_pickers_and_photo(appmod, admin, sdb):
     assert nb["photo_url"] and "/bundle-photo/" in nb["photo_url"]   # photographed item shows its picture
 
 
+def test_recording_detail_finds_nobarcode_pick_photo(appmod, admin, sdb):
+    """A no-barcode item photographed during picking stores its photo in show_product_map
+    (keyed by show+sticker+part), NOT on the product — recording-detail must still surface it."""
+    tag = uuid.uuid4().hex[:5]
+    sid = "pp-" + tag
+    trk = "9400122222222222" + tag.rjust(6, "0")[:6]
+    show = "HERA Live " + tag
+    c = sdb()
+    c.execute("INSERT INTO shipments(shipment_id,tracking_code,status,import_label) VALUES(?,?,?,?)",
+              (sid, trk, "packed", show))
+    c.execute("""INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,picked,picked_at)
+                 VALUES(?,?,?,?,1,1,?)""", (sid, "O1", "36", "$1 BEAUTY & PERFUMES 12/13 PART 3", "2026-12-17T01:34:00"))
+    c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,photo_url)
+                 VALUES(?,?,?,?,0,?)""", (show, "36", 3, "", "stickers/" + tag + ".jpg"))
+    c.commit(); c.close()
+    d = admin.get("/api/recording-detail?tracking=" + trk).get_json()
+    it = d["items"][0]
+    assert it["photographed"] is True
+    assert "/live-photo" in it["photo_url"] and "part=3" in it["photo_url"]
+
+
 def test_recording_detail_resolves_by_impb_and_missing(appmod, admin, sdb):
     tag = uuid.uuid4().hex[:5]
     sid = "pk2-" + tag

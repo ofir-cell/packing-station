@@ -5791,6 +5791,16 @@ def api_recording_detail():
             for s in c.execute("""SELECT shipment_id FROM shipments WHERE tracking_code=? AND shipment_id<>?
                                     AND COALESCE(status,'') NOT IN ('cancelled')""",(trk,sid)).fetchall():
                 sids.append(s["shipment_id"])
+        show=row.get("import_label") or ""
+        # No-barcode pick photos are stored in show_product_map.photo_url, keyed by
+        # (show, sticker, part) — NOT on the product. Load them so a photographed item shows its
+        # picture (this is the common "took a photo of the item" case, cycle-74/83).
+        spm={}
+        try:
+            for m in c.execute("""SELECT sticker_sku, part FROM show_product_map
+                                   WHERE import_label=? AND COALESCE(photo_url,'')<>''""",(show,)).fetchall():
+                spm[((m["sticker_sku"] or "").strip(), int(m["part"] or 0))]=True
+        except Exception: pass
         ph=",".join("?"*len(sids))
         items=[]
         for r in c.execute("""SELECT i.sku, i.product_name, i.quantity, i.picked, i.picked_at,
@@ -5798,14 +5808,20 @@ def api_recording_detail():
                                FROM shipment_items i LEFT JOIN products p ON p.sku=i.sku
                                WHERE i.shipment_id IN (%s) ORDER BY COALESCE(i.picked_at,''), i.id"""%ph, sids).fetchall():
             r=dict(r); sku=(r["sku"] or "").strip()
-            has_photo=bool(r["image_key"]) or sku.startswith("NB-")
-            try: part=_sticker_part(r["product_name"]) or 0
+            try: part=int(_part_num(r["product_name"] or "") or 0)
             except Exception: part=0
+            # Photo source, in order: a no-barcode pick photo (show_product_map) → the live-photo
+            # viewer; else a bound product image / bundle NB- photo → /bundle-photo.
+            photo_url=""
+            if (sku, part) in spm:
+                photo_url=_sticker_photo_viewurl(show, sku, part)
+            elif bool(r["image_key"]) or sku.startswith("NB-"):
+                if sku: photo_url="/bundle-photo/"+_urlparse.quote(sku, safe='')
             items.append({"sku":sku,"product_name":r["product_name"] or "",
-                          "part":int(part or 0),"qty":r["quantity"] or 1,
+                          "part":part,"qty":r["quantity"] or 1,
                           "picked":bool(r["picked"]),"picked_at":r["picked_at"] or "",
                           "cancelled":bool(r["cancelled"]),"order_id":r["order_id"] or "",
-                          "photo_url":("/bundle-photo/"+_urlparse.quote(sku, safe='')) if (has_photo and sku) else ""})
+                          "photographed":bool(photo_url),"photo_url":photo_url})
         # Event timeline (who/when picked, packed, held, …) across the whole combined package.
         events=[]
         for _s in sids:

@@ -15278,7 +15278,8 @@ function itemsHTML(d){
  var hd='Picked by <b>'+esc(d.picked_by||'—')+'</b>'+(d.picked_at?(' · '+esc(pickedWhen(d.picked_at))):'')+' · <b>'+its.length+'</b> product'+(its.length===1?'':'s')+(d.show?(' · '+esc(d.show)):'');
  var rows=its.map(function(it){
    var th=it.photo_url?('<img class="th" src="'+esc(it.photo_url)+'" onclick="lightbox(\\''+esc(it.photo_url)+'\\')" onerror="this.outerHTML=\\'<div class=thx>📦</div>\\'">'):'<div class="thx">📦</div>';
-   var pk=it.picked?('<span class="pk y">✓ '+esc(pickedWhen(it.picked_at)||'picked')+'</span>'):'<span class="pk n">not picked</span>';
+   var cam=it.photographed?' <span title="A photo was taken of this item">📷</span>':'';
+   var pk=it.picked?('<span class="pk y">✓ '+esc(pickedWhen(it.picked_at)||'picked')+cam+'</span>'):'<span class="pk n">not picked</span>';
    if(it.cancelled){pk='<span class="itcancel">cancelled</span>';}
    var part=it.part?('<span class="pt">Part '+it.part+'</span>'):'';
    return '<div class="it'+(it.cancelled?' cx':'')+'">'+th+'<div class="inm"><div class="n">'+esc(it.product_name||it.sku||'—')+(it.qty>1?(' ×'+it.qty):'')+'</div><div class="s">'+esc(it.sku||'')+'</div></div>'+part+pk+'</div>';
