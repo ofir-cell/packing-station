@@ -5783,11 +5783,20 @@ def api_recording_detail():
         if not row:
             return jsonify({"ok":True,"found":False})
         row=dict(row); sid=row["shipment_id"]
+        # Combined package: a single scanned label can cover several shipments that share the
+        # tracking (TikTok/Whatnot merge a buyer's orders). Show EVERYTHING in the box, like TRACK.
+        sids=[sid]
+        trk=(row.get("tracking_code") or "").strip()
+        if trk:
+            for s in c.execute("""SELECT shipment_id FROM shipments WHERE tracking_code=? AND shipment_id<>?
+                                    AND COALESCE(status,'') NOT IN ('cancelled')""",(trk,sid)).fetchall():
+                sids.append(s["shipment_id"])
+        ph=",".join("?"*len(sids))
         items=[]
         for r in c.execute("""SELECT i.sku, i.product_name, i.quantity, i.picked, i.picked_at,
                                  COALESCE(i.cancelled,0) cancelled, i.order_id, p.image_key
                                FROM shipment_items i LEFT JOIN products p ON p.sku=i.sku
-                               WHERE i.shipment_id=? ORDER BY COALESCE(i.picked_at,''), i.id""",(sid,)).fetchall():
+                               WHERE i.shipment_id IN (%s) ORDER BY COALESCE(i.picked_at,''), i.id"""%ph, sids).fetchall():
             r=dict(r); sku=(r["sku"] or "").strip()
             has_photo=bool(r["image_key"]) or sku.startswith("NB-")
             try: part=_sticker_part(r["product_name"]) or 0
@@ -5797,12 +5806,18 @@ def api_recording_detail():
                           "picked":bool(r["picked"]),"picked_at":r["picked_at"] or "",
                           "cancelled":bool(r["cancelled"]),"order_id":r["order_id"] or "",
                           "photo_url":("/bundle-photo/"+_urlparse.quote(sku, safe='')) if (has_photo and sku) else ""})
-        return jsonify({"ok":True,"found":True,"shipment_id":sid,
+        # Event timeline (who/when picked, packed, held, …) across the whole combined package.
+        events=[]
+        for _s in sids:
+            events.extend(_order_events(c, _s))
+        events.sort(key=lambda e:(e.get("at") or ""), reverse=True)
+        return jsonify({"ok":True,"found":True,"shipment_id":sid,"combined":len(sids)>1,
                         "tracking":row.get("tracking_code") or "","show":row.get("import_label") or "",
                         "buyer_name":row.get("buyer_name") or "","status":row.get("status") or "",
+                        "platform":row.get("platform") or "",
                         "picked_by":row.get("picked_by") or "","picked_at":row.get("picked_at") or "",
                         "packed_by":row.get("packed_by") or "","packed_at":row.get("packed_at") or "",
-                        "items":items})
+                        "events":events[:40],"items":items})
     finally:
         c.close()
 

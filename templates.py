@@ -15247,6 +15247,12 @@ h1{font-size:24px;font-weight:900;margin:0 0 4px}
 .it .pk.y{color:#059669}.it .pk.n{color:#b45309}
 .it.cx{opacity:.55}.it.cx .n{text-decoration:line-through}
 .itcancel{font-size:11px;font-weight:800;color:#e11d48}
+.evs{margin-top:12px;border-top:1px dashed var(--border);padding-top:10px}
+.evhd{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.3px;color:var(--text-dim);margin-bottom:6px}
+.ev{display:flex;gap:10px;align-items:baseline;font-size:12px;padding:3px 0}
+.ev .ea{font-weight:800;color:var(--brand-ink);min-width:92px}
+.ev .ed{flex:1;color:var(--text);min-width:0}
+.ev .et{color:var(--text-dim);white-space:nowrap}
 .lb{position:fixed;inset:0;background:rgba(0,0,0,.8);display:none;align-items:center;justify-content:center;z-index:50;cursor:zoom-out}
 .lb img{max-width:92vw;max-height:92vh;border-radius:10px}
 .lb.on{display:flex}
@@ -15277,7 +15283,15 @@ function itemsHTML(d){
    var part=it.part?('<span class="pt">Part '+it.part+'</span>'):'';
    return '<div class="it'+(it.cancelled?' cx':'')+'">'+th+'<div class="inm"><div class="n">'+esc(it.product_name||it.sku||'—')+(it.qty>1?(' ×'+it.qty):'')+'</div><div class="s">'+esc(it.sku||'')+'</div></div>'+part+pk+'</div>';
  }).join('');
- return '<div class="items"><div class="ihd">'+hd+'</div><div class="igrid">'+rows+'</div></div>';
+ var evs=(d.events||[]);
+ var evhtml='';
+ if(evs.length){
+   evhtml='<div class="evs"><div class="evhd">History</div>'+evs.map(function(e){
+     return '<div class="ev"><span class="ea">'+esc(e.action||'')+'</span><span class="ed">'+esc(e.detail||'')+'</span><span class="et">'+esc((e.actor||'')+' · '+pickedWhen(e.at))+'</span></div>';
+   }).join('')+'</div>';
+ }
+ var comb=d.combined?' <span class="pt">combined package</span>':'';
+ return '<div class="items"><div class="ihd">'+hd+comb+'</div><div class="igrid">'+rows+'</div>'+evhtml+'</div>';
 }
 function render(items){
  if(!items||!items.length){res.innerHTML='<div class="empty"><div class="big">🔎</div>No packing video found for that tracking number.</div>';return;}
