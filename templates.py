@@ -6978,6 +6978,14 @@ __NAVBAR__
         <div style="color:#047857;font-size:13px;margin-bottom:12px">Clear every item from the previous show off the packing table. When the table is empty, start picking.</div>
         <button id="startPickBtn" style="width:100%;padding:16px;border:0;border-radius:12px;background:#10b981;color:#fff;font-weight:800;font-size:17px;cursor:pointer">✅ Table cleared — start picking</button>
         <div id="startPickHint" style="text-align:center;color:#b45309;font-size:12px;margin-top:8px;display:none">Clear the cancelled items above first.</div>
+        <div id="partialClean" style="margin-top:14px;border-top:1px dashed #6ee7b7;padding-top:12px">
+          <div style="color:#065f46;font-size:13px;font-weight:700;margin-bottom:6px">Long live? Clear only the first parts and start — the rest stay blocked until you clear them.</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span style="font-size:13px;color:#047857">Table cleared up to</span>
+            <select id="cleanPart" style="padding:9px 10px;border:1px solid #6ee7b7;border-radius:9px;font-size:14px;font-family:inherit"></select>
+            <button id="startPartBtn" style="padding:10px 16px;border:0;border-radius:10px;background:#0f766e;color:#fff;font-weight:800;font-size:14px;cursor:pointer">Clear up to this part &amp; pick</button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -7082,6 +7090,17 @@ function renderDetail(d){
     sb.style.opacity=lastClean?'1':'.5';
     sb.style.cursor=lastClean?'pointer':'not-allowed';
     document.getElementById('startPickHint').style.display=lastClean?'none':'block';
+    // Per-part clean-out (long lives): offer "clear up to Part N" only when the show has 2+ parts.
+    var pc=document.getElementById('partialClean');
+    var mx=d.max_part||0, cl=d.cleaned_part||0;
+    if(pc){
+      if(mx>1){
+        pc.style.display='block';
+        var sel=document.getElementById('cleanPart');sel.innerHTML='';
+        for(var p=Math.max(1,cl+1);p<mx;p++){var o=document.createElement('option');o.value=p;o.textContent='Part '+p;sel.appendChild(o);}
+        if(!sel.options.length){pc.style.display='none';}   // only the last part remains → use the full button
+      } else { pc.style.display='none'; }
+    }
     var list=document.getElementById('groupsList');
     if(groups.length===0){
         list.innerHTML='<div class="empty"><div class="icn">🎉</div><div class="ttl">No cancelled items for this show</div><div>Nothing to remove. Pickers can start whenever.</div></div>';
@@ -7152,6 +7171,20 @@ document.getElementById('startPickBtn').addEventListener('click',function(){
         if(d&&d.ok){location.href='/pick?show='+encodeURIComponent(currentLabel);}
         else{b.disabled=false;b.textContent='✅ Table cleared — start picking';toast('Could not start — try again',true);}
       }).catch(function(){b.disabled=false;b.textContent='✅ Table cleared — start picking';toast('Network error',true);});
+});
+
+// Partial clean-out: clear the table only up to the chosen part, then go pick those parts.
+var spb=document.getElementById('startPartBtn');
+if(spb)spb.addEventListener('click',function(){
+    if(!lastClean){toast('Clear the cancelled items above first',true);return;}
+    var tp=parseInt(document.getElementById('cleanPart').value||'0',10);
+    if(!tp){return;}
+    var b=this;b.disabled=true;var old=b.textContent;b.textContent='Starting…';
+    fetch('/api/show/cleanout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:currentLabel,through_part:tp})})
+      .then(function(r){return r.json()}).then(function(d){
+        if(d&&d.ok){location.href='/pick?show='+encodeURIComponent(currentLabel);}
+        else{b.disabled=false;b.textContent=old;toast('Could not start — try again',true);}
+      }).catch(function(){b.disabled=false;b.textContent=old;toast('Network error',true);});
 });
 
 loadShows();

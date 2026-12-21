@@ -3045,6 +3045,12 @@ def _cleanout_ensure(c):
     if "cleanout_by" not in cols:
         try: c.execute("ALTER TABLE show_state ADD COLUMN cleanout_by TEXT")
         except Exception: pass
+    # cycle-107: a long live can be cleaned out part-by-part. cleanout_part = the highest PART
+    # whose table has been cleared (0 = none). A full clean-out sets cleanout_at AND a large
+    # cleanout_part, so legacy fully-cleaned shows keep working unchanged.
+    if "cleanout_part" not in cols:
+        try: c.execute("ALTER TABLE show_state ADD COLUMN cleanout_part INTEGER DEFAULT 0")
+        except Exception: pass
     # One-time: mark every show that already exists as cleaned, so only shows
     # created AFTER this feature ships will require a clean-out.
     done=c.execute("SELECT value FROM settings WHERE key='cleanout_backfilled'").fetchone()
@@ -3084,12 +3090,68 @@ def _show_needs_cleanout(c, label):
     n=c.execute("""SELECT COUNT(*) FROM shipments WHERE import_label=? AND status='pending'""",(label,)).fetchone()[0]
     return n>0
 
-def _show_mark_cleanout(c, label, who):
+def _show_max_part(c, label):
+    """Highest PART number sold in a show (from item names). 0 if the live has no parts."""
+    mx=0
+    try:
+        for r in c.execute("""SELECT DISTINCT i.product_name FROM shipment_items i
+                              JOIN shipments s ON s.shipment_id=i.shipment_id
+                              WHERE s.import_label=?""",(label,)).fetchall():
+            p=_part_num(r["product_name"] or "")
+            if p and p>mx: mx=p
+    except Exception: pass
+    return mx
+
+def _order_max_part(c, shipment_id):
+    """Highest PART number among an order/package's items (0 = no part)."""
+    mx=0
+    try:
+        for r in c.execute("SELECT product_name FROM shipment_items WHERE shipment_id=?",(shipment_id,)).fetchall():
+            p=_part_num(r["product_name"] or "")
+            if p and p>mx: mx=p
+    except Exception: pass
+    return mx
+
+def _show_cleaned_part(c, label):
+    """Highest part cleaned for this show. A full clean-out (cleanout_at set) counts as all parts."""
+    _cleanout_ensure(c)
+    r=c.execute("SELECT cleanout_at, cleanout_part FROM show_state WHERE import_label=?",(label,)).fetchone()
+    if not r: return 0
+    if (r["cleanout_at"] or ""): return 10**9      # fully cleaned → every part is cleared
+    try: return int(r["cleanout_part"] or 0)
+    except Exception: return 0
+
+def _order_needs_cleanout(c, label, shipment_id):
+    """Per-part gate: an order is blocked from picking only if its part hasn't been cleaned yet.
+    So a 5-part live cleaned 'through part 4' lets parts 1-4 be picked while part 5 waits."""
+    if not label: return False
+    if not _show_needs_cleanout(c, label): return False   # fully cleaned (or no pending work)
+    op=_order_max_part(c, shipment_id)
+    if op<=0: return True            # no part → treat like the whole-show gate (needs clean-out)
+    return _show_cleaned_part(c, label) < op
+
+def _show_mark_cleanout(c, label, who, through_part=None):
+    """Record a table clean-out. through_part=None → full clean-out (unblocks the whole show, the
+    classic behaviour). through_part=N → partial: parts 1..N are cleared; higher parts stay gated
+    until a later clean-out. If N reaches the show's highest part, it's promoted to a full clean-out."""
     _cleanout_ensure(c)
     now=datetime.now().isoformat(timespec="seconds")
-    c.execute("""INSERT INTO show_state(import_label,cleanout_at,cleanout_by) VALUES(?,?,?)
-                 ON CONFLICT(import_label) DO UPDATE SET cleanout_at=excluded.cleanout_at,
-                   cleanout_by=excluded.cleanout_by""",(label,now,who))
+    if through_part is not None:
+        try: through_part=int(through_part)
+        except Exception: through_part=0
+        mx=_show_max_part(c, label)
+        if through_part>=mx and mx>0:    # cleared the last part → it's effectively a full clean-out
+            through_part=None
+    if through_part is None:
+        c.execute("""INSERT INTO show_state(import_label,cleanout_at,cleanout_by,cleanout_part) VALUES(?,?,?,?)
+                     ON CONFLICT(import_label) DO UPDATE SET cleanout_at=excluded.cleanout_at,
+                       cleanout_by=excluded.cleanout_by, cleanout_part=excluded.cleanout_part""",
+                  (label,now,who,10**9))
+    else:
+        c.execute("""INSERT INTO show_state(import_label,cleanout_by,cleanout_part) VALUES(?,?,?)
+                     ON CONFLICT(import_label) DO UPDATE SET cleanout_by=excluded.cleanout_by,
+                       cleanout_part=MAX(COALESCE(show_state.cleanout_part,0),excluded.cleanout_part)""",
+                  (label,who,through_part))
     c.commit()
 
 
@@ -7894,7 +7956,9 @@ def api_pick_get(sid):
                 cleanup_blocked = True
             cleanup_info = cp
             # Clean-out gate — a NEW show must have the table cleared before picking starts.
-            if _show_needs_cleanout(c2, label) and not (force and role in ("admin", "cs")):
+            # cycle-107: per-part — only block this order if ITS part hasn't been cleaned yet, so a
+            # long live cleaned 'through part 4' lets parts 1-4 pick while part 5 still waits.
+            if _order_needs_cleanout(c2, label, sid) and not (force and role in ("admin", "cs")):
                 cleanout_required = True
         except Exception as e:
             # A hiccup computing the cleanup / clean-out gate must NEVER hard-stop picking —
@@ -8609,14 +8673,20 @@ def api_shows():
 def api_show_cleanout():
     """Record that the packing table was cleaned out for this show, unblocking picking.
     Label comes in the JSON body (show names can contain '/', so never in the URL path)."""
-    label=((request.get_json(silent=True) or {}).get("label") or "").strip()
+    d=request.get_json(silent=True) or {}
+    label=(d.get("label") or "").strip()
     if not label: return jsonify({"ok":False,"error":"No show"})
+    tp=d.get("through_part")
+    try: tp=int(tp) if tp not in (None,"") else None
+    except Exception: tp=None
     c=sdb()
     try:
-        _show_mark_cleanout(c, label, session.get("name","") or session.get("role",""))
+        _show_mark_cleanout(c, label, session.get("name","") or session.get("role",""), through_part=tp)
+        cleaned=_show_cleaned_part(c, label); mx=_show_max_part(c, label)
     finally:
         c.close()
-    return jsonify({"ok":True,"label":label})
+    return jsonify({"ok":True,"label":label,"through_part":tp,
+                    "cleaned_part":(None if cleaned>=10**9 else cleaned),"max_part":mx})
 
 @app.route("/api/home/fulfillment")
 @req_role("admin","cs")
@@ -14014,7 +14084,11 @@ def api_cleanup_groups(label):
     with the total quantity to physically pull and an order_count for context."""
     groups = _cleanup_groups(label)
     progress = _cleanup_progress(label)
-    return jsonify({"ok": True, "label": label, "groups": groups, **progress})
+    c=sdb()
+    try: mx=_show_max_part(c, label); cleaned=_show_cleaned_part(c, label)
+    finally: c.close()
+    return jsonify({"ok": True, "label": label, "groups": groups,
+                    "max_part": mx, "cleaned_part": (None if cleaned>=10**9 else cleaned), **progress})
 
 @app.route("/api/cleanup/<path:label>/mark", methods=["POST"])
 @req_role("admin", "cs", "worker", "picker")
