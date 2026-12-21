@@ -3031,6 +3031,31 @@ def _show_is_clean(label):
     """Quick bool — used by /pick to decide whether to allow scanning."""
     return _cleanup_progress(label)["is_clean"]
 
+def _cleanup_blocked_for_order(c, label, shipment_id):
+    """cycle-108: the cancelled-items gate, per part. An order is blocked from picking only if a
+    cancelled item at ITS part or below is still on the table — so a long live's part-5 cancelled
+    items don't block picking parts 1-4. An order with no part falls back to the whole-show check.
+    Still a hard gate (safety): you can never pick a part whose cancelled items weren't pulled."""
+    if not label: return False
+    op=_order_max_part(c, shipment_id)
+    if op<=0:
+        return not _cleanup_progress(label)["is_clean"]
+    for g in _cleanup_groups(label):
+        if g.get("removed_at"): continue
+        m=_re_cleanup.search(r"(\d+)", str(g.get("part") or ""))
+        gp=int(m.group(1)) if m else 0        # no-part cancelled items must be cleared first too
+        if gp<=op: return True
+    return False
+
+def _cleanup_clean_through(label, max_part):
+    """True when every cancelled item at part <= max_part has been removed (per-part 'is clean')."""
+    for g in _cleanup_groups(label):
+        if g.get("removed_at"): continue
+        m=_re_cleanup.search(r"(\d+)", str(g.get("part") or ""))
+        gp=int(m.group(1)) if m else 0
+        if gp<=max_part: return False
+    return True
+
 # ── TABLE CLEAN-OUT GATE ───────────────────────────────────────────────
 # Separate from the cancelled-item cleanup above. Before a worker starts picking
 # a NEW show, the physical packing table must be cleared of the previous show's
@@ -7952,7 +7977,10 @@ def api_pick_get(sid):
             # Whatnot) — a cancelled/failed order's product is on the table and must be cleared
             # before picking, so the floor never hunts for an order that fell through.
             cp = _cleanup_progress(label)
-            if not cp["is_clean"] and not (force and role in ("admin", "cs")):
+            # cycle-108: per-part cancelled-items gate — a cancelled item from a LATER part (e.g.
+            # part 5) must not block picking an order from an already-cleared part (1-4). Still a
+            # hard gate: an order whose own part has uncleared cancelled items is blocked.
+            if _cleanup_blocked_for_order(c2, label, sid) and not (force and role in ("admin", "cs")):
                 cleanup_blocked = True
             cleanup_info = cp
             # Clean-out gate — a NEW show must have the table cleared before picking starts.

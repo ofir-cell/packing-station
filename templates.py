@@ -7001,8 +7001,13 @@ var role='__ROLE__';
 var preLabel=new URLSearchParams(location.search).get('show');
 var prePick=new URLSearchParams(location.search).get('prepick')==='1';  // came from /pick for a new show
 var lastClean=false;
+var lastGroups=[];
 
 function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function partNum(s){var m=String(s||'').match(/(\\d+)/);return m?parseInt(m[1],10):0;}
+function cleanThrough(part){ // true if every cancelled item at part<=N is removed
+  return lastGroups.every(function(g){return g.removed_at||partNum(g.part)>part;});
+}
 function fmtPart(name){var safe=esc(name||'');var m=safe.match(/(Part\\s*\\d+)/i);if(!m)return safe;var stripped=safe.replace(/[\\s·,—–-]*Part\\s*\\d+[\\s·,—–-]*/i,' ').replace(/\\s{2,}/g,' ').trim();return '<span class="part-tag">'+m[1].toUpperCase()+'</span>'+stripped}
 // Split a product name into {part, base}. Handles "…Part 2" and a bare trailing
 // number ("LUXURY PERFUMES AND BEAUTY 2" → part "2"). Base must contain a letter.
@@ -7070,6 +7075,7 @@ function loadDetail(){
 
 function renderDetail(d){
     var groups=d.groups||[];
+    lastGroups=groups;
     document.getElementById('bpDone').textContent=d.groups_done;
     document.getElementById('bpTotal').textContent=d.total_groups;
     var pct=d.total_groups>0?(100*d.groups_done/d.total_groups):100;
@@ -7176,9 +7182,10 @@ document.getElementById('startPickBtn').addEventListener('click',function(){
 // Partial clean-out: clear the table only up to the chosen part, then go pick those parts.
 var spb=document.getElementById('startPartBtn');
 if(spb)spb.addEventListener('click',function(){
-    if(!lastClean){toast('Clear the cancelled items above first',true);return;}
     var tp=parseInt(document.getElementById('cleanPart').value||'0',10);
     if(!tp){return;}
+    // cycle-108: only the cancelled items up to THIS part must be cleared — later parts can wait.
+    if(!cleanThrough(tp)){toast('Clear the cancelled items up to Part '+tp+' first',true);return;}
     var b=this;b.disabled=true;var old=b.textContent;b.textContent='Starting…';
     fetch('/api/show/cleanout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({label:currentLabel,through_part:tp})})
       .then(function(r){return r.json()}).then(function(d){

@@ -264,17 +264,18 @@ def test_cancel_after_pick_blocks_show_until_item_pulled_off_table(appmod, clien
     assert client.get("/api/pick/PKB" + t).get_json()["cleanup_blocked"] is False
 
 
-def test_cancel_before_pick_now_gates_cleanup(appmod, client, tiktok):
-    """Per the warehouse's flow (bulk-pull the show's stock to the table before cleanup),
-    a TikTok cancellation counts as cleanup work even before the item is individually
-    picked — the same as Whatnot. So it gates picking until the table is cleared."""
+def test_cancel_gates_cleanup_per_part(appmod, client, tiktok):
+    """cycle-108: a cancellation gates picking for ITS OWN part, not the whole show. Order b is
+    PART 2; cancelling it must NOT block picking order a (PART 1) — that's the long-live fix — while
+    the cancelled line itself still can't be picked. (Same-part blocking is covered in cycle-11.)"""
     A = appmod
     t, room, label, o = _live(A, tiktok)
     hdr = _login(client, A, "worker1", "worker")
     client.post("/api/show/cleanout", headers=hdr, json={"label": label})
     o["b"]["status"] = "CANCELLED"
     _ingest(A, o["b"]["id"])
-    assert client.get("/api/pick/PKA" + t).get_json()["cleanup_blocked"] is True   # now gated
+    # a = PART 1, the cancel is in PART 2 → PART 1 is NOT blocked (per-part gate).
+    assert client.get("/api/pick/PKA" + t).get_json()["cleanup_blocked"] is False
     d = client.post("/api/pick/complete/PKB" + t, headers=hdr).get_json()
     assert d["ok"] is False                                        # cancelled line still can't be picked
 
