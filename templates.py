@@ -785,7 +785,7 @@ body.sw{background:linear-gradient(135deg,#ffffff,#fffbeb)}
 body.se{background:linear-gradient(135deg,#ffffff,#fff1f2)}
 body.sf{background:linear-gradient(135deg,#ffffff,#f0fdf4)}
 </style></head><body class="sr">
-<div class="top"><div class="brand-tag"><span class="brand-mark-mini">__BRANDMARK__</span><span class="badge">__STATION__ — __NAME__</span><span class="badge" id="todayStat" style="margin-left:8px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#065f46;font-weight:800">📦 —</span></div><div class="top-r"><div class="cam" id="cm"><div class="cam-d"></div><span data-i18n="camera">Camera</span></div><button class="role-switch" id="langBtn" onclick="toggleLang()" style="cursor:pointer">ES</button><a href="/pick" class="role-switch" data-i18n="switchpick">📋 Switch to Picking</a><a href="/home" class="portal-b" data-i18n="portal">🏠 Portal</a><button class="out-b" id="endBtn" data-i18n="endshift">End Shift</button></div></div>
+<div class="top"><div class="brand-tag"><span class="brand-mark-mini">__BRANDMARK__</span><span class="badge">__STATION__ — __NAME__</span><span class="badge" id="todayStat" style="display:none;margin-left:8px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#065f46;font-weight:800">📦 —</span></div><div class="top-r"><div class="cam" id="cm"><div class="cam-d"></div><span data-i18n="camera">Camera</span></div><button class="role-switch" id="langBtn" onclick="toggleLang()" style="cursor:pointer">ES</button><a href="/pick" class="role-switch" data-i18n="switchpick">📋 Switch to Picking</a><a href="/home" class="portal-b" data-i18n="portal">🏠 Portal</a><button class="out-b" id="endBtn" data-i18n="endshift">End Shift</button></div></div>
 <div class="pv"><video id="pv" autoplay muted playsinline></video></div>
 
 <div class="x on" id="xw"><div class="w-icon">👋</div><div class="w-title"><span data-i18n="welcomeg">Welcome</span>, __NAME__!</div><div class="w-sub"><span data-i18n="youareat">You are at</span> <b>__STATION__</b></div><div class="w-msg" data-i18n="greatshift">Have a great shift! Your camera is being set up...</div></div>
@@ -2700,6 +2700,7 @@ __NAVBAR__
     </div>
   </div>
 
+  <div id="yourNumbers">
   <div class="section-title">Your numbers</div>
   <div class="grid-4">
     <div class="stat-card"><div class="lbl">Today</div><div class="val" id="todayCount">0</div><div class="sub" id="todayAvg">—</div></div>
@@ -2707,9 +2708,13 @@ __NAVBAR__
     <div class="stat-card"><div class="lbl">All time</div><div class="val" id="allCount">0</div><div class="sub" id="allAvg">—</div></div>
     <div class="stat-card"><div class="lbl">Days worked</div><div class="val" id="allDays">0</div><div class="sub">total active days</div></div>
   </div>
+  </div>
 
+  <div id="achievementsSec">
   <div class="section-title">Achievements</div>
   <div class="achievements" id="achievements"></div>
+  </div>
+  <script>if('__HIDESTATS__'==='1'){['rankPill','yourNumbers','achievementsSec'].forEach(function(i){var e=document.getElementById(i);if(e)e.style.display='none';});}</script>
 
   <div class="section-title">Recent packages</div>
   <div id="recentWrap"></div>
@@ -3185,8 +3190,8 @@ function attBlock(d){var pnm=d.packed_not_moving||0;return '<div class="sec">Nee
   '<a href="/admin/cleanup"><span class="ic">🧹</span><span class="t"><b>Tables to clean</b><small>Clear between shows to free stock</small></span><span class="n">'+(d.tables_to_clean||0)+'</span></a></div>';}
 function workerBlock(d){var me=d.me||{};
  var h='<div class="hd"><div><div class="eyebrow">'+hi()+'</div><h1>Hello, '+esc(d.name||'')+'</h1></div></div>';
- h+='<div class="me-hero"><div class="big">'+(me.packed||0)+'</div><div class="lab">packed today</div>'+(me.rank?'<div class="me-rank">#'+me.rank+' of '+me.total_packers+' today</div>':'')+'</div>';
- h+='<div class="short"><a href="/"><div class="si">📦</div><b>Back to packing</b></a><a href="/pick"><div class="si">📋</div><b>Picking</b></a><a href="/leaderboard"><div class="si">🏆</div><b>Leaderboard</b></a><a href="/me"><div class="si">👤</div><b>My profile</b></a></div>';
+ // cycle-109: floor staff don't see their pack count / rank / leaderboard — just the shortcuts to work.
+ h+='<div class="short"><a href="/"><div class="si">📦</div><b>Back to packing</b></a><a href="/pick"><div class="si">📋</div><b>Picking</b></a></div>';
  return h;}
 function render(d){var el=document.getElementById('dash');
  if(d.me && !d.is_manager){el.innerHTML=workerBlock(d);return;}
@@ -5552,6 +5557,8 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 .btn-cancel:active{background:rgba(17,24,39,0.064)}
 .btn-submit{background:#f43f5e;color:#fff;border:none;border-radius:12px;padding:11px 22px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;letter-spacing:.4px}
 .btn-submit:active{transform:scale(.97)}
+/* cycle-109: floor staff don't see their running pack count — fewer distractions */
+body[data-role="worker"] .stats-row,body[data-role="picker"] .stats-row,body[data-role="packer"] .stats-row{display:none!important}
 </style>
 </head><body data-role="__ROLE__">
 <div class="top">

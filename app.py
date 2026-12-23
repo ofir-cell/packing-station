@@ -6029,12 +6029,23 @@ def analytics_page():
 # EMPLOYEE PORTAL ROUTES — /me profile, leaderboard
 # ══════════════════════════════════════════════════════════
 
+def _hide_worker_stats():
+    """cycle-109: hide personal pack-count displays (counter, rank, leaderboard, 'your numbers')
+    from floor staff so they just pack without watching the number. Managers/CS/admin still see
+    everything. True only for a pure worker/picker with no manager-level role."""
+    roles = set(session.get("roles") or [session.get("role", "")])
+    if roles & {"admin", "manager", "cs", "superadmin"}: return False
+    return bool(roles & {"worker", "picker", "packer"})
+
 @app.route("/me")
 @req_login
 def me_page():
+    # cycle-109: a floor worker sees the profile/achievements but NOT the pack-count numbers/rank.
+    hide = "1" if _hide_worker_stats() else "0"
     return (ME_HTML
         .replace("__NAVBAR__", _navbar("me"))
         .replace("__ROLE__", esc(session.get("role","")))
+        .replace("__HIDESTATS__", hide)
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
 @app.route("/api/me/stats")
@@ -6049,6 +6060,8 @@ def api_me_stats():
 @app.route("/leaderboard")
 @req_login
 def leaderboard_page():
+    if _hide_worker_stats():        # cycle-109: floor staff don't see the leaderboard
+        return redirect("/")
     return (LEADERBOARD_HTML
         .replace("__ME__", json.dumps(session.get("name", "")).replace("<", "\\u003c"))
         .replace("__NAVBAR__", _navbar("leaderboard"))
