@@ -18708,6 +18708,13 @@ def _wn_get_show(show_id):
             "status": body.get("status") or "", "start": body.get("scheduled_start_at") or "",
             "end": body.get("ended_at") or ""}
 
+def _wn_sticker_from_title(title):
+    """The physical sticker/lot number the warehouse picks by. On Whatnot live auctions the number
+    is embedded in the item TITLE as '#NNN' (e.g. 'HERA BEAUTY #850'); the API's sku field is null.
+    Returns the bare number as a string, or '' when the title carries no '#NNN'."""
+    m = re.search(r"#\s*(\d+)", title or "")
+    return m.group(1) if m else ""
+
 def _wn_norm_order(o):
     """Normalize one Order object (no PII in it — buyer is null at our scope)."""
     if not isinstance(o, dict): return None
@@ -18723,10 +18730,12 @@ def _wn_norm_item(it):
     """Normalize one order item → pickable line. seller SKU is usually null for live auction items."""
     if not isinstance(it, dict): return None
     pi = it.get("purchased_item") or {}
+    title = (pi.get("title") or "").strip()
     return {"item_id": str(it.get("id") or ""), "order_id": str(it.get("order_id") or ""),
             "product_id": str(it.get("product_id") or ""), "variant_id": it.get("variant_id") or "",
-            "title": (pi.get("title") or "").strip(),
+            "title": title,
             "sku": (pi.get("sku") or it.get("product_external_id") or "") or "",
+            "sticker": _wn_sticker_from_title(title),
             "qty": int(it.get("quantity") or 1), "shipment_id": str(it.get("shipment_id") or "")}
 
 def _wn_order_items(order_id):
@@ -18925,10 +18934,15 @@ def _wn_apply_order(c, order, label, ships=None, skus=None, overhead=30):
         c.execute("DELETE FROM shipment_items WHERE shipment_id=? AND order_id=?", (ship_id, oid))
         for it in lines:
             title = (it.get("title") or "").strip()
-            sku = (it.get("sku") or "").strip() or title     # live items have no SKU → key on title
+            # Pick by the physical sticker number (embedded in the Whatnot title as '#NNN'); the
+            # real sku is used when a listing actually has one, else the sticker, else the title.
+            stk = (it.get("sticker") or "").strip() or _wn_sticker_from_title(title)
+            sku = (it.get("sku") or "").strip() or stk or title
             qty = max(1, int(it.get("qty") or 1))
             w = (skus or {}).get(sku)
-            p = prev.get((sku.strip(), title))
+            # Preserve floor progress across a re-pull, including the one-time migration from the
+            # old behaviour where the whole title was stored as the sku.
+            p = prev.get((sku.strip(), title)) or prev.get((title, title))
             item_cancel = 1 if is_cancelled else 0
             c.execute("""INSERT INTO shipment_items
                          (shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
@@ -23971,13 +23985,26 @@ def api_after_live_lookup():
         return jsonify({"ok":False,"error":"Pick a live and enter the sticker number"})
     try: want_part=int(re.search(r"(\d+)", partq).group(1)) if partq else None
     except Exception: want_part=None
+    want_num=re.sub(r"\D","",sticker)   # the bare sticker number the warehouse typed
+    def _match_sticker(sku, name):
+        # TikTok: the sku IS the number. Whatnot live: the number is in the title as '#NNN'.
+        s=(sku or "").strip()
+        if s==sticker: return True
+        if want_num and (re.sub(r"\D","",s)==want_num or _wn_sticker_from_title(name or "")==want_num):
+            return True
+        return False
     c=sdb()
     try:
-        # Orders in this show whose box contains the leftover sticker (by SKU).
-        sids=[r["shipment_id"] for r in c.execute(
-            """SELECT DISTINCT i.shipment_id FROM shipment_items i
+        # Orders in this show whose box contains the leftover sticker — by SKU (TikTok) or by the
+        # '#NNN' embedded in the product title (Whatnot live auctions).
+        sids=[]
+        for r in c.execute(
+            """SELECT DISTINCT i.shipment_id, i.sku, i.product_name FROM shipment_items i
                JOIN shipments s ON s.shipment_id=i.shipment_id
-               WHERE s.import_label=? AND i.sku=?""",(show, sticker)).fetchall()]
+               WHERE s.import_label=?""",(show,)).fetchall():
+            if _match_sticker(r["sku"], r["product_name"]):
+                sids.append(r["shipment_id"])
+        sids=list(dict.fromkeys(sids))
         out=[]
         for sid in sids:
             s=c.execute("SELECT * FROM shipments WHERE shipment_id=?",(sid,)).fetchone()
@@ -23987,7 +24014,7 @@ def api_after_live_lookup():
                           COALESCE(cancelled,0) cancelled FROM shipment_items WHERE shipment_id=?""",(sid,)).fetchall()]
             # part filter: the leftover sticker's own line must match the requested PART
             if want_part is not None:
-                match=any((it["sku"]==sticker and _part_num(it["product_name"] or "")==want_part) for it in items)
+                match=any((_match_sticker(it["sku"],it["product_name"]) and _part_num(it["product_name"] or "")==want_part) for it in items)
                 if not match: continue
             for it in items: it["part"]=_part_num(it["product_name"] or "")
             out.append({"shipment_id":sid,"tracking":s["tracking_code"] or "",
