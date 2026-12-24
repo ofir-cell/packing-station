@@ -17850,7 +17850,8 @@ def scanit_page():
     except Exception as e: print("scanit migrate failed:",e,flush=True)
     return SCANIT_HTML.replace("__NAME__",esc(session.get("name","")))\
         .replace("__NAVBAR__",_navbar("scanit")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)\
-        .replace("__ISADMIN__","1" if session.get("role") in ("admin","cs","manager") else "0")
+        .replace("__ISADMIN__","1" if session.get("role") in ("admin","cs","manager") else "0")\
+        .replace("__ISTRUEADMIN__","1" if session.get("role")=="admin" else "0")
 
 # ── Scanit on the ONE catalog ─────────────────────────────────────────────────
 # The host keeps a screen open beside her and scans each product: name, MSRP, our target
@@ -17922,6 +17923,8 @@ def _scanit_view(r):
             "msrp":float(d.get("retail_price") or 0),
             "msrp_source":("" if ms=="manual" else ms.replace("db:","")),"msrp_manual":ms=="manual",
             "target_price":float(d.get("target_price") or 0),
+            # cost is admin-only (never exposed to cs/host/manager on this screen)
+            "cost":(round(float(d.get("avg_cost") or 0),2) if session.get("role")=="admin" else None),
             "notes":notes,"notes_source":d.get("notes_source") or "",
             "info_status":d.get("info_status") or "",
             "needs_review":(d.get("category") or "")=="Needs review"}
@@ -18260,6 +18263,35 @@ def api_scanit_item_save():
         c.close()
     alog("scanit.item_save",sku)
     return jsonify({"ok":True,"product":_scanit_view(r)})
+
+@app.route("/api/scanit/cost",methods=["POST"])
+@req_role("admin")
+def api_scanit_cost():
+    """ADMIN ONLY: set a product's cost while scanning on the Scanit screen. Updates the catalog
+    (products.avg_cost) that Live Mode, picking, inventory and P&L all read, and logs the change.
+    Cost is never editable by cs/host/manager here."""
+    d=request.get_json() or {}
+    sku=(d.get("sku") or "").strip()
+    if not sku: return jsonify({"ok":False,"error":"No product"})
+    try:
+        cost=float(d.get("cost"))
+    except Exception:
+        return jsonify({"ok":False,"error":"Cost must be a number"})
+    if cost<0 or cost>100000: return jsonify({"ok":False,"error":"Cost out of range"})
+    cost=round(cost,2)
+    c=sdb()
+    try:
+        r=c.execute("SELECT sku, avg_cost FROM products WHERE sku=?",(sku,)).fetchone()
+        if not r: return jsonify({"ok":False,"error":"Not found"}),404
+        old=round(float(r["avg_cost"] or 0),2)
+        c.execute("UPDATE products SET avg_cost=?, updated_at=? WHERE sku=?",
+                  (cost, datetime.now().isoformat(timespec="seconds"), sku))
+        c.commit()
+        r2=c.execute("SELECT * FROM products WHERE sku=?",(sku,)).fetchone()
+    finally:
+        c.close()
+    alog("scanit.cost", "%s %.2f -> %.2f" % (sku, old, cost))
+    return jsonify({"ok":True,"product":_scanit_view(r2)})
 
 @app.route("/api/scanit/item/lookup",methods=["POST"])
 @req_role("admin","cs","manager")

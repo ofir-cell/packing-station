@@ -13572,7 +13572,7 @@ __NAVBAR__
 <div class="modal" id="modal"><div class="mbox" id="mbox"></div></div>
 <div class="toast" id="toast"></div>
 <script>
-var ADMIN=__ISADMIN__===1, CUR=null, POLL=null, RECENT=[];
+var ADMIN=__ISADMIN__===1, TRUEADMIN=__ISTRUEADMIN__===1, CUR=null, POLL=null, RECENT=[];
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function money(v){return v?('$'+(Math.round(v*100)/100).toFixed(v%1?2:0)):'';}
 function host(u){var m=String(u||'').match(/^https?:[/][/](?:www[.])?([^/]+)/i);return m?m[1]:u;}
@@ -13638,7 +13638,8 @@ function show(p, created, fresh){
     '<div class="name">'+esc(p.name)+'</div><div class="code">'+esc(p.barcode||p.sku)+'</div>'+
     ((created||p.needs_review)?'<div class="pill">New in the catalog — finish it in After-Live Cleanup</div>':'')+
     '<div class="prices"><div class="stat"><div class="l">'+lbl+'</div><div class="v'+(p.msrp?'':' none')+'">'+(money(p.msrp)||'—')+'</div><div class="s">'+ms+'</div></div>'+
-    '<div class="stat t"><div class="l">Target price</div><div class="v'+(p.target_price?'':' none')+'">'+(money(p.target_price)||'—')+'</div><div class="s">'+(p.target_price?'':'Not set')+'</div></div></div>'+
+    '<div class="stat t"><div class="l">Target price</div><div class="v'+(p.target_price?'':' none')+'">'+(money(p.target_price)||'—')+'</div><div class="s">'+(p.target_price?'':'Not set')+'</div></div>'+
+    (TRUEADMIN&&p.cost!=null?'<div class="stat"><div class="l">Cost · admin</div><div class="v'+(p.cost?'':' none')+'">'+(money(p.cost)||'—')+'</div><div class="s">'+(p.cost?'':'Not set')+'</div></div>':'')+'</div>'+
     '<div class="sec">Notes</div>'+notesHtml(p)+
     (ADMIN?'<div class="edit"><button class="btn" id="editBtn">✏️ Edit</button><button class="btn" id="relookBtn">↻ Look up again</button></div>':'')+
     '</div></div></div>';
@@ -13676,6 +13677,7 @@ function openEdit(){
     '<div class="f"><label>Name</label><input id="eName" value="'+esc(p.name)+'"></div>'+
     '<div class="g2"><div class="f"><label>MSRP ($)</label><input id="eMsrp" inputmode="decimal" value="'+(p.msrp||'')+'"></div>'+
     '<div class="f"><label>Target price ($)</label><input id="eTarget" inputmode="decimal" value="'+(p.target_price||'')+'"></div></div>'+
+    (TRUEADMIN?'<div class="f"><label>Cost ($) — admin only · updates inventory</label><input id="eCost" inputmode="decimal" value="'+(p.cost!=null?p.cost:'')+'"></div>':'')+
     '<div class="f"><label>Fragrance notes</label><div class="g3"><input id="eTop" placeholder="Top" value="'+esc(n.top||'')+'"><input id="eHeart" placeholder="Heart" value="'+esc(n.heart||'')+'"><input id="eBase" placeholder="Base" value="'+esc(n.base||'')+'"></div></div>'+
     '<div class="f"><label>Or key points (not a fragrance) — one per line</label><input id="ePts" placeholder="Point 1 | Point 2 | Point 3" value="'+esc((n.points||[]).join(' | '))+'"></div>'+
     '<div class="msg" id="eMsg"></div><div style="display:flex;gap:8px"><button class="btn primary" id="eSave">Save</button><button class="btn" id="eCancel">Cancel</button></div>';
@@ -13687,6 +13689,16 @@ function openEdit(){
       notes:{top:g('eTop'),heart:g('eHeart'),base:g('eBase'),points:g('ePts')?g('ePts').split('|').map(function(x){return x.trim();}).filter(Boolean):[]}};
     fetch('/api/scanit/item',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){
       if(!d.ok){document.getElementById('eMsg').textContent=d.error||'Could not save';return;}
+      // Admin-only: also save the cost (updates the inventory listing) via its own endpoint.
+      var ce=document.getElementById('eCost');
+      if(TRUEADMIN && ce && ce.value.trim()!==''){
+        fetch('/api/scanit/cost',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sku:p.sku,cost:ce.value.trim()})})
+          .then(function(r){return r.json();}).then(function(cd){
+            if(!cd.ok){document.getElementById('eMsg').textContent=cd.error||'Could not save cost';return;}
+            closeEdit();show(cd.product);updRecent(cd.product);toast('Saved · cost updated in inventory');
+          }).catch(function(){document.getElementById('eMsg').textContent='Could not save cost';});
+        return;
+      }
       closeEdit();show(d.product);updRecent(d.product);toast('Saved');
     });
   };
