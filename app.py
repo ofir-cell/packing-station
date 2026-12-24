@@ -23933,6 +23933,53 @@ def api_control_holds():
     c.close()
     return jsonify({"ok":True,"holds":[dict(r) for r in rows]})
 
+# ── After-Live Solution (cycle-112): one stepped workflow for a leftover product on the table ──
+# When a product is left over after a live was picked (picker missed it or grabbed the wrong one),
+# staff used to hop across 3 screens (live product data → TRACK → Warehouse Control). This finds the
+# order(s) a leftover sticker belongs to — tracking, pick status, who picked, the whole box — so they
+# can hold the mismatched order from packing in one place. All data already lives in shipments/items.
+@app.route("/api/after-live/lookup")
+@req_role("admin","manager","cs")
+def api_after_live_lookup():
+    """For (show, sticker[, part]) return every matching order with its tracking, status, picker and
+    full item list (what was picked) — the leftover-reconciliation lookup. Read-only."""
+    show=(request.args.get("show") or "").strip()
+    sticker=(request.args.get("sticker") or "").strip()
+    partq=(request.args.get("part") or "").strip()
+    if not show or not sticker:
+        return jsonify({"ok":False,"error":"Pick a live and enter the sticker number"})
+    try: want_part=int(re.search(r"(\d+)", partq).group(1)) if partq else None
+    except Exception: want_part=None
+    c=sdb()
+    try:
+        # Orders in this show whose box contains the leftover sticker (by SKU).
+        sids=[r["shipment_id"] for r in c.execute(
+            """SELECT DISTINCT i.shipment_id FROM shipment_items i
+               JOIN shipments s ON s.shipment_id=i.shipment_id
+               WHERE s.import_label=? AND i.sku=?""",(show, sticker)).fetchall()]
+        out=[]
+        for sid in sids:
+            s=c.execute("SELECT * FROM shipments WHERE shipment_id=?",(sid,)).fetchone()
+            if not s: continue
+            items=[dict(i) for i in c.execute(
+                """SELECT sku, product_name, quantity, COALESCE(picked,0) picked, picked_at,
+                          COALESCE(cancelled,0) cancelled FROM shipment_items WHERE shipment_id=?""",(sid,)).fetchall()]
+            # part filter: the leftover sticker's own line must match the requested PART
+            if want_part is not None:
+                match=any((it["sku"]==sticker and _part_num(it["product_name"] or "")==want_part) for it in items)
+                if not match: continue
+            for it in items: it["part"]=_part_num(it["product_name"] or "")
+            out.append({"shipment_id":sid,"tracking":s["tracking_code"] or "",
+                        "status":s["status"] or "","buyer_name":s["buyer_name"] or "",
+                        "buyer_username":s["buyer_username"] or "","platform":s["platform"] or "",
+                        "picked_by":s["picked_by"] or "","picked_at":s["picked_at"] or "",
+                        "hold":bool(s["hold"]),"hold_reason":s["hold_reason"] or "",
+                        "items":items})
+        return jsonify({"ok":True,"show":show,"sticker":sticker,"part":want_part,
+                        "count":len(out),"matches":out})
+    finally:
+        c.close()
+
 # ══════════════════════════════════════════════════════════
 # MOBILE SCREENS (/m/...) — separate front end for the iPhone/iPad app, in mobile/.
 # Same login, same data, same /api/* endpoints as the desktop screens above; it adds

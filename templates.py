@@ -16291,11 +16291,27 @@ textarea{min-height:70px;resize:vertical}
 .holdrow .t{font-family:ui-monospace,Menlo,monospace;font-weight:800}
 .msg{font-size:12.5px;font-weight:700;margin-top:8px;min-height:14px}.msg.ok{color:#059669}.msg.err{color:#dc2626}
 .mut{color:var(--mut)}
+.tabs{display:flex;gap:8px;margin-bottom:16px}
+.tabs .tab{flex:1;border:1.5px solid var(--bd);background:#fff;border-radius:12px;padding:11px;font-weight:800;font-size:14px;cursor:pointer;color:var(--ink)}
+.tabs .tab.on{border-color:var(--brand);background:#eef2ff;color:#4338ca}
+.step{font-size:11px;font-weight:800;color:var(--brand);text-transform:uppercase;letter-spacing:.5px;margin:0 0 6px}
+select{width:100%;border:1.5px solid var(--bd);border-radius:12px;padding:12px;font-size:15px;font-family:inherit;background:#fff}
+.mtitle{font-weight:900;font-size:14px}
+.itline{display:flex;gap:8px;align-items:center;font-size:13px;padding:3px 0;border-top:1px dashed var(--bd)}
+.itline .pk{margin-left:auto;font-weight:800;white-space:nowrap}
+.itline.lo{background:#fff7ed;border-radius:8px;padding:5px 8px}
+.itline .pk.y{color:#059669}.itline .pk.n{color:#b45309}
 </style></head><body>__NAVBAR__
 <div class="wrap">
   <h1>🛠️ Warehouse control</h1>
   <div class="sub">Broadcast a message to the floor, or stop a shipment before it ships.</div>
 
+  <div class="tabs">
+    <button class="tab on" id="tabBtnDaily">🛠️ Day-to-day</button>
+    <button class="tab" id="tabBtnAfter">🔎 After-Live solution</button>
+  </div>
+
+  <div id="tabDaily">
   <div class="tool">
     <h3>📣 Broadcast to the floor</h3>
     <label>Message to all Pack &amp; Pick iPads</label>
@@ -16319,6 +16335,25 @@ textarea{min-height:70px;resize:vertical}
     <h3>⏸️ Currently on hold <span class="mut" id="hN"></span> <button class="btn rel" id="hRefresh" style="float:right">↻</button></h3>
     <div id="hList"><div class="mut">—</div></div>
   </div>
+  </div><!-- /tabDaily -->
+
+  <div id="tabAfter" style="display:none">
+  <div class="tool">
+    <h3>🔎 After-Live solution — leftover product on the table</h3>
+    <div class="sub" style="margin-bottom:12px">A product is left over after the live was picked? Find the order it belongs to, see if it was picked and what's in the box, and hold it from packing — all here.</div>
+    <div class="step">Step 1 · which live</div>
+    <select id="alShow"><option value="">Loading lives…</option></select>
+    <div class="step" style="margin-top:14px">Step 2 · the leftover product</div>
+    <div class="row">
+      <div style="flex:2"><label>Sticker number</label><input id="alSticker" placeholder="e.g. 53" autocomplete="off"></div>
+      <div style="flex:1"><label>Part (optional)</label><input id="alPart" placeholder="e.g. 2" autocomplete="off"></div>
+      <button class="btn find" id="alFind">Find</button>
+    </div>
+    <div class="msg" id="alMsg"></div>
+    <div class="step" id="alStep3" style="margin-top:14px;display:none">Step 3 · matching orders</div>
+    <div id="alResults"></div>
+  </div>
+  </div><!-- /tabAfter -->
 </div>
 <script>
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}
@@ -16380,5 +16415,74 @@ function loadHolds(){
 function releaseHold(sid){J('/api/control/release',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({shipment_id:sid})}).then(function(){loadHolds();});}
 document.getElementById('hRefresh').onclick=loadHolds;
 loadHolds();
+
+// ── Tabs ─────────────────────────────────────────────────────────────
+var afterLoaded=false;
+function showTab(which){
+  var daily=which==='daily';
+  document.getElementById('tabDaily').style.display=daily?'block':'none';
+  document.getElementById('tabAfter').style.display=daily?'none':'block';
+  document.getElementById('tabBtnDaily').classList.toggle('on',daily);
+  document.getElementById('tabBtnAfter').classList.toggle('on',!daily);
+  if(!daily&&!afterLoaded){afterLoaded=true;alLoadShows();}
+}
+document.getElementById('tabBtnDaily').onclick=function(){showTab('daily');};
+document.getElementById('tabBtnAfter').onclick=function(){showTab('after');};
+
+// ── After-Live solution ──────────────────────────────────────────────
+var AL_MSG="One of the products doesn't match this order — please bring it to the warehouse manager to get the correct item.";
+function alLoadShows(){
+  J('/api/cleanup/shows').then(function(shows){
+    var sel=document.getElementById('alShow');
+    if(!shows||!shows.length){sel.innerHTML='<option value="">No recent lives found</option>';return;}
+    sel.innerHTML='<option value="">— choose a live —</option>'+shows.map(function(s){
+      return '<option value="'+esc(s.label)+'">'+esc(s.label)+' · '+s.shipments+' orders</option>';}).join('');
+  }).catch(function(){document.getElementById('alShow').innerHTML='<option value="">Could not load lives</option>';});
+}
+document.getElementById('alFind').onclick=alFind;
+document.getElementById('alSticker').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();alFind();}});
+document.getElementById('alPart').addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();alFind();}});
+function alFind(){
+  var show=document.getElementById('alShow').value,sticker=document.getElementById('alSticker').value.trim(),
+      part=document.getElementById('alPart').value.trim(),m=document.getElementById('alMsg');
+  m.textContent='';document.getElementById('alResults').innerHTML='';document.getElementById('alStep3').style.display='none';
+  if(!show){m.textContent='Pick a live first';m.className='msg err';return;}
+  if(!sticker){m.textContent='Enter the sticker number';m.className='msg err';return;}
+  J('/api/after-live/lookup?show='+encodeURIComponent(show)+'&sticker='+encodeURIComponent(sticker)+'&part='+encodeURIComponent(part)).then(function(d){
+    if(!d.ok){m.textContent=d.error||'Lookup failed';m.className='msg err';return;}
+    document.getElementById('alStep3').style.display='block';
+    if(!d.matches.length){document.getElementById('alResults').innerHTML='<div class="mut">No order in this live contains sticker #'+esc(sticker)+(part?(' PART '+esc(part)):'')+'. Check the number, or it may belong to another live.</div>';return;}
+    document.getElementById('alResults').innerHTML=d.matches.map(function(o,idx){
+      var picked=(o.picked_by||o.picked_at);
+      var statusTxt=esc(o.status||'—')+(picked?(' · picked by '+esc(o.picked_by||'?')+(o.picked_at?(' ('+esc((o.picked_at||'').replace('T',' ').slice(0,16))+')'):'')):' · not picked yet');
+      var itln=(o.items||[]).map(function(it){
+        var lo=(String(it.sku)===String(sticker));
+        var pk=it.cancelled?'<span class="pk" style="color:#dc2626">cancelled</span>':(it.picked?'<span class="pk y">✓ picked</span>':'<span class="pk n">not picked</span>');
+        return '<div class="itline'+(lo?' lo':'')+'">'+(lo?'👉 ':'')+'<span>#'+esc(it.sku)+' '+esc(it.product_name||'')+(it.quantity>1?(' ×'+it.quantity):'')+'</span>'+pk+'</div>';
+      }).join('');
+      var already=o.hold?'<div class="msg err">Already on hold'+(o.hold_reason?(' — '+esc(o.hold_reason)):'')+'</div>':'';
+      return '<div class="card2">'+
+        '<div class="kv"><span>Order</span><b>'+platPill(o.platform)+' …'+esc((o.tracking||'').slice(-7))+'</b></div>'+
+        '<div class="kv"><span>Buyer</span><b>'+esc(o.buyer_name||o.buyer_username||'—')+'</b></div>'+
+        '<div class="kv"><span>Status</span><b style="max-width:62%">'+statusTxt+'</b></div>'+
+        '<div style="margin:8px 0 2px" class="mtitle">What\\'s in this box</div>'+itln+already+
+        '<label style="margin-top:12px">Message to the floor (editable)</label>'+
+        '<input class="alReason" id="alR'+idx+'" value="'+esc(AL_MSG)+'">'+
+        '<button class="btn stop alStop" data-sid="'+esc(o.shipment_id)+'" data-i="'+idx+'">🛑 Stop this order from packing</button>'+
+        '<div class="msg" id="alSM'+idx+'"></div></div>';
+    }).join('');
+    Array.prototype.forEach.call(document.querySelectorAll('#alResults .alStop'),function(b){
+      b.onclick=function(){
+        var sid=b.getAttribute('data-sid'),i=b.getAttribute('data-i'),
+            reason=document.getElementById('alR'+i).value.trim(),sm=document.getElementById('alSM'+i);
+        b.disabled=true;
+        J('/api/control/hold',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({shipment_id:sid,scope:'both',reason:reason})}).then(function(r){
+          if(!r.ok){b.disabled=false;sm.textContent=r.error||'Failed';sm.className='msg err';return;}
+          sm.textContent='🛑 Stopped (Pack + Pick). The floor is blocked and will see your message.';sm.className='msg ok';loadHolds();
+        }).catch(function(){b.disabled=false;sm.textContent='Network error';sm.className='msg err';});
+      };
+    });
+  }).catch(function(){m.textContent='Network error';m.className='msg err';});
+}
 </script>
 </body></html>'''
