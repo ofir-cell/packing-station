@@ -16432,9 +16432,10 @@ document.getElementById('tabBtnAfter').onclick=function(){showTab('after');};
 // ── After-Live solution ──────────────────────────────────────────────
 var AL_MSG="One of the products doesn't match this order — please bring it to the warehouse manager to get the correct item.";
 function alLoadShows(){
-  J('/api/cleanup/shows').then(function(shows){
+  J('/api/after-live/shows').then(function(d){
+    var shows=(d&&d.shows)||[];
     var sel=document.getElementById('alShow');
-    if(!shows||!shows.length){sel.innerHTML='<option value="">No recent lives found</option>';return;}
+    if(!shows.length){sel.innerHTML='<option value="">No recent lives found</option>';return;}
     sel.innerHTML='<option value="">— choose a live —</option>'+shows.map(function(s){
       return '<option value="'+esc(s.label)+'">'+esc(s.label)+' · '+s.shipments+' orders</option>';}).join('');
   }).catch(function(){document.getElementById('alShow').innerHTML='<option value="">Could not load lives</option>';});
@@ -16461,16 +16462,33 @@ function alFind(){
         return '<div class="itline'+(lo?' lo':'')+'">'+(lo?'👉 ':'')+'<span>#'+esc(it.sku)+' '+esc(it.product_name||'')+(it.quantity>1?(' ×'+it.quantity):'')+'</span>'+pk+'</div>';
       }).join('');
       var already=o.hold?'<div class="msg err">Already on hold'+(o.hold_reason?(' — '+esc(o.hold_reason)):'')+'</div>':'';
+      var loItem=(o.items||[]).filter(function(it){return String(it.sku)===String(d.sticker);})[0];
+      var lpart=loItem?loItem.part:(d.part||0);
       return '<div class="card2">'+
         '<div class="kv"><span>Order</span><b>'+platPill(o.platform)+' …'+esc((o.tracking||'').slice(-7))+'</b></div>'+
         '<div class="kv"><span>Buyer</span><b>'+esc(o.buyer_name||o.buyer_username||'—')+'</b></div>'+
         '<div class="kv"><span>Status</span><b style="max-width:62%">'+statusTxt+'</b></div>'+
         '<div style="margin:8px 0 2px" class="mtitle">What\\'s in this box</div>'+itln+already+
+        '<button class="btn find alPrint" style="width:100%;margin-top:12px" data-sid="'+esc(o.shipment_id)+'" data-part="'+lpart+'" data-i="'+idx+'">🖨️ Print label + packing slip</button>'+
         '<label style="margin-top:12px">Message to the floor (editable)</label>'+
         '<input class="alReason" id="alR'+idx+'" value="'+esc(AL_MSG)+'">'+
         '<button class="btn stop alStop" data-sid="'+esc(o.shipment_id)+'" data-i="'+idx+'">🛑 Stop this order from packing</button>'+
         '<div class="msg" id="alSM'+idx+'"></div></div>';
     }).join('');
+    Array.prototype.forEach.call(document.querySelectorAll('#alResults .alPrint'),function(b){
+      b.onclick=function(){
+        var i=b.getAttribute('data-i'),part=b.getAttribute('data-part'),sm=document.getElementById('alSM'+i),old=b.textContent;
+        b.disabled=true;b.textContent='Fetching label…';
+        J('/api/reprint',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({show:document.getElementById('alShow').value,sticker:document.getElementById('alSticker').value.trim(),part:part,doc_type:'BOTH'})}).then(function(r){
+          b.disabled=false;b.textContent=old;
+          if(!r.ok){sm.textContent=r.error||'No label found';sm.className='msg err';return;}
+          var urls=[];(r.packages||[]).forEach(function(p){(p.docs||[]).forEach(function(dd){if(dd.doc_url)urls.push(dd.doc_url);});});
+          if(!urls.length){sm.textContent='No printable document returned';sm.className='msg err';return;}
+          urls.forEach(function(u){window.open(u,'_blank');});
+          sm.textContent='🖨️ Opened '+urls.length+' document'+(urls.length===1?'':'s')+' to print.';sm.className='msg ok';
+        }).catch(function(){b.disabled=false;b.textContent=old;sm.textContent='Network error';sm.className='msg err';});
+      };
+    });
     Array.prototype.forEach.call(document.querySelectorAll('#alResults .alStop'),function(b){
       b.onclick=function(){
         var sid=b.getAttribute('data-sid'),i=b.getAttribute('data-i'),

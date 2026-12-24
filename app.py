@@ -23938,6 +23938,27 @@ def api_control_holds():
 # staff used to hop across 3 screens (live product data → TRACK → Warehouse Control). This finds the
 # order(s) a leftover sticker belongs to — tracking, pick status, who picked, the whole box — so they
 # can hold the mismatched order from packing in one place. All data already lives in shipments/items.
+@app.route("/api/after-live/shows")
+@req_role("admin","manager","cs")
+def api_after_live_shows():
+    """Lives for the After-Live picker: last 10 days, excluding shows already marked DONE — a fairer
+    window than the cleanup screen's 5-day list for reconciling leftovers from a live still in play."""
+    c=sdb()
+    try:
+        try: done={r["import_label"] for r in c.execute("SELECT import_label FROM show_state WHERE done=1").fetchall()}
+        except Exception: done=set()
+        rows=c.execute("""SELECT import_label AS label, COUNT(*) AS shipments, MAX(imported_at) AS imported_at,
+                                 GROUP_CONCAT(DISTINCT platform) AS platform
+                          FROM shipments
+                          WHERE import_label IS NOT NULL AND import_label<>''
+                            AND imported_at >= datetime('now','-10 days')
+                          GROUP BY import_label ORDER BY MAX(imported_at) DESC""").fetchall()
+    finally:
+        c.close()
+    out=[{"label":r["label"],"shipments":r["shipments"],"platform":r["platform"],
+          "imported_at":r["imported_at"]} for r in rows if r["label"] not in done]
+    return jsonify({"ok":True,"shows":out})
+
 @app.route("/api/after-live/lookup")
 @req_role("admin","manager","cs")
 def api_after_live_lookup():

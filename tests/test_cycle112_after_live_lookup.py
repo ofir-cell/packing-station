@@ -45,6 +45,25 @@ def test_lookup_requires_show_and_sticker(appmod, admin):
     assert admin.get("/api/after-live/lookup?show=X").get_json()["ok"] is False
 
 
+def test_after_live_shows_window_and_done(appmod, admin, sdb):
+    """Shows list = last 10 days, excluding DONE shows (fairer than the 5-day cleanup list)."""
+    tag = uuid.uuid4().hex[:5]
+    recent = "Recent " + tag; old = "Old " + tag; done = "Done " + tag
+    c = sdb()
+    c.execute("INSERT INTO shipments(shipment_id,status,import_label,platform,imported_at) VALUES(?,?,?,'tiktok',datetime('now'))",
+              ("r-"+tag, "pending", recent))
+    c.execute("INSERT INTO shipments(shipment_id,status,import_label,platform,imported_at) VALUES(?,?,?,'tiktok',datetime('now','-20 days'))",
+              ("o-"+tag, "pending", old))                 # older than 10 days → excluded
+    c.execute("INSERT INTO shipments(shipment_id,status,import_label,platform,imported_at) VALUES(?,?,?,'tiktok',datetime('now'))",
+              ("d-"+tag, "pending", done))
+    c.execute("INSERT INTO show_state(import_label,done) VALUES(?,1) ON CONFLICT(import_label) DO UPDATE SET done=1", (done,))
+    c.commit(); c.close()
+    labels = {s["label"] for s in admin.get("/api/after-live/shows").get_json()["shows"]}
+    assert recent in labels
+    assert old not in labels          # >10 days
+    assert done not in labels         # marked DONE
+
+
 def test_lookup_admin_only(appmod, client, sdb):
     label, a, b = _seed(sdb)
     with client.session_transaction() as s:
