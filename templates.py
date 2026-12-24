@@ -7035,6 +7035,10 @@ function toast(m,err){var t=document.getElementById('toast');t.textContent=m;t.c
 
 function loadShows(){
     fetch('/api/cleanup/shows').then(function(r){return r.json()}).then(function(shows){
+        // Deep-link via ?show=NAME (pickers are redirected here to clear a specific show).
+        // Open it FIRST and unconditionally — even an OLD show outside the 5-day list window,
+        // and even when the list is empty — so a behind/old order is never a dead end.
+        if(preLabel){var pl=preLabel;preLabel=null;openShow(pl);}
         var grid=document.getElementById('showsGrid');
         var empty=document.getElementById('emptyShows');
         if(!shows||shows.length===0){
@@ -7057,10 +7061,6 @@ function loadShows(){
         grid.querySelectorAll('.show-card').forEach(function(el){
             el.addEventListener('click',function(){openShow(el.dataset.label)});
         });
-        // Deep-link via ?show=NAME — pickers get redirected here from /pick.
-        // In pre-pick mode always open the show (even if it has no cancellations) so the
-        // worker lands on the clean-out screen with the "start picking" hand-off.
-        if(preLabel){var match=shows.find(function(x){return x.label===preLabel});if(match||prePick){openShow(preLabel);preLabel=null}}
     });
 }
 
