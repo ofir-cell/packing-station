@@ -88,13 +88,14 @@ DRIVER = """<script>(async function(){
     out.camera=await until(function(){return !!sm},20000);
     for(var i=0;i<(+P.get('boxes')||1);i++){
       await until(function(){return st!=='e'&&st!=='d'&&st!=='u'},9000);
-      startRec(P.get('trk')); await until(function(){return st==='c'},9000); await wait(secs*1000);
+      startRec(P.get('trk')); await until(function(){return st==='c'},9000); var a=Date.now(); await wait(secs*1000);
       var s=sm.getVideoTracks()[0].getSettings(),m=mr.mimeType,b=mr.videoBitsPerSecond,u0=Date.now();
       finishBox(); await until(function(){return st==='d'||st==='e'},20000);
-      out.tries.push({mime:m,kbps:Math.round(b/1000),cam:[s.width,s.height,s.frameRate],end:st,upload_ms:Date.now()-u0});
+      out.tries.push({mime:m,from:a,to:u0,kbps:Math.round(b/1000),cam:[s.width,s.height,s.frameRate],end:st,upload_ms:Date.now()-u0});
     }
     var f=(await (await _f('/__last?trk='+P.get('trk'))).text());
-    if(f){var v=document.createElement('video');v.muted=true;v.preload='auto';v.src='/media/video/'+f;
+    if(f){var h=await _f('/media/video/'+f,{redirect:'manual'}); out.media=[h.status,h.headers.get('content-type'),(await h.blob()).size];
+      var v=document.createElement('video');v.muted=true;v.preload='auto';v.src='/media/video/'+f;
       out.play=await new Promise(function(r){v.onerror=function(){r({error:v.error&&v.error.message})};
         v.onended=function(){r({w:v.videoWidth,h:v.videoHeight,ended_at:v.currentTime,duration:String(v.duration)})};
         setTimeout(function(){r({stuck_at:v.currentTime,w:v.videoWidth})},15000);v.play()});}
@@ -116,6 +117,8 @@ class Station:
 
     def __init__(self, A):
         self.A, self.results = A, {}
+        with A.update_json(A.USERS_FILE) as users:          # films boxes, and may open videos (cs)
+            users["mp4packer"] = {"password": "x", "role": "worker", "extra_roles": ["cs"], "name": "Packer", "org": A.DEFAULT_ORG}
         self.srv = _Srv(("127.0.0.1", 0), _Quiet); self.srv.set_app(self.app)
         self.port = self.srv.server_port
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
@@ -126,7 +129,7 @@ class Station:
         q = {k: v[0] for k, v in parse_qs(env.get("QUERY_STRING", "")).items()}
         if path == "/__go":
             cookie = A.app.session_interface.get_signing_serializer(A.app).dumps(
-                dict(user="w", name="Packer", role="worker", roles=["worker", "cs"], org=A.DEFAULT_ORG, station=q["sid"]))
+                dict(user="mp4packer", name="Packer", role="worker", roles=["worker", "cs"], org=A.DEFAULT_ORG, station=q["sid"]))
             start("302 Found", [("Location", "/?" + env["QUERY_STRING"]),
                                 ("Set-Cookie", "%s=%s; Path=/" % (A.app.config["SESSION_COOKIE_NAME"], cookie))])
             return [b""]
@@ -201,7 +204,7 @@ def _webm(r):
     assert not r.get("error"), r["error"]
     assert r["tries"][-1]["end"] == "d" and r["status"] == "packed"
     assert len(r["files"]) == 1 and r["files"][0].endswith(".webm") and r["data"][:4] == b"\x1a\x45\xdf\xa3"
-    assert r["play"].get("ended_at"), r["play"]
+    assert r["media"][:2] == [200, "video/webm"] and r["play"].get("ended_at"), (r["media"], r["play"])
 
 
 @needs_chrome
@@ -214,7 +217,8 @@ def test_station_films_h264_mp4_at_720p(runs):
     i = mp4_info(r["data"])
     assert (i["codec"], i["width"], i["height"]) == ("avc1", 1280, 720)
     assert i["frames"] >= 20                                     # ~15 a second for 3.3 s, with room for a busy runner
-    assert r["play"].get("ended_at", 0) > 2 and r["play"]["w"] == 1280      # plays to the end from /media/video
+    assert r["media"] == [200, "video/mp4", len(r["data"])]
+    assert r["play"].get("ended_at", 0) > 2 and r["play"]["w"] == 1280, r["play"]      # plays to the end
 
 
 @needs_chrome
