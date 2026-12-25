@@ -73,6 +73,8 @@ git push origin main
 
 Required Railway env vars: `SECRET_KEY`, `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `RETENTION_DAYS=30`, `DATA_DIR=/data`, plus `ANTHROPIC_API_KEY` if AI parsing is wanted.
 
+Optional: `PACK_MP4_STATIONS` — which packing stations record H.264 MP4 at 720p. Unset = all of them, `S3` or `S1,S3` = only those, `none` = back to WebM at 480p everywhere. A station picks a change up when its page is refreshed. A browser that cannot record H.264 stays on WebM by itself.
+
 See `DEPLOYMENT.md` in the drafts folder for the full first-time setup (R2 bucket, lifecycle rules, API tokens).
 
 ---
