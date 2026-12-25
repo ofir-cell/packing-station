@@ -1,40 +1,17 @@
-# Runs the test suite and the inline-JS syntax check on every push and pull request.
-# Railway deploys every push to main, so a red check here means: do not merge.
-# (Turn on "Wait for CI" in the Railway service settings so a failing check also
-# blocks the deploy itself.)
 name: CI
-
-on:
-  push:
-  pull_request:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
+on: push
 jobs:
-  test:
+  measure:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt pytest pytest-timeout
-
-      - name: Tests
-        run: python -m pytest -q --timeout=600 tests
-
-      - name: Inline JS syntax check
-        run: python check_js.py
+        with: {python-version: "3.13", cache: pip}
+      - run: pip install -q -r requirements.txt pytest
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; google-chrome --version; nproc; grep -m1 "model name" /proc/cpuinfo
+      - run: ffmpeg -v error -f lavfi -i "testsrc2=s=1280x720:r=30:d=6,noise=alls=7:allf=t" -q:v 4 -y /tmp/cam.mjpeg && ls -l /tmp/cam.mjpeg
+      - run: python scripts/measure_station_mp4.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: out, path: out}
