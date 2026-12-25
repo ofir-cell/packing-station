@@ -899,7 +899,25 @@ setInterval(function(){if(st==='r'&&document.activeElement!==mi)mi.focus();if(st
 // chosen camera per machine (localStorage), auto-prefer an external camera the first
 // time, and the "Camera" badge is clickable to switch between them.
 var CAM_KEY='packCamId', CAMS=[], curCamId=null;
-function camConstraints(id){var v={width:{ideal:854,max:1280},height:{ideal:480,max:720},frameRate:{ideal:15,max:24}};
+// ── Recording format ──
+// 'mp4'  = H.264 MP4 at 720p (what TikTok accepts and what the iPhone app already sends).
+// 'webm' = the original VP8 WebM at 480p. Used when this station is switched off in
+//          PACK_MP4_STATIONS, when the browser cannot record H.264, or for 24h after an
+//          MP4 recording failed on this computer (so one bad encoder never stops packing).
+var REC_WANT='__STATION_REC__', NOMP4_KEY='packNoMp4';
+var MP4_TYPES=['video/mp4;codecs=avc1.42E01F','video/mp4;codecs=avc1.4D401F','video/mp4;codecs=avc1.64001F'];
+var WEBM_TYPES=['video/webm;codecs=vp8','video/webm;codecs=vp9','video/webm','video/mp4'];
+function firstType(c){for(var i=0;i<c.length;i++){try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}return '';}
+function mp4Blocked(){try{return Date.now()-(+localStorage.getItem(NOMP4_KEY)||0)<86400000}catch(e){return window._noMp4===true}}
+function blockMp4(why){window._noMp4=true;try{localStorage.setItem(NOMP4_KEY,String(Date.now()))}catch(e){}
+  try{console.warn('[rec] MP4 failed on this station, using WebM for 24h: '+why)}catch(e){}
+  // drop the open camera back to 480p too — WebM at 720p is the heaviest thing we could ask of a weak computer
+  var tr=sm&&sm.getVideoTracks?sm.getVideoTracks()[0]:null;
+  if(tr&&tr.applyConstraints){try{return tr.applyConstraints(camConstraints().video).catch(function(){})}catch(e){}}
+  return Promise.resolve();}
+function recMode(){return (REC_WANT==='mp4'&&!mp4Blocked()&&firstType(MP4_TYPES))?'mp4':'webm'}
+function camConstraints(id){var hd=recMode()==='mp4';
+  var v={width:{ideal:hd?1280:854,max:1280},height:{ideal:hd?720:480,max:720},frameRate:{ideal:15,max:24}};
   if(id)v.deviceId={exact:id}; return {video:v,audio:false};}
 function stopCam(){if(sm){try{sm.getTracks().forEach(function(t){t.stop()})}catch(e){}}}
 function savedCamId(){try{return localStorage.getItem(CAM_KEY)||null}catch(e){return null}}
@@ -957,8 +975,8 @@ function onDocCam(e){var m=document.getElementById('camMenu'),c=document.getElem
   if(m&&!m.contains(e.target)&&e.target!==c&&!c.contains(e.target))closeCamMenu();}
 (function(){var cm=document.getElementById('cm'); if(cm){cm.style.cursor='pointer'; cm.title='Switch camera'; cm.addEventListener('click',function(e){e.stopPropagation();toggleCamMenu();});}})();
 initCam();
-function pickMime(){var c=['video/webm;codecs=vp8','video/webm;codecs=vp9','video/webm','video/mp4'];
-  for(var i=0;i<c.length;i++){try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}return '';}
+// The H.264 codec is always asked for by name: a bare 'video/mp4' may be VP9 or AV1 inside.
+function pickMime(){return (recMode()==='mp4'&&firstType(MP4_TYPES))||firstType(WEBM_TYPES);}
 function startRec(trk){if(!sm){alert(t('nocamera'));return}
   // cycle-81: a HELD order must never open the camera or record. Check BEFORE recording —
   // the old flow started the recorder first and only showed the flash afterwards, so the
@@ -968,7 +986,11 @@ function startRec(trk){if(!sm){alert(t('nocamera'));return}
     _beginRec(trk, d);
   }).catch(function(){ _beginRec(trk, null); });   // network hiccup → don't block the floor; loadChecklist re-checks
 }
-function _beginRec(trk, pre){if(!sm){alert(t('nocamera'));return}ct=trk;ch=[];
+function _beginRec(trk, pre){if(!sm){alert(t('nocamera'));return}ct=trk;
+  if(!_startRecorder()){blockMp4('could not start');_startRecorder();}
+  t0=Date.now();startTmr();document.getElementById('rk').textContent=trk;go('c');loadChecklist(trk,pre);packBegin(trk)}
+// Starts recording the camera into a fresh buffer. False = an MP4 recorder would not start.
+function _startRecorder(){
   // Match bitrate to the ACTUAL capture resolution — a fixed rate starves VP8 at
   // 720p/1080p and the picture pixelates on motion with no keyframe to recover.
   // Target ~0.15 bit/pixel, clamped 1.5–6 Mbps (short clips stay small).
@@ -976,12 +998,17 @@ function _beginRec(trk, pre){if(!sm){alert(t('nocamera'));return}ct=trk;ch=[];
   var vs=(vt&&vt.getSettings)?vt.getSettings():{};
   var w=vs.width||854,h=vs.height||480,fps=vs.frameRate||15;
   var br=Math.round(w*h*fps*0.15);br=Math.max(1500000,Math.min(br,6000000));
-  var opts={videoBitsPerSecond:br};var mime=pickMime();if(mime)opts.mimeType=mime;
-  try{mr=new MediaRecorder(sm,opts)}catch(e){try{mr=new MediaRecorder(sm,{videoBitsPerSecond:br})}catch(e2){mr=new MediaRecorder(sm)}}
+  var opts={videoBitsPerSecond:br};var mime=pickMime(),mp4=/avc1/.test(mime);if(mime)opts.mimeType=mime;
+  try{mr=new MediaRecorder(sm,opts)}catch(e){if(mp4)return false;try{mr=new MediaRecorder(sm,{videoBitsPerSecond:br})}catch(e2){mr=new MediaRecorder(sm)}}
   try{console.log('[rec] '+w+'x'+h+'@'+fps+'fps '+Math.round(br/1000)+'kbps '+(mime||'default'))}catch(e){}
-  mr.ondataavailable=function(e){if(e.data.size>0)ch.push(e.data)};
-  mr.start();  // no timeslice → one complete blob on stop (no chunk-join risk)
-  t0=Date.now();startTmr();document.getElementById('rk').textContent=trk;go('c');loadChecklist(trk,pre);packBegin(trk)}
+  var r=mr,buf=[];ch=buf;   // each recorder owns its buffer: a failed one can never mix into the next
+  r.ondataavailable=function(e){if(e.data.size>0)buf.push(e.data)};
+  // The MP4 encoder died in the middle of a box: carry on filming this same box in WebM.
+  if(mp4)r.onerror=function(ev){
+    blockMp4((ev&&ev.error&&ev.error.name)||'encoder error').then(function(){if(mr===r&&st==='c')_startRecorder()});
+  };
+  try{r.start()}catch(e){if(mp4)return false;throw e}   // no timeslice → one complete blob on stop (no chunk-join risk)
+  return true;}
 
 // ─── Packer item-count reminder (NO touch / NO buttons) ───
 // After each scan we look up the shipment and:
@@ -1232,11 +1259,15 @@ function packScan(raw,t){
     psFb(pt('offline'),'bad');beep(false);
   });
 }
-function stopRec(){return new Promise(function(res){mr.onstop=res;mr.stop()})}
+function stopRec(){return new Promise(function(res){if(!mr||mr.state==='inactive'){res();return}mr.onstop=res;mr.stop()})}
 function capPhoto(){var v=document.getElementById('pv'),c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);return new Promise(function(res){c.toBlob(res,'image/jpeg',.7)})}
-function upload(){var my=ct;go('u');var dur=Math.round((Date.now()-t0)/1000);var vb=new Blob(ch,{type:'video/webm'});
+function upload(){var my=ct;go('u');var dur=Math.round((Date.now()-t0)/1000);
+var vt=((mr&&mr.mimeType)||'video/webm').split(';')[0],vx=vt==='video/mp4'?'.mp4':'.webm',vb=new Blob(ch,{type:vt});
+// An encoder can also fail silently and hand back an empty file. Never save that as proof: show
+// "upload failed" so the box is filmed again, and it will be filmed in WebM.
+var noVideo=vx==='.mp4'&&vb.size<1024&&dur>=3;if(noVideo)blockMp4('empty recording');
 var moved=function(){return ct!==my&&st==='c'};   // the next box is already recording: don't touch its screen
-return capPhoto().then(function(pb){var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('video',vb,my+'.webm');if(pb)fd.append('photo',pb,my+'.jpg');
+return capPhoto().then(function(pb){if(noVideo)return {json:function(){return {ok:false}}};var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('video',vb,my+vx);if(pb)fd.append('photo',pb,my+'.jpg');
 return fetch('/api/upload',{method:'POST',body:fd})}).then(function(r){return r.json()}).then(function(d){
 if(d.ok&&moved()){n++;document.getElementById('cn').textContent=n;loadMyStats();return}
 if(!d.ok&&moved()){psFb(t('uploadfailed')||'Previous upload failed','bad');return}

@@ -4879,6 +4879,19 @@ def _is_mobile_device():
     ua = (request.headers.get("User-Agent", "") or "").lower()
     return any(m in ua for m in ("iphone", "ipad", "android", "mobile", "tablet"))
 
+def _station_rec(sid):
+    """Recording format for one packing station: 'mp4' (H.264, 720p) or 'webm' (VP8, 480p).
+
+    PACK_MP4_STATIONS (Railway variable) decides, with no code change:
+      unset / empty / "all"  → every station records MP4
+      "S1" or "S1,S3"        → only these stations (pilot); the rest keep WebM
+      "none"                 → every station back to WebM (rollback)
+    A browser that cannot record H.264 uses WebM whatever this says (see recMode() in
+    WORKER_HTML). The page reads it on load, so a station picks a change up on refresh."""
+    v=os.environ.get("PACK_MP4_STATIONS","").strip().lower()
+    if v in ("","all","*"): return "mp4"
+    return "mp4" if str(sid or "").strip().lower() in [x.strip() for x in v.split(",")] else "webm"
+
 @app.route("/")
 def index():
     machine_mode = request.cookies.get("machine_mode", "")
@@ -4919,6 +4932,7 @@ def index():
         return (WORKER_HTML
             .replace("__NAME__", esc(session["name"]))
             .replace("__STATION__", session.get("station_name",""))
+            .replace("__STATION_REC__", _station_rec(session.get("station","S1")))
             .replace("__SID__", session.get("station","S1")) + _heartbeat_js("pack") + _staging_banner())
     return redirect("/home")
 
