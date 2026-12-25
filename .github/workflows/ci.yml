@@ -10,7 +10,7 @@ jobs:
         with: {python-version: "3.13", cache: pip}
       - run: pip install -q -r requirements.txt pytest
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; google-chrome --version; nproc; grep -m1 "model name" /proc/cpuinfo
-      - run: ffmpeg -v error -f lavfi -i "testsrc2=s=1280x720:r=30:d=6,noise=alls=7:allf=t" -q:v 4 -y /tmp/cam.mjpeg && ls -l /tmp/cam.mjpeg
+      - run: ffmpeg -v error -f lavfi -i "testsrc2=s=1280x720:r=30:d=6,noise=alls=7:allf=t" -q:v 4 -y /tmp/cam720.mjpeg && ffmpeg -v error -i /tmp/cam720.mjpeg -vf scale=854:480 -r 30 -q:v 4 -y /tmp/cam480.mjpeg && ls -l /tmp/cam*.mjpeg
       - run: python scripts/measure_station_mp4.py
       - uses: actions/upload-artifact@v4
         if: always()

@@ -95,10 +95,10 @@ DRIVER = """<script>(async function(){
     }
     var f=(await (await _f('/__last?trk='+P.get('trk'))).text());
     if(f){var h=await _f('/media/video/'+f,{redirect:'manual'}); out.media=[h.status,h.headers.get('content-type'),(await h.blob()).size];
-      var v=document.createElement('video');v.muted=true;v.preload='auto';v.src='/media/video/'+f;
+      var v=document.createElement('video');v.muted=true;v.preload='auto';v.src='/media/video/'+f;v.addEventListener('loadedmetadata',function(){out.meta=[String(v.duration),v.videoWidth,v.videoHeight]});
       out.play=await new Promise(function(r){v.onerror=function(){r({error:v.error&&v.error.message})};
         v.onended=function(){r({w:v.videoWidth,h:v.videoHeight,ended_at:v.currentTime,duration:String(v.duration)})};
-        setTimeout(function(){r({stuck_at:v.currentTime,w:v.videoWidth})},15000);v.play()});}
+        setTimeout(function(){v.onseeked=function(){r({seek10:v.currentTime,duration:String(v.duration),seekable:v.seekable.length?v.seekable.end(0):null})};v.currentTime=10;},3000);setTimeout(function(){r({seek:'failed',t:v.currentTime})},9000);v.play()});}
   }catch(e){out.error=String(e&&e.stack||e)}
   await _f('/__result?id='+P.get('id'),{method:'POST',body:JSON.stringify(out)});
 })()</script>"""
