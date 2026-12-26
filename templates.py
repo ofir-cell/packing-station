@@ -899,7 +899,7 @@ setInterval(function(){if(st==='r'&&document.activeElement!==mi)mi.focus();if(st
 // chosen camera per machine (localStorage), auto-prefer an external camera the first
 // time, and the "Camera" badge is clickable to switch between them.
 var CAM_KEY='packCamId', CAMS=[], curCamId=null;
-function camConstraints(id){var v={width:{ideal:854,max:1280},height:{ideal:480,max:720},frameRate:{ideal:15,max:24}};
+function camConstraints(id){var v={width:{ideal:1280,max:1280},height:{ideal:720,max:720},frameRate:{ideal:15,max:24}};
   if(id)v.deviceId={exact:id}; return {video:v,audio:false};}
 function stopCam(){if(sm){try{sm.getTracks().forEach(function(t){t.stop()})}catch(e){}}}
 function savedCamId(){try{return localStorage.getItem(CAM_KEY)||null}catch(e){return null}}
