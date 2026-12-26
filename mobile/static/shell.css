@@ -124,3 +124,5 @@ body.m-locked{overflow:hidden}
 .pk-stop h2{font-size:var(--m-fs-largetitle);font-weight:800;letter-spacing:-.02em;margin:0 0 var(--m-2)}
 .pk-stop p{font-size:var(--m-fs-body);opacity:.92;margin:0 0 var(--m-8);max-width:320px}
 .pk-stop .m-btn{background:#fff;color:var(--m-red);width:100%;max-width:360px}
+.pk-hold{background:#7f1d1d}
+.pk-hold .m-btn{color:#7f1d1d}

@@ -39,6 +39,7 @@
     note: 'Note (optional)', describe: 'Describe the problem…', reportskip: 'Report & skip',
     pickreason: 'Choose what is wrong, or write a note', reported: 'Reported to your manager',
     dontpick: "Don't pick this order", cancelledsub: 'The customer cancelled it. Put any items back and scan the next label.', scannext: 'Scan next label',
+    onholdtitle: 'Order on hold', onhold: 'This order is on hold. Please check with a manager.',
     customer: 'Customer', error: 'Something went wrong. Try again.',
     tab_today: 'Today', tab_pack: 'Pack', tab_track: 'Track', tab_more: 'More', switchlang: 'Cambiar a español'
   };
@@ -73,6 +74,7 @@
     note: 'Nota (opcional)', describe: 'Describe el problema…', reportskip: 'Reportar y saltar',
     pickreason: 'Elige qué pasa o escribe una nota', reported: 'Reportado a tu gerente',
     dontpick: 'No recojas este pedido', cancelledsub: 'El cliente lo canceló. Devuelve los artículos y escanea la siguiente etiqueta.', scannext: 'Escanear siguiente',
+    onholdtitle: 'Pedido en espera', onhold: 'This order is on hold. Please check with a manager.',
     customer: 'Cliente', error: 'Algo salió mal. Intenta de nuevo.',
     tab_today: 'Hoy', tab_pack: 'Empacar', tab_track: 'Rastrear', tab_more: 'Más', switchlang: 'Switch to English'
   };
@@ -80,7 +82,17 @@
   M.applyI18n();
   $('langBtn').querySelector('.m-lang').textContent = M.lang === 'en' ? 'ES' : 'EN';
   $('langBtn').setAttribute('aria-label', t('switchlang'));
-  $('langBtn').addEventListener('click', function () { M.setLang(M.lang === 'en' ? 'es' : 'en'); });
+  $('langBtn').addEventListener('click', function () {
+    // Reload keeps the language, but a web view can drop the pushed ?order= URL.
+    // Stash the open order so EN/ES comes back to the same order.
+    try {
+      sessionStorage.setItem('mPickResume', JSON.stringify({
+        order: (order && order.sid) || '',
+        show: currentShow || ''
+      }));
+    } catch (e) {}
+    M.setLang(M.lang === 'en' ? 'es' : 'en');
+  });
 
   var CHEV = '<svg class="m-row__chev" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 1l6 6-6 6" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   var CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
@@ -288,17 +300,39 @@
 
   /* A label carries the tracking number; /api/pick/<id> takes the shipment id. Try it
      as an id first, then resolve it through the general lookup — as the desktop does. */
+  function holdMessage(d) {
+    if (!d) return '';
+    if (d.error === 'order_on_hold' || d.held) return d.message || t('onhold');
+    return '';
+  }
+  function showHold(msg) {
+    $('holdMsg').textContent = msg || t('onhold');
+    $('holdStop').hidden = false;
+    M.haptic('error');
+  }
   function lookup(code) {
     if (busy || !code) return;
     busy = true;
     M.api('/api/pick/' + encodeURIComponent(code)).then(function (d) {
+      if (holdMessage(d)) return { _hold: holdMessage(d) };
       if (d && d.ok) return d;
       return M.api('/api/shipment/' + encodeURIComponent(code)).then(function (d2) {
+        var hm = holdMessage(d2);
+        if (hm) {
+          var scope = (d2.hold && d2.hold.scope) || 'pack';
+          // Pack-only still can be picked. Scope 'both' cannot.
+          if (scope !== 'both' && d2.hold && d2.hold.shipment_id) {
+            return M.api('/api/pick/' + encodeURIComponent(d2.hold.shipment_id));
+          }
+          return { _hold: hm };
+        }
         if (!d2 || !d2.ok || !d2.shipment) { M.toast(t('noshipment') + ' ' + code, 'error'); return null; }
         return M.api('/api/pick/' + encodeURIComponent(d2.shipment.shipment_id));
       });
     }).then(function (d) {
       busy = false;
+      if (d && d._hold) { showHold(d._hold); return; }
+      if (d && holdMessage(d)) { showHold(holdMessage(d)); return; }
       if (d) openOrder(d);
     }).catch(function (e) {
       busy = false;
@@ -309,7 +343,8 @@
 
   // ── Order ────────────────────────────────────────────────────────────────
   function openOrder(d) {
-    if (!d.ok) { M.toast(d.error || t('lookupfailed'), 'error'); return; }
+    if (holdMessage(d)) { showHold(holdMessage(d)); return; }
+    if (!d.ok) { M.toast((d && d.message) || (d && d.error) || t('lookupfailed'), 'error'); return; }
     var s = d.shipment || {};
     if (d.cleanup_blocked) {
       M.toast(t('clearcancelled'), 'error');
@@ -452,7 +487,8 @@
     M.haptic('tap');
     M.api('/api/pick/item/' + id + '/toggle', { method: 'POST' }).then(function (d) {
       it._busy = false;
-      if (!d.ok) { M.toast(d.error || t('error'), 'error'); return; }
+      if (holdMessage(d)) { showHold(holdMessage(d)); return; }
+      if (!d.ok) { M.toast(d.message || d.error || t('error'), 'error'); return; }
       it.picked = d.picked;
       if (order && order.sid === sid) renderItems();
     }).catch(function () { it._busy = false; M.toast(t('error'), 'error'); });
@@ -486,8 +522,9 @@
       busy = true;
       M.api('/api/pick/complete/' + encodeURIComponent(order.sid), { method: 'POST' }).then(function (d) {
         busy = false;
+        if (holdMessage(d)) { showHold(holdMessage(d)); return; }
         if (!d.ok) {
-          M.toast(d.error || t('error'), 'error');
+          M.toast(d.message || d.error || t('error'), 'error');
           if (d.already_picked) leaveOrder();
           return;
         }
@@ -544,6 +581,7 @@
   // ── Cancelled-order stop screen ──────────────────────────────────────────
   function closeStop() { $('stop').hidden = true; }
   $('stopBtn').addEventListener('click', function () { closeStop(); startScan(); });
+  $('holdBtn').addEventListener('click', function () { $('holdStop').hidden = true; startScan(); });
 
   // ── Connectivity + refresh ───────────────────────────────────────────────
   function netState() { $('offline').hidden = M.online(); }
@@ -557,6 +595,15 @@
   loadStats();
   loadQueue().then(function () {
     var oid = qs.get('order');
+    try {
+      var rawResume = sessionStorage.getItem('mPickResume');
+      if (rawResume) {
+        sessionStorage.removeItem('mPickResume');
+        var rs = JSON.parse(rawResume);
+        if (!oid && rs.order) oid = rs.order;
+        if (rs.show) setCurrentShow(rs.show);
+      }
+    } catch (e) {}
     if (oid && /^[A-Za-z0-9_\-]{1,64}$/.test(oid)) {
       try { history.replaceState({}, '', location.pathname); } catch (e) {}
       M.api('/api/pick/' + encodeURIComponent(oid)).then(function (d) { if (d && d.ok) openOrder(d); }).catch(function () {});

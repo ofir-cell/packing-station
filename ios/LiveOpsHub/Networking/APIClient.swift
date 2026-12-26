@@ -133,7 +133,13 @@ final class APIClient: @unchecked Sendable {
     private func classify(_ resp: HTTPURLResponse, _ data: Data) -> APIError? {
         let msg = (try? decoder.decode(ErrorBody.self, from: data))
         switch resp.statusCode {
-        case 200..<300, 409: return nil            // 409 carries a structured body (e.g. need_org_confirm)
+        case 200..<300: return nil
+        case 409:
+            // Account-deletion confirm stays a structured 409. A warehouse hold is an error the packer must see.
+            if msg?.error == "order_on_hold" {
+                return .server(msg?.message ?? "This order is on hold. Please check with a manager.")
+            }
+            return nil
         case 401: return .notSignedIn
         case 402: return .billing(msg?.message ?? "Your subscription is not active.")
         case 403: return msg?.error == "forbidden" || msg == nil ? .forbidden : .server(msg?.error ?? "Forbidden")
@@ -167,7 +173,7 @@ final class APIClient: @unchecked Sendable {
         guard let http = resp as? HTTPURLResponse else { throw APIError.transport("No response") }
         if let err = classify(http, data) { throw err }
         let r = try decoder.decode(UploadResult.self, from: data)
-        if !r.ok { throw APIError.server(r.error ?? "Upload failed") }
+        if !r.ok { throw APIError.server(r.message ?? r.error ?? "Upload failed") }
         return r
     }
 
