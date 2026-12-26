@@ -1,6 +1,7 @@
 """Cycle-65: Returns module (Phase 1). Receive a return -> match the original outbound shipment by
 tracking -> open a case with the order's expected items -> photograph -> the AI assistant reads/
-writes via a bearer key (audited) -> warehouse restocks (adds back to inventory)."""
+writes via a bearer key (audited). Marking a case restocked does not change inventory — units
+go back on the shelf only through the Returned-to-shelf scan."""
 import io
 import uuid
 
@@ -83,17 +84,23 @@ def test_ai_bearer_key_patch_is_audited(appmod, client, monkeypatch):
     assert bad.status_code == 401
 
 
-def test_restock_adds_to_inventory(appmod, client):
+def test_restock_action_does_not_change_inventory(appmod, client):
+    """The old warehouse 'restocked' button added qty_received back to stock. It must not."""
     A = appmod; hdr = _admin(client, A)
     trk = "9300" + uuid.uuid4().hex[:10]
     _outbound(A, trk)
     cid = client.post("/api/returns", json={"tracking_in": trk}, headers=hdr).get_json()["id"]
-    # mark 2 received on the item
     c = A.sdb(A.DEFAULT_ORG)
     c.execute("UPDATE return_items SET qty_received=2 WHERE case_id=?", (cid,)); c.commit()
-    before = c.execute("SELECT on_hand FROM products WHERE sku='P-A'").fetchone()["on_hand"]; c.close()
-    client.post("/api/returns/%d/action" % cid, json={"action": "restocked"}, headers=hdr)
+    before = c.execute("SELECT on_hand FROM products WHERE sku='P-A'").fetchone()["on_hand"]
+    like = "%case #" + str(cid) + "%"
+    moves = c.execute("SELECT COUNT(*) n FROM stock_moves WHERE note LIKE ?", (like,)).fetchone()["n"]
+    c.close()
+    r = client.post("/api/returns/%d/action" % cid, json={"action": "restocked"}, headers=hdr).get_json()
     c = A.sdb(A.DEFAULT_ORG)
     after = c.execute("SELECT on_hand FROM products WHERE sku='P-A'").fetchone()["on_hand"]
-    st = c.execute("SELECT status FROM return_cases WHERE id=?", (cid,)).fetchone()["status"]; c.close()
-    assert after == before + 2 and st == "restocked"
+    st = c.execute("SELECT status FROM return_cases WHERE id=?", (cid,)).fetchone()["status"]
+    moves2 = c.execute("SELECT COUNT(*) n FROM stock_moves WHERE note LIKE ?", (like,)).fetchone()["n"]
+    c.close()
+    assert r["ok"] and r["stock_changed"] is False and st == "restocked"
+    assert after == before and moves2 == moves
