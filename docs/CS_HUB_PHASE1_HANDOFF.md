@@ -17,8 +17,11 @@ result. The ticket closes.
   decides; you execute exactly what they decided.
 - **Money is owner/manager only.** Refund / reship / cancel or any amount > 0 → only an owner or
   manager can set it. CS staff can approve non-money replies (send reply, ask for photo, reject).
-- **You can't move a ticket into every status.** Allowed for the AI: `ai_ready`, `waiting_customer`,
-  `on_hold`, `customer_replied`, `done`.
+- **You can't move a ticket into every status.** Allowed directly: `ai_ready`, `waiting_customer`,
+  `on_hold`, `customer_replied`. `done` is allowed only when the ticket is already
+  `decided_wait_ai` with `decision` and `decided_by` set, and the same PATCH writes a non-empty
+  `execution_result`. Closing from `new` or `ai_ready` → `403`. Question tickets have no separate
+  approval field, so they follow this same rule (a person must decide first).
 - **Auto lane is off (Phase 3).** `lane:"auto"` → `403`. Everything is Team/Owner for now.
 - Every change you make is written to the audit log as the actor `AI:<key label>`.
 
@@ -68,7 +71,8 @@ call at any time.
 ### One ticket (full)
 `GET /api/tickets/<id>` → ticket + `messages[]` + `log[]` + `warnings[]` + buyer box (flag, tags,
 notes). `warnings[]` are server-computed policy flags (e.g. "RTS buyer not refunded — don't
-message", "no acceptance scan — don't share tracking", "live sales final on Whatnot").
+message", "order isn't packed yet — don't share tracking until it's packed", "live sales final
+on Whatnot"). A packed or shipped order does not get the tracking warning.
 
 ### Search
 `GET /api/tickets/search?q=` — username, name, platform order no., internal order id.
@@ -84,6 +88,8 @@ message", "no acceptance scan — don't share tracking", "live sales final on Wh
   2. Human decides in the app → ticket becomes `decided_wait_ai` and you get a webhook (below).
   3. You execute in the seller dashboard, then
      `PATCH {execution_result:"refunded $3.00 on Whatnot", final_reply_en:"…", executed_at:"…", status:"done"}`.
+     That `done` is rejected with `403` unless the ticket is already `decided_wait_ai` with
+     `decision` and `decided_by` set and this body includes `execution_result`.
 
 ### Messages
 `POST /api/tickets/<id>/messages` `{ "direction":"in|out|internal", "body":"…", "photos":[…] }`
@@ -121,6 +127,14 @@ Each ticket carries `risk` = green / amber / red with `risk_reasons`. Thresholds
 ## What the owner sets up (once, in Railway)
 1. Mint your key: `POST /api/apikeys {label, org, scopes}` → copy the `ghk_…` key (shown once).
 2. `TICKETS_WEBHOOK_URL` = your endpoint; `TICKETS_WEBHOOK_SECRET` = a shared secret.
+
+## Returns (same bearer key)
+`PATCH /api/returns/<id>` from an AI key (`returns:write` or the legacy `RETURNS_AI_KEY`) must not
+send `decision`, `decision_by`, `refund_amount`, or `refund_status` — those return `403`. Propose
+with `ai_decision` (one of restock / discard / reship / return_to_vendor / hold) and
+`ai_decision_reason`. A manager, CS, or admin accepts it in the return detail ("Accept suggestion"),
+which writes `decision`, `decision_by`, and `decision_at`. Do not set status `restocked`,
+`discarded`, or `reshipped`; a person does that from the warehouse action, which is what moves stock.
 
 ## Phase boundaries
 - **Phase 1 (now):** tickets created by you (from dashboard activity) + manually + from returns; you

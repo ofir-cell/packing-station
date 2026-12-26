@@ -65,19 +65,28 @@ def test_ai_bearer_key_patch_is_audited(appmod, client, monkeypatch):
     _outbound(A, trk)
     cid = client.post("/api/returns", json={"tracking_in": trk}, headers=hdr).get_json()["id"]
     # fresh client with NO session — only the bearer key
-    import flask
     aic = A.app.test_client()
-    # ai_tags as a JSON array must NOT 500 (it's stored JSON-encoded); platform_order_no is patchable.
-    r = aic.patch("/api/returns/%d" % cid, json={"decision": "restock", "ai_summary": "matched to TT request",
-                                                 "ai_tags": ["damaged", "wrong_shade"], "platform_order_no": "1509039434"},
+    # The AI key used to set `decision` directly. A person must confirm, so that is now 403
+    # and the key writes a proposal (ai_decision) instead. ai_tags as a JSON array must NOT
+    # 500 (stored JSON-encoded); platform_order_no stays patchable.
+    denied = aic.patch("/api/returns/%d" % cid, json={"decision": "restock"},
+                       headers={"Authorization": "Bearer secret-ai-key"})
+    assert denied.status_code == 403
+    r = aic.patch("/api/returns/%d" % cid, json={"ai_decision": "restock",
+                                                 "ai_decision_reason": "sealed, resellable",
+                                                 "ai_summary": "matched to TT request",
+                                                 "ai_tags": ["damaged", "wrong_shade"],
+                                                 "platform_order_no": "1509039434"},
                   headers={"Authorization": "Bearer secret-ai-key"}).get_json()
     assert r["ok"] is True
     g = client.get("/api/returns/%d" % cid).get_json()["case"]
-    assert g["decision"] == "restock" and g["decision_by"] == "AI"
+    assert not (g.get("decision") or "") and g["decision_by"] in (None, "")
+    assert g["ai_decision"] == "restock" and g["ai_decision_reason"] == "sealed, resellable"
     assert g["platform_order_no"] == "1509039434"
     assert "damaged" in g["ai_tags"]              # stored as JSON, round-trips with the tag inside
     actions = [l["action"] for l in g["log"]]
-    assert any(a.startswith("set decision") for a in actions)      # the AI change is in the audit log
+    assert any(a.startswith("set ai_decision") for a in actions)    # the proposal is in the audit log
+    assert not any(a == "set decision" or a.startswith("set decision ") for a in actions)
     # a wrong key is rejected
     bad = aic.get("/api/returns", headers={"Authorization": "Bearer wrong"})
     assert bad.status_code == 401
