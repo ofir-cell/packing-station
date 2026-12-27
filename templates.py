@@ -121,7 +121,6 @@ def _navbar(active_page=""):
           ])),
           ("Fulfillment", "📦", _vis([
             ("shipments", "/admin/shipments", "Shipments") if _allowed("shipments") else None,
-            ("shipstatus", "/shipping-status", "Shipment Health") if _allowed("shipstatus") else None,
             ("track", "/admin/track", "Track") if _allowed("track") else None,
             ("cleanup", "/admin/cleanup", "Table Cleanup") if _allowed("cleanup") else None,
             ("issues", "/admin/issues", "Picking / Packing Issues") if _allowed("issues") else None,
@@ -134,13 +133,9 @@ def _navbar(active_page=""):
             ("control", "/admin/control", "Warehouse Control") if _allowed("control") else None,
           ])),
           ("Inventory", "📥", _vis([
-            ("inventory", "/admin/inventory", "Inventory") if _allowed("inventory") else None,
-            ("inventory2", "/admin/inventory2", "Inventory ✨ New") if _allowed("inventory") else None,
+            ("inventory2", "/admin/inventory2", "Inventory") if _allowed("inventory") else None,
             ("productcleanup", "/admin/product-cleanup", "After-Live Cleanup") if _allowed("productcleanup") else None,
             ("purchasing", "/admin/purchasing", "Purchasing") if _allowed("purchasing") else None,
-            ("sku_lookup", "/admin/sku-lookup", "SKU Reconciliation") if _allowed("sku_lookup") else None,
-            ("reprint", "/admin/reprint", "Reprint Label") if _allowed("reprint") else None,
-            ("stocktake", "/admin/stocktake", "Stock Take") if _allowed("stocktake") else None,
           ])),
           ("Analytics", "📊", _vis([
             ("packer", "/admin/packer-analytics", "Warehouse Analytics") if _allowed("packer") else None,
