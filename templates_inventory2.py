@@ -148,6 +148,7 @@ __NAVBAR__
     <div class="sp"></div>
     <a class="btn" href="/admin/inventory">Receive / import ▾</a>
     <a class="btn" href="/admin/inventory" title="The current screen">Old view</a>
+    <button class="btn" id="cleanBtn" style="display:none" title="Archive products whose barcode is actually a shipping tracking number">🧹 Clean junk</button>
     <button class="btn pri" id="newBtn">+ New product</button>
   </div>
   <div class="stats" id="stats"></div>
@@ -369,6 +370,20 @@ $('pSave').addEventListener('click',function(){
     curSku=d.sku;$('pSku').value=d.sku;$('pMsg').textContent='Saved';toast('Saved');load();});
 });
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&$('panel').classList.contains('on'))closePanel();});
+// Clean tracking-number junk (admin only): preview the count, confirm, then archive.
+if(ISADMIN)$('cleanBtn').style.display='';
+$('cleanBtn').addEventListener('click',function(){
+  var b=$('cleanBtn');b.disabled=true;
+  fetch('/api/products/purge-tracking-junk?dry=1',{method:'POST'}).then(function(r){return r.json();}).then(function(d){
+    if(!d||!d.ok){b.disabled=false;toast('Could not scan',true);return;}
+    if(!d.count){b.disabled=false;toast('No tracking-number junk found 🎉');return;}
+    if(!confirm('Found '+d.count+' product(s) whose barcode is actually a shipping tracking number.\n\nArchive them? They move to Archived and are recoverable; stock history is kept.')){b.disabled=false;return;}
+    fetch('/api/products/purge-tracking-junk',{method:'POST'}).then(function(r){return r.json();}).then(function(x){
+      b.disabled=false;
+      if(x&&x.ok){toast('Archived '+x.archived+' junk product(s)');load();}else toast((x&&x.error)||'Failed',true);
+    }).catch(function(){b.disabled=false;toast('Network error',true);});
+  }).catch(function(){b.disabled=false;toast('Network error',true);});
+});
 load();
 </script>
 </body></html>'''

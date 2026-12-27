@@ -39,3 +39,9 @@ def test_nav_links_to_new_screen(appmod, admin):
     # the new screen is reachable from the sidebar (added alongside the old Inventory link)
     body = admin.get("/admin/inventory").get_data(as_text=True)
     assert "/admin/inventory2" in body
+
+
+def test_clean_junk_button_present(appmod, admin):
+    # the inventory screen has the tracking-junk cleanup button wired to the purge endpoint
+    body = admin.get("/admin/inventory2").get_data(as_text=True)
+    assert 'id="cleanBtn"' in body and "/api/products/purge-tracking-junk" in body
