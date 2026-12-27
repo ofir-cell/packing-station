@@ -11716,19 +11716,28 @@ def _show_live_products(c, label):
     for r in live:
         e = out.setdefault(r["product_sku"], {"stickers": [], "units": 0, "sold_total": 0.0, "_keys": set()})
         e["units"] = int(r["u"] or 0); e["sold_total"] = float(r["t"] or 0)
-    # Products bound by Live Match only (no live_sales rows): count from the sold items.
-    need = {sku for sku, e in out.items() if not e["units"]}
-    if need:
+    # Fill from the real sold order lines (shipment_items.revenue) where live_sales is short:
+    #   • units — products bound by Live Match only (no live_sales rows at all); and
+    #   • revenue — items scanned in Live Mode with no price (a no-barcode / new product has no
+    #     target price yet, so live_sales.unit_price defaulted to 0). Their real sale price lives
+    #     on the sold order line, so avg must come from there instead of showing $0.00.
+    need_units = {sku for sku, e in out.items() if not e["units"]}
+    need_price = {sku for sku, e in out.items() if (e["sold_total"] or 0) <= 0}
+    if need_units or need_price:
         by_key = {}
-        for sku in need:
+        for sku in (need_units | need_price):
             for k in out[sku]["_keys"]: by_key[k] = sku
+        agg = {}
         for it in c.execute("""SELECT i.sku, i.product_name, i.quantity, COALESCE(i.revenue,0) rev
                                FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
                                WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0""", (label,)).fetchall():
             k = (str(it["sku"] or ""), int(_sticker_part(it["product_name"]) or 0))
             sku = by_key.get(k)
-            if sku:
-                out[sku]["units"] += int(it["quantity"] or 1); out[sku]["sold_total"] += float(it["rev"] or 0)
+            if not sku: continue
+            a = agg.setdefault(sku, [0, 0.0]); a[0] += int(it["quantity"] or 1); a[1] += float(it["rev"] or 0)
+        for sku, (u, rev) in agg.items():
+            if sku in need_units: out[sku]["units"] += u
+            if sku in need_price and rev > 0: out[sku]["sold_total"] = rev
     for e in out.values():
         e.pop("_keys", None)
         e["stickers"] = sorted(set(e["stickers"]))
