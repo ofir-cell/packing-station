@@ -9882,6 +9882,45 @@ def api_products():
         for d in out: d.pop("avg_cost",None)
     return jsonify(out)
 
+# Health buckets shared by the new inventory screen's filter chips (active products only).
+_INV_BUCKETS={
+    "instock":   "COALESCE(on_hand,0)>0",
+    "out":       "COALESCE(on_hand,0)<=0",
+    "low":       "COALESCE(on_hand,0)>0 AND COALESCE(reorder_point,0)>0 AND COALESCE(on_hand,0)<=COALESCE(reorder_point,0)",
+    "needscost": "COALESCE(avg_cost,0)<=0",
+    "needstarget":"COALESCE(target_price,0)<=0",
+}
+
+@app.route("/api/products/catalog")
+@req_role("admin","cs")
+def api_products_catalog():
+    """Catalog feed for the new inventory screen: active products with filter + per-bucket counts
+    for the chips. Separate from /api/products so the existing screen's contract is untouched."""
+    q=(request.args.get("q") or "").strip().lower()
+    filt=(request.args.get("filter") or "all").strip()
+    is_admin=session.get("role")=="admin"
+    c=sdb()
+    try:
+        base="COALESCE(archived,0)=0"
+        qargs=[]; qclause=""
+        if q:
+            like='%'+q+'%'
+            qclause=" AND (LOWER(sku) LIKE ? OR LOWER(COALESCE(name,'')) LIKE ? OR COALESCE(barcode,'') LIKE ?)"
+            qargs=[like,like,like]
+        counts={"all":c.execute("SELECT COUNT(*) n FROM products WHERE "+base+qclause,qargs).fetchone()["n"]}
+        for k,expr in _INV_BUCKETS.items():
+            counts[k]=c.execute("SELECT COUNT(*) n FROM products WHERE "+base+" AND ("+expr+")"+qclause,qargs).fetchone()["n"]
+        where=base+qclause; args=list(qargs)
+        if filt in _INV_BUCKETS:
+            where+=" AND ("+_INV_BUCKETS[filt]+")"
+        rows=c.execute("SELECT * FROM products WHERE "+where+" ORDER BY updated_at DESC, name LIMIT 500",args).fetchall()
+    finally:
+        c.close()
+    items=[dict(r) for r in rows]
+    for d in items:
+        if not is_admin: d.pop("avg_cost",None)
+    return jsonify({"ok":True,"items":items,"counts":counts,"filter":filt,"is_admin":is_admin,"shown":len(items)})
+
 @app.route("/api/product/lookup/<code>")
 @req_role("admin","cs","worker","picker")
 def api_product_lookup(code):
@@ -10038,6 +10077,39 @@ def api_products_bulk():
                 nm=(nm or "").strip()
                 if not nm: continue
                 n+=c.execute("UPDATE products SET name=?,updated_at=? WHERE sku=?",(nm,now,str(sku).strip())).rowcount
+        elif action=="cost":
+            # Admin-only. Set one cost on every selected product; backfill zero-cost COGS like the save path.
+            if not is_admin:
+                c.close(); return jsonify({"ok":False,"error":"Admin only"}),403
+            if not skus: c.close(); return jsonify({"ok":False,"error":"No products selected"})
+            try: val=round(float(d.get("value")),4)
+            except (TypeError,ValueError): c.close(); return jsonify({"ok":False,"error":"Invalid cost"})
+            if val<0: c.close(); return jsonify({"ok":False,"error":"Cost can't be negative"})
+            for sku in skus:
+                n+=c.execute("UPDATE products SET avg_cost=?,updated_at=? WHERE sku=?",(val,now,sku)).rowcount
+                _backfill_zero_cogs(c, sku, val)
+        elif action in ("target","reorder"):
+            if not skus: c.close(); return jsonify({"ok":False,"error":"No products selected"})
+            if action=="target":
+                try: val=round(float(d.get("value") or 0),2)
+                except (TypeError,ValueError): c.close(); return jsonify({"ok":False,"error":"Invalid target price"})
+                col="target_price"
+            else:
+                try: val=int(float(d.get("value") or 0))
+                except (TypeError,ValueError): c.close(); return jsonify({"ok":False,"error":"Invalid reorder point"})
+                col="reorder_point"
+            if val<0: c.close(); return jsonify({"ok":False,"error":"Value can't be negative"})
+            for sku in skus:   # col is a fixed server constant, never user text
+                n+=c.execute("UPDATE products SET "+col+"=?,updated_at=? WHERE sku=?",(val,now,sku)).rowcount
+        elif action=="delete":
+            # Bulk "delete" is a SOFT delete (archive) — recoverable; the catalog is never hard-deleted
+            # in bulk, so stock history and live-match links are preserved. Admin-only.
+            if not is_admin:
+                c.close(); return jsonify({"ok":False,"error":"Admin only"}),403
+            if not skus: c.close(); return jsonify({"ok":False,"error":"No products selected"})
+            who=session.get("user","")
+            for sku in skus:
+                n+=c.execute("UPDATE products SET archived=1,archived_at=?,archived_by=? WHERE sku=? AND COALESCE(archived,0)=0",(now,who,sku)).rowcount
         else:
             c.close(); return jsonify({"ok":False,"error":"Unknown action"})
         c.commit()
