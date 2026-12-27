@@ -33,3 +33,9 @@ def test_page_blocked_for_worker(appmod, client):
 
 def test_old_inventory_still_served(appmod, admin):
     assert admin.get("/admin/inventory").status_code == 200
+
+
+def test_nav_links_to_new_screen(appmod, admin):
+    # the new screen is reachable from the sidebar (added alongside the old Inventory link)
+    body = admin.get("/admin/inventory").get_data(as_text=True)
+    assert "/admin/inventory2" in body

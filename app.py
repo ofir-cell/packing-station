@@ -12366,7 +12366,7 @@ def inventory2_page():
     return (INVENTORY2_HTML
         .replace("__NAME__", esc(session.get("name","")))
         .replace("__ISADMIN__", "1" if session.get("role")=="admin" else "0")
-        .replace("__NAVBAR__", _navbar("inventory"))
+        .replace("__NAVBAR__", _navbar("inventory2"))
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
 @app.route("/admin/purchasing")

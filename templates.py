@@ -135,6 +135,7 @@ def _navbar(active_page=""):
           ])),
           ("Inventory", "📥", _vis([
             ("inventory", "/admin/inventory", "Inventory") if _allowed("inventory") else None,
+            ("inventory2", "/admin/inventory2", "Inventory ✨ New") if _allowed("inventory") else None,
             ("productcleanup", "/admin/product-cleanup", "After-Live Cleanup") if _allowed("productcleanup") else None,
             ("purchasing", "/admin/purchasing", "Purchasing") if _allowed("purchasing") else None,
             ("sku_lookup", "/admin/sku-lookup", "SKU Reconciliation") if _allowed("sku_lookup") else None,
