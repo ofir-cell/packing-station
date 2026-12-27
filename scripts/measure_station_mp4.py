@@ -29,6 +29,6 @@ def one(job):
         o.update(codec=s["codec_name"],profile=s.get("profile"),size="%dx%d"%(s["width"],s["height"]),frames=len(t),span=round(t[-1]-t[0],2),
                  fps=round((len(t)-1)/max(t[-1]-t[0],.01),1),max_gap=round(max(y-x for x,y in zip(t,t[1:])),2))
     print("RESULT "+json.dumps(o),flush=True); return o
-jobs=[(("mp4-720" if s=="S1" else "webm-480")+"-q%d-%d"%(q,k),s,q,"720" if s=="S1" else "480") for k in (1,2) for q in (100,50,30) for s in ("S1","S2")]
+jobs=[(("mp4" if s=="S1" else "webm")+"-720-q%d-%d"%(q,k),s,q,"720") for k in (1,2) for q in (100,50,30) for s in ("S1","S2")]
 with ThreadPoolExecutor(2) as ex: res=list(ex.map(one,jobs))
 json.dump(res,open("out/results.json","w"),indent=1); st.srv.shutdown()
