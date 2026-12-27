@@ -9911,16 +9911,27 @@ def api_products_catalog():
         counts={"all":c.execute("SELECT COUNT(*) n FROM products WHERE "+base+qclause,qargs).fetchone()["n"]}
         for k,expr in _INV_BUCKETS.items():
             counts[k]=c.execute("SELECT COUNT(*) n FROM products WHERE "+base+" AND ("+expr+")"+qclause,qargs).fetchone()["n"]
+        # pagination: 25/50/100 per page, navigable
+        try: per=int(request.args.get("per") or 25)
+        except (TypeError,ValueError): per=25
+        if per not in (25,50,100): per=25
+        try: page=max(1,int(request.args.get("page") or 1))
+        except (TypeError,ValueError): page=1
+        matched=counts[filt] if filt in _INV_BUCKETS else counts["all"]
+        pages=max(1,(matched+per-1)//per)
+        if page>pages: page=pages
         where=base+qclause; args=list(qargs)
         if filt in _INV_BUCKETS:
             where+=" AND ("+_INV_BUCKETS[filt]+")"
-        rows=c.execute("SELECT * FROM products WHERE "+where+" ORDER BY updated_at DESC, name LIMIT 500",args).fetchall()
+        rows=c.execute("SELECT * FROM products WHERE "+where+" ORDER BY updated_at DESC, name LIMIT ? OFFSET ?",
+                       args+[per,(page-1)*per]).fetchall()
     finally:
         c.close()
     items=[dict(r) for r in rows]
     for d in items:
         if not is_admin: d.pop("avg_cost",None)
-    return jsonify({"ok":True,"items":items,"counts":counts,"filter":filt,"is_admin":is_admin,"shown":len(items)})
+    return jsonify({"ok":True,"items":items,"counts":counts,"filter":filt,"is_admin":is_admin,
+                    "page":page,"per":per,"pages":pages,"matched":matched,"shown":len(items)})
 
 @app.route("/api/product/lookup/<code>")
 @req_role("admin","cs","worker","picker")

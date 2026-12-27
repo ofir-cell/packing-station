@@ -74,6 +74,11 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .hint{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--t3);font-size:12px}
 .saved{font-size:11px;color:var(--emer);font-weight:700;opacity:0;transition:opacity .2s}.saved.show{opacity:1}
 .empty{padding:40px;text-align:center;color:var(--t3)}
+.pager{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap;color:var(--t2);font-size:13px;font-variant-numeric:tabular-nums}
+.pager select{border:1px solid var(--line);border-radius:9px;padding:7px 9px;font:inherit;background:#fff;outline:none;cursor:pointer}
+.pager .pbtn{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 12px;font-weight:600;cursor:pointer;color:var(--ink)}
+.pager .pbtn:hover:not(:disabled){background:#fcfcfb}.pager .pbtn:disabled{opacity:.4;cursor:default}
+.pager .sp{flex:1}
 /* product panel */
 .panelframe{position:fixed;inset:0;z-index:300;background:var(--bg);display:none;flex-direction:column}
 .panelframe.on{display:flex}
@@ -163,6 +168,7 @@ __NAVBAR__
     <div class="rowdata"><div class="dc cost">Cost</div><div class="dc target">Target</div><div class="dc margin">Margin</div><div class="dc status">Status</div></div>
   </div><div id="rows"><div class="empty">Loading…</div></div></div>
   <div class="hint"><span>✎ Edit Cost/Target inline (margin updates live, saves on the spot) · ☑ tick rows to bulk-set or archive · click a product to open it.</span><span class="saved" id="savedTick">✓ saved</span></div>
+  <div class="pager" id="pager"></div>
 </div>
 
 <div class="panelframe" id="panel">
@@ -220,7 +226,7 @@ __NAVBAR__
 <div class="toast" id="toast"></div>
 
 <script>
-var ISADMIN=__ISADMIN__===1, DATA=[], COUNTS={}, FILTER='all', Q='', curSku=null, qTmo, saveTmo;
+var ISADMIN=__ISADMIN__===1, DATA=[], COUNTS={}, FILTER='all', Q='', curSku=null, qTmo, saveTmo, PAGE=1, PER=25;
 var $=function(id){return document.getElementById(id);};
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}
 function money(v){var n=parseFloat(v);return isNaN(n)?'':n.toFixed(2);}
@@ -232,11 +238,24 @@ function stockState(oh,ro){oh=parseFloat(oh)||0;ro=parseFloat(ro)||0;if(oh<=0)re
 var FILTERS=[['all','All'],['instock','In stock'],['low','Low'],['out','Out of stock'],['needscost','Needs cost'],['needstarget','Needs target']];
 
 function load(){
-  fetch('/api/products/catalog?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q))
+  fetch('/api/products/catalog?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&page='+PAGE+'&per='+PER)
     .then(function(r){return r.json();}).then(function(d){
       if(!d.ok){toast('Could not load catalog',true);return;}
-      DATA=d.items||[];COUNTS=d.counts||{};ISADMIN=!!d.is_admin;renderChips();renderStats();renderRows();refreshBulk();
+      DATA=d.items||[];COUNTS=d.counts||{};ISADMIN=!!d.is_admin;renderChips();renderStats();renderRows();renderPager(d);refreshBulk();
     }).catch(function(){toast('Network error',true);});
+}
+function renderPager(d){
+  var per=d.per||PER, page=d.page||1, pages=d.pages||1, matched=(d.matched!=null?d.matched:DATA.length);
+  PER=per;PAGE=page;
+  var from=matched?((page-1)*per+1):0, to=Math.min(matched,page*per);
+  $('pager').innerHTML='Rows per page: <select id="perSel">'+[25,50,100].map(function(n){return '<option value="'+n+'"'+(n===per?' selected':'')+'>'+n+'</option>';}).join('')+'</select>'+
+    '<span class="sp"></span><span>'+from+'\u2013'+to+' of '+Number(matched).toLocaleString()+'</span>'+
+    '<button class="pbtn" id="pgPrev"'+(page<=1?' disabled':'')+'>\u2039 Prev</button>'+
+    '<span>Page '+page+' / '+pages+'</span>'+
+    '<button class="pbtn" id="pgNext"'+(page>=pages?' disabled':'')+'>Next \u203a</button>';
+  $('perSel').addEventListener('change',function(){PER=parseInt(this.value,10)||25;PAGE=1;load();});
+  $('pgPrev').addEventListener('click',function(){if(PAGE>1){PAGE--;load();window.scrollTo(0,0);}});
+  $('pgNext').addEventListener('click',function(){if(PAGE<pages){PAGE++;load();window.scrollTo(0,0);}});
 }
 function renderStats(){
   var c=COUNTS;$('stats').innerHTML=
@@ -275,8 +294,8 @@ function skuData(el){var s=el.getAttribute('data-sku');for(var i=0;i<DATA.length
 function saveField(sku,body){body.sku=sku;return fetch('/api/products',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json();});}
 
 // ---- events ----
-$('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(function(){Q=$('q').value.trim();load();},300);});
-$('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');load();});
+$('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(function(){Q=$('q').value.trim();PAGE=1;load();},300);});
+$('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');PAGE=1;load();});
 $('rows').addEventListener('input',function(e){
   var inp=e.target.closest('.inp input');if(!inp)return;var item=inp.closest('.item');var sku=item.getAttribute('data-sku');
   inp.parentNode.classList.toggle('need',!(parseFloat(inp.value)>0));rowRecalc(item);
