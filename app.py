@@ -41,6 +41,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
     SCANIT_HTML, APPLY_HTML, TRACK_HTML, EQUIPMENT_HTML, LIVE_HTML, LIVE_MATCH_HTML, MATCH_LOG_HTML,
     PRODUCT_CLEANUP_HTML)
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
+from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -12356,6 +12357,17 @@ def preshow_page():
 @req_role("admin")
 def inventory_page():
     return INVENTORY_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__ROLE__",esc(session.get("role",""))).replace("__NAVBAR__",_navbar("inventory")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
+
+@app.route("/admin/inventory2")
+@req_role("admin","cs")
+def inventory2_page():
+    """Redesigned inventory screen (opt-in). The live /admin/inventory is untouched until this is
+    proven on real data and the nav is switched over."""
+    return (INVENTORY2_HTML
+        .replace("__NAME__", esc(session.get("name","")))
+        .replace("__ISADMIN__", "1" if session.get("role")=="admin" else "0")
+        .replace("__NAVBAR__", _navbar("inventory"))
+        .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
 @app.route("/admin/purchasing")
 @req_role("admin","cs","manager")
