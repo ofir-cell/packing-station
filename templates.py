@@ -5910,7 +5910,15 @@ function loadShows(){
         if(!r.ok)throw new Error('HTTP '+r.status);
         return r.json();
     }).then(function(rows){
-        availableShows=rows||[];
+        // Hide finished shows from the picker list: nothing left to pick AND no table to clear.
+        // A show with 0 to pick but still "X to clear" / "clean out first" is kept, because its
+        // card is the way into the clean-out screen. (A reverted order makes pending>0 again, so
+        // the show simply reappears when there is work.)
+        availableShows=(rows||[]).filter(function(sh){
+            var pend=sh.pending||0;
+            var dirty=sh.cleanup && !sh.cleanup.is_clean && (sh.cleanup.groups_total||0)>0;
+            return pend>0 || dirty || !!sh.needs_cleanout;
+        });
         if(currentShow){
             // Already chose one — go straight to scan
             switchState('scan');
