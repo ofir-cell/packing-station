@@ -4198,6 +4198,10 @@ app.config["SESSION_COOKIE_HTTPONLY"]=True
 app.config["SESSION_COOKIE_SECURE"]=True
 app.config["SESSION_COOKIE_SAMESITE"]="Lax"
 app.config["PERMANENT_SESSION_LIFETIME"]=timedelta(days=7)
+# Auto sign-out after this many seconds with no real user interaction (mouse/keys/scanner/touch).
+# Background polling (heartbeat, broadcast) does NOT count as activity. 0 disables the feature.
+try: IDLE_LOGOUT_SECONDS=int(os.environ.get("IDLE_LOGOUT_SECONDS","1800") or 0)
+except ValueError: IDLE_LOGOUT_SECONDS=1800
 
 # Behind Railway's proxy: trust ONE hop of X-Forwarded-* so request.remote_addr
 # is the real client IP (correct HTTPS detection + accurate login rate-limiting).
@@ -4322,6 +4326,35 @@ def _session_revocation():
         print("session revocation check skipped:",_e,flush=True)
         return
 
+# ── Idle auto-logout (server-side backstop) ───────────────────────────────────
+# Sign out a session with no REAL user interaction for IDLE_LOGOUT_SECONDS. `active_at` only
+# advances on a genuine page navigation (GET that accepts text/html) or when the client beacon
+# reports activity (/api/session/touch) — background JSON polling (heartbeat, broadcast) never
+# advances it, so a station left untouched is logged out even if its client script is blocked.
+_IDLE_OPEN={"/login","/logout","/healthz","/favicon.ico","/api/session/touch"}
+@app.before_request
+def _idle_logout():
+    if IDLE_LOGOUT_SECONDS<=0: return
+    try:
+        if not (session.get("user") or session.get("name")): return
+        p=request.path or "/"
+        if p in _IDLE_OPEN or p.startswith(("/static/","/guide-asset/")): return
+        now=int(time.time()); la=session.get("active_at")
+        if la is None:
+            session["active_at"]=now; return
+        # a real top-level navigation (not an XHR/fetch poll, which sends Accept: */*) = activity
+        if request.method=="GET" and "text/html" in (request.headers.get("Accept") or ""):
+            session["active_at"]=now; return
+        if now-int(la)>=IDLE_LOGOUT_SECONDS:
+            session.clear()
+            if p.startswith("/api/"):
+                return jsonify({"ok":False,"error":"idle_logout",
+                                "message":"Signed out after inactivity. Please sign in again."}),401
+            return redirect("/login?idle=1")
+    except Exception as _e:
+        print("idle-logout check skipped:",_e,flush=True)
+        return
+
 @app.before_request
 def _page_access_gate():
     """Per-screen access (deny layer). Computes the set of screens the signed-in role may NOT
@@ -4399,6 +4432,30 @@ _BROADCAST_SHIM=("<script>(function(){if(window.__bcastOn)return;window.__bcastO
     "function poll(){fetch('/api/control/broadcast/latest').then(function(r){return r.json();}).then(function(d){var b=d&&d.broadcast;if(b&&b.id>seen){seen=b.id;try{localStorage.setItem('bcastSeen',String(seen));}catch(e){}pop(b);}}).catch(function(){});}"
     "setInterval(poll,6000);setTimeout(poll,1500);})();</script>")
 
+# Idle auto-logout (injected into every authenticated HTML page below). Resets on REAL user
+# interaction only (mouse/key/scanner/touch/scroll) — background polling never counts. Warns 60s
+# before, then redirects to /logout?idle=1. A 60s beacon reports activity so the server can enforce
+# the same limit even if this script is somehow blocked (shared packing stations).
+_IDLE_SHIM=("<script>(function(){if(window.__idleOn)return;window.__idleOn=1;"
+    "var LIMIT=__ILIMIT__*1000;if(LIMIT<=0)return;var WARN=60000,last=Date.now(),box=null;"
+    "function clr(){if(box){box.remove();box=null;}}"
+    "function bump(){last=Date.now();clr();}"
+    "['mousemove','mousedown','keydown','touchstart','scroll','wheel'].forEach(function(e){"
+    "window.addEventListener(e,bump,{passive:true,capture:true});});"
+    "function warn(sec){if(!box){box=document.createElement('div');"
+    "box.style.cssText='position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483646;"
+    "background:#1a2130;color:#fff;padding:14px 20px;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.3);"
+    "font:600 14px -apple-system,Segoe UI,Roboto,sans-serif;text-align:center;max-width:90vw';"
+    "document.body.appendChild(box);}"
+    "box.innerHTML='Signing you out in '+sec+'s due to inactivity.<br><b>Move the mouse or press a key to stay signed in.</b>';}"
+    "function tick(){var idle=Date.now()-last;if(idle>=LIMIT){location.href='/logout?idle=1';return;}"
+    "if(idle>=LIMIT-WARN){warn(Math.ceil((LIMIT-idle)/1000));}else{clr();}}"
+    "setInterval(tick,5000);"
+    "function beat(){fetch('/api/session/touch',{method:'POST',headers:{'Content-Type':'application/json'},"
+    "body:JSON.stringify({active:(Date.now()-last)<60000})}).then(function(r){return r.json();})"
+    ".then(function(d){if(d&&d.logout)location.href='/logout?idle=1';}).catch(function(){});}"
+    "setInterval(beat,60000);})();</script>").replace("__ILIMIT__",str(IDLE_LOGOUT_SECONDS))
+
 @app.teardown_request
 def _close_tracked_conns(exc):
     """Roll back + close any request-scoped DB connection still open at teardown.
@@ -4451,6 +4508,10 @@ def _security_headers(resp):
                 body=body.replace("</body>",_CSRF_SHIM+"</body>",1)
             if "</body>" in body and "__bcastOn" not in body:
                 body=body.replace("</body>",_BROADCAST_SHIM+"</body>",1)
+            # Idle auto-logout — only for signed-in pages, so the login/public pages never self-logout.
+            if IDLE_LOGOUT_SECONDS>0 and (session.get("user") or session.get("name")) \
+                    and "</body>" in body and "__idleOn" not in body:
+                body=body.replace("</body>",_IDLE_SHIM+"</body>",1)
             if "__BRAND" in body:
                 b=session.get("brand") or {}
                 mark=b.get("mark") or "LiveOpsHub"
@@ -4971,6 +5032,20 @@ def api_heartbeat():
     _presence_ping(session.get("name"), kind, session.get("station_name"))
     return jsonify({"ok":True})
 
+@app.route("/api/session/touch", methods=["POST"])
+@req_login
+def api_session_touch():
+    """Idle-logout beacon. The client posts {active:true} while there is real interaction; that
+    refreshes the server's activity clock. A quiet client ({active:false}) past the limit is signed
+    out server-side. Returns {logout:true} so the page redirects itself."""
+    if IDLE_LOGOUT_SECONDS<=0: return jsonify({"ok":True})
+    now=int(time.time()); la=int(session.get("active_at") or now)
+    if (request.get_json(silent=True) or {}).get("active"):
+        session["active_at"]=now; return jsonify({"ok":True})
+    if now-la>=IDLE_LOGOUT_SECONDS:
+        session.clear(); return jsonify({"ok":True,"logout":True})
+    return jsonify({"ok":True})
+
 def _heartbeat_js(kind):
     return ('<script>(function(){function hb(){fetch("/api/heartbeat",{method:"POST",'
             'headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:"'+kind+'"})}).catch(function(){});}'
@@ -5275,6 +5350,13 @@ def login_page():
     or admin/CS who don't carry a badge. Default landing is /badge-login."""
     if "user" in session:
         return redirect("/")
+    if request.args.get("idle") and "</body>" in LOGIN_HTML:
+        banner=("<script>(function(){var d=document.createElement('div');"
+                "d.textContent='You were signed out after inactivity. Please sign in again.';"
+                "d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99999;background:#fef3c7;"
+                "color:#92400e;padding:12px;text-align:center;font:700 14px -apple-system,Segoe UI,Roboto,sans-serif';"
+                "document.body.insertBefore(d,document.body.firstChild);})();</script>")
+        return LOGIN_HTML.replace("</body>", banner+"</body>", 1)
     return LOGIN_HTML
 
 def _delete_org_data(org):
@@ -5328,7 +5410,9 @@ def api_account_delete():
     return jsonify({"ok":True,"deleted_user":u,"org_deleted":org_deleted})
 
 @app.route("/logout")
-def logout(): session.clear(); return redirect("/")
+def logout():
+    was_idle=request.args.get("idle"); session.clear()
+    return redirect("/login?idle=1" if was_idle else "/")
 
 IOS_MIN_VERSION=os.environ.get("IOS_MIN_VERSION","1.0.0")
 
