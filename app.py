@@ -11827,9 +11827,25 @@ def _live_totals(c, label, is_admin=True):
                       WHERE l.import_label=? GROUP BY l.product_sku
                       ORDER BY units DESC""",(label,)).fetchall()
     items=[dict(r) for r in rows]
-    units=sum((r["units"] or 0) for r in rows)
-    cogs=round(sum((r["cogs"] or 0) for r in rows),2)
-    revenue=round(sum((r["revenue"] or 0) for r in rows),2)
+    # Items scanned with no price (no-barcode / unpriced new products) have unit_price 0, so their
+    # live revenue is 0 and the live profit understates them. After the CSV import the real sale
+    # price is on the sold order lines — attribute it the same way /api/profit does. (Before import
+    # there are no order lines yet, so this is a no-op and 0 stays the best available number.)
+    zero=[it for it in items if (it.get("revenue") or 0)<=0 and (it.get("units") or 0)>0]
+    if zero and c.execute("""SELECT 1 FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                             WHERE s.import_label=? LIMIT 1""",(label,)).fetchone():
+        exact,by_st=_ship_bindings(c, label); rev_by={}
+        for it2 in c.execute("""SELECT i.sku,i.product_name,COALESCE(i.revenue,0) rev
+                                FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                                WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0""",(label,)).fetchall():
+            psku=_resolve_item_product(exact,by_st,(it2["sku"] or "").strip(),it2["product_name"])
+            if psku: rev_by[psku]=rev_by.get(psku,0.0)+float(it2["rev"] or 0)
+        for it in zero:
+            r=rev_by.get(it["product_sku"],0.0)
+            if r>0: it["revenue"]=round(r,2)
+    units=sum((it["units"] or 0) for it in items)
+    cogs=round(sum((it["cogs"] or 0) for it in items),2)
+    revenue=round(sum((it["revenue"] or 0) for it in items),2)
     out={"units":units,"revenue":revenue,"has_prices":revenue>0,"products":items}
     if is_admin:
         out["cogs"]=cogs; out["profit"]=round(revenue-cogs,2)
