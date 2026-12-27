@@ -5678,6 +5678,13 @@ def _resolve_shipment_by_code(c, code):
             if r: hits.add(r["shipment_id"])
         if len(hits) == 1:
             row = c.execute("SELECT * FROM shipments WHERE shipment_id=? LIMIT 1", (hits.pop(),)).fetchone()
+    # Order-ID fallback (cycle-124): the platform order number shown in TikTok / Whatnot maps to a
+    # shipment through its line items. Tried LAST, so a real tracking scan is never overridden; the
+    # most recent shipment wins if an order was split. Lets every code box also accept an order ID.
+    if not row and code:
+        row = c.execute("""SELECT s.* FROM shipments s
+                           JOIN shipment_items i ON i.shipment_id = s.shipment_id
+                           WHERE i.order_id = ? ORDER BY s.imported_at DESC LIMIT 1""", (code,)).fetchone()
     return row
 
 
@@ -5867,23 +5874,36 @@ def _pick_info(codes):
 def api_search(trk):
     """Search by tracking number using the CSV log as the index.
     Works identically for R2 and local storage."""
-    r={"tracking":trk,"videos":[],"photos":[],"log":[]};t=trk.lower()
+    r={"tracking":trk,"videos":[],"photos":[],"log":[]}
     seen_v=set();seen_p=set()
-    if os.path.exists(log_file()):
+    def _scan(t):
+        hits=[]
+        if not t or not os.path.exists(log_file()): return hits
         with open(log_file()) as cf:
             for row in csv.DictReader(cf):
-                if t in row.get("tracking_number","").lower():
-                    r["log"].append(row)
-                    vf=row.get("video_file","")
-                    pf=row.get("photo_file","")
-                    if vf and vf!="None" and vf not in seen_v:
-                        seen_v.add(vf)
-                        s=vf.split("_")[0] if "_" in vf else "?"
-                        r["videos"].append({"filename":vf,"url":"/media/video/"+vf,"station":s})
-                    if pf and pf!="None" and pf not in seen_p:
-                        seen_p.add(pf)
-                        s=pf.split("_")[0] if "_" in pf else "?"
-                        r["photos"].append({"filename":pf,"url":"/media/photo/"+pf,"station":s})
+                if t in row.get("tracking_number","").lower(): hits.append(row)
+        return hits
+    log_rows=_scan(trk.lower())
+    # Nothing matched the typed value — try it as an order ID: resolve to the shipment's tracking
+    # and re-scan the recording log by that. (cycle-124) Keeps existing tracking behaviour intact.
+    if not log_rows:
+        try:
+            _rc=sdb(); _rr=_resolve_shipment_by_code(_rc, _normalize_tracking(trk)); _rc.close()
+            if _rr and _rr["tracking_code"] and _rr["tracking_code"].lower()!=trk.lower():
+                log_rows=_scan(_rr["tracking_code"].lower())
+        except Exception: pass
+    for row in log_rows:
+        r["log"].append(row)
+        vf=row.get("video_file","")
+        pf=row.get("photo_file","")
+        if vf and vf!="None" and vf not in seen_v:
+            seen_v.add(vf)
+            s=vf.split("_")[0] if "_" in vf else "?"
+            r["videos"].append({"filename":vf,"url":"/media/video/"+vf,"station":s})
+        if pf and pf!="None" and pf not in seen_p:
+            seen_p.add(pf)
+            s=pf.split("_")[0] if "_" in pf else "?"
+            r["photos"].append({"filename":pf,"url":"/media/photo/"+pf,"station":s})
     _codes=[row.get("tracking_number","") for row in r["log"]]+[trk]
     _pi=_pick_info(_codes)
     r["pick"]=next((_pi[k] for k in _codes if k in _pi), None)
@@ -5913,6 +5933,15 @@ def api_recordings():
     date=(request.args.get("date") or "").strip()[:10]
     q=(request.args.get("q") or "").strip().lower()
     q_digits="".join(ch for ch in q if ch.isdigit())
+    # Accept an order ID too (cycle-124): resolve it to the matching shipment's tracking so the
+    # packing video is found even when the typed value is the TikTok/Whatnot order number.
+    q_trk_digits=""
+    if q:
+        try:
+            _c=sdb(); _row=_resolve_shipment_by_code(_c, q); _c.close()
+            if _row and _row["tracking_code"]:
+                q_trk_digits="".join(ch for ch in _row["tracking_code"] if ch.isdigit())
+        except Exception: pass
     items=[]
     if os.path.exists(log_file()):
         with open(log_file()) as f:
@@ -5922,7 +5951,8 @@ def api_recordings():
                 if q:
                     _trk=(row.get("tracking_number") or "").lower()
                     _trkd="".join(ch for ch in _trk if ch.isdigit())
-                    if q not in _trk and (not q_digits or q_digits not in _trkd): continue
+                    _hit=(q in _trk) or (q_digits and q_digits in _trkd) or (q_trk_digits and q_trk_digits in _trkd)
+                    if not _hit: continue
                 vf=(row.get("video_file") or "").strip()
                 pf=(row.get("photo_file") or "").strip()
                 items.append({
@@ -7838,20 +7868,38 @@ def api_global_search():
                 FROM shipments
                 WHERE LOWER(tracking_code) LIKE ? OR LOWER(shipment_id) LIKE ?
                    OR LOWER(buyer_username) LIKE ? OR LOWER(buyer_name) LIKE ?
-                ORDER BY imported_at DESC LIMIT 6
+                ORDER BY imported_at DESC LIMIT 8
             """, (like, like, like, like)).fetchall()
         except Exception:
             orders = []
+        # Also match the platform ORDER NUMBER (as shown in TikTok / Whatnot), stored on the
+        # line items — so pasting an order ID jumps straight to it. (cycle-124)
+        oid_map = {}
+        try:
+            for r in c.execute("""SELECT DISTINCT i.order_id, s.shipment_id, s.tracking_code,
+                                          s.buyer_username, s.buyer_name, s.status, s.import_label
+                                   FROM shipment_items i JOIN shipments s ON s.shipment_id = i.shipment_id
+                                   WHERE COALESCE(i.order_id,'')<>'' AND LOWER(i.order_id) LIKE ?
+                                   ORDER BY s.imported_at DESC LIMIT 8""", (like,)).fetchall():
+                oid_map[r["shipment_id"]] = r["order_id"]
+                orders = list(orders) + [r]
+        except Exception:
+            pass
         if orders:
-            items = []
+            items = []; seen = set()
             for o in orders:
                 o = dict(o)
+                sid = o.get("shipment_id")
+                if sid in seen: continue
+                seen.add(sid)
                 who = o.get("buyer_name") or o.get("buyer_username") or "Order"
-                sub = " · ".join(x for x in [o.get("import_label"), (o.get("status") or "").title(),
+                oid = oid_map.get(sid)
+                sub = " · ".join(x for x in [("#" + oid) if oid else None, o.get("import_label"),
+                                             (o.get("status") or "").title(),
                                              (o.get("tracking_code") or "")[:22]] if x)
                 url = ("/customers?u=" + o["buyer_username"]) if o.get("buyer_username") else "/admin/shipments"
                 items.append({"title": who, "sub": sub, "icon": "📦", "url": url})
-            groups.append({"type": "orders", "label": "Orders", "items": items})
+            groups.append({"type": "orders", "label": "Orders", "items": items[:6]})
 
         # 3) Customers
         try:
