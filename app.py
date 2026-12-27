@@ -10043,6 +10043,9 @@ def _backfill_zero_cogs(c, sku, cost):
 @req_role("admin","cs")
 def api_product_save():
     d=request.get_json() or {}
+    # Guardrail (cycle-126): never store a shipping tracking number as a product barcode.
+    if _looks_like_tracking((d.get("barcode") or "").strip()):
+        return jsonify({"ok":False,"error":"That barcode looks like a shipping tracking number — use the barcode printed on the product itself."})
     sku=(d.get("sku") or "").strip() or _gen_sku()
     is_admin=session.get("role")=="admin"
     now=datetime.now().isoformat(timespec='seconds')
@@ -10271,6 +10274,10 @@ def _resolve_or_create_product_by_barcode(c, code, who="", online=False):
     online=True is only for off-hot-path callers that can afford to wait."""
     code=(code or "").strip()
     if not code: return (None, False, "")
+    # Guardrail (cycle-126): a shipping tracking number is not a product barcode. Never create a
+    # catalog product from one — this is what pollutes inventory with junk "products". A real
+    # UPC/EAN/GTIN is 8–14 digits; trackings are 20+ digits / 1Z… / 92-95… (see _looks_like_tracking).
+    if _looks_like_tracking(code): return (None, False, "tracking")
     row=c.execute("SELECT * FROM products WHERE barcode=? OR sku=?",(code,code)).fetchone()
     if row: return (row, False, "")
     now=datetime.now().isoformat(timespec='seconds')
@@ -10892,6 +10899,10 @@ def api_receive():
     d=request.get_json() or {}
     sku=(d.get("sku") or "").strip()
     if not sku: return jsonify({"ok":False,"error":"SKU required"})
+    # Guardrail (cycle-126): block receiving against a scanned shipping tracking number — it would
+    # create a junk catalog product. A product barcode is 8–14 digits, not a 20+/1Z/92-95 tracking.
+    if _looks_like_tracking(sku) or _looks_like_tracking((d.get("barcode") or "").strip()):
+        return jsonify({"ok":False,"error":"That looks like a shipping tracking number, not a product barcode — scan the barcode printed on the product itself."})
     try: qty=int(d.get("qty",0))
     except Exception: qty=0
     try: cost=float(d.get("unit_cost",0))
@@ -12016,6 +12027,8 @@ def api_live_scan():
         prod, auto_created, auto_source = _resolve_or_create_product_by_barcode(c, code, who=session.get("name",""))
     if not prod:
         c.close()
+        if auto_source=="tracking":
+            return jsonify({"ok":False,"error":"That looks like a shipping tracking number, not a product barcode — scan the barcode on the product itself.","is_tracking":True,"code":code})
         return jsonify({"ok":False,"error":"Product not found in catalog","not_found":True,"code":code or product_sku})
     now=datetime.now().isoformat(timespec='seconds'); who=session.get("name","")[:60]
     cost=prod["avg_cost"] or 0
@@ -18450,7 +18463,11 @@ def api_scanit_scan():
         # never a shipping label, a QR link or stray typing
         if not r and re.fullmatch(r"\d{8,14}", code):
             r,created,src=_resolve_or_create_product_by_barcode(c, code, who=session.get("name",""))
-        if not r: return jsonify({"ok":True,"found":False,"code":code})
+        if not r:
+            if _looks_like_tracking(code):
+                return jsonify({"ok":True,"found":False,"code":code,"is_tracking":True,
+                                "message":"That looks like a shipping tracking number, not a product barcode."})
+            return jsonify({"ok":True,"found":False,"code":code})
         c.execute("""CREATE TABLE IF NOT EXISTS scanit_scans(id INTEGER PRIMARY KEY AUTOINCREMENT,
                      username TEXT, sku TEXT, scanned_at TEXT)""")
         c.execute("INSERT INTO scanit_scans(username,sku,scanned_at) VALUES(?,?,?)",
