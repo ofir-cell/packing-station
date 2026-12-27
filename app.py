@@ -10180,6 +10180,34 @@ def api_products_bulk():
         c.close()
     return jsonify({"ok":True,"changed":n})
 
+@app.route("/api/products/purge-tracking-junk",methods=["POST"])
+@req_role("admin")
+def api_purge_tracking_junk():
+    """One-time cleanup (admin): archive catalog products whose 'barcode' (or sku) is actually a
+    shipping tracking number — junk created before the cycle-126 scan guard. Soft delete
+    (archived=1, recoverable); stock history is kept. ?dry=1 (or {"dry":true}) previews the count
+    without changing anything."""
+    dry = request.args.get("dry") in ("1","true","yes") or bool((request.get_json(silent=True) or {}).get("dry"))
+    c=sdb(); now=datetime.now().isoformat(timespec='seconds')
+    try:
+        rows=c.execute("SELECT sku,name,barcode FROM products WHERE COALESCE(archived,0)=0").fetchall()
+        hits=[dict(r) for r in rows
+              if _looks_like_tracking((r["barcode"] or "")) or _looks_like_tracking((r["sku"] or ""))]
+        if dry:
+            return jsonify({"ok":True,"dry":True,"count":len(hits),
+                            "sample":[{"sku":h["sku"],"name":h["name"],"barcode":h["barcode"]} for h in hits[:20]]})
+        who=session.get("user","")
+        n=0
+        for h in hits:
+            n+=c.execute("UPDATE products SET archived=1,archived_at=?,archived_by=? WHERE sku=? AND COALESCE(archived,0)=0",
+                         (now,who,h["sku"])).rowcount
+        c.commit()
+    finally:
+        c.close()
+    try: alog("inventory.purge_tracking_junk","%d product(s) archived"%n)
+    except Exception: pass
+    return jsonify({"ok":True,"archived":n})
+
 @app.route("/api/product/<sku>/gen-barcode",methods=["POST"])
 @req_role("admin","cs")
 def api_product_gen_barcode(sku):
