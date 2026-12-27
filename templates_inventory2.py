@@ -1,0 +1,355 @@
+# New inventory screen (Option B — "Focused Catalog"). Served at /admin/inventory2 so the live
+# /admin/inventory is never touched until Ofir flips over. Wired to the real APIs:
+#   GET  /api/products/catalog?q=&filter=   -> {items, counts, is_admin}
+#   POST /api/products                       -> save one product (also inline price edits)
+#   POST /api/products/bulk                  -> set cost/target/reorder/category, archive, delete
+#   GET  /api/product/<sku>                  -> detail
+#   GET  /api/product/<sku>/moves            -> stock history
+#   POST /api/product/<sku>/image            -> photo
+#   POST /api/product/<sku>/gen-barcode      -> internal barcode
+#   GET  /api/product/<sku>/label.pdf        -> printable label
+# Placeholders: __NAVBAR__ __NAVBAR_CSS__ __NAME__ __ISADMIN__
+from templates import _FONT
+
+INVENTORY2_HTML = r'''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+''' + _FONT + r'''
+<title>Inventory</title>
+__NAVBAR_CSS__
+<style>
+:root{--ink:#1f2430;--t2:#5b616e;--t3:#8a909c;--line:#e8e6e1;--line2:#f0eeea;--bg:#f6f5f2;--card:#fff;--pri:#2b2f3a;
+--emer:#047857;--emer-bg:#ecfdf5;--amber:#b45309;--amber-bg:#fef7ec;--rose:#be123c;--rose-bg:#fdf2f4;--accent:#6d5efc;--accent-bg:#f0eefe;}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55}
+.num{font-variant-numeric:tabular-nums}
+.wrap{max-width:1140px;margin:0 auto;padding:22px 24px 70px}
+.top{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+.top h1{font-size:23px;font-weight:800;letter-spacing:-.02em}.top h1 small{color:var(--t3);font-weight:600;font-size:13px;margin-left:8px}
+.top .sp{flex:1}
+.btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:9px 14px;font-size:13.5px;font-weight:600;color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:7px;text-decoration:none}
+.btn:hover{background:#fcfcfb}.btn.pri{background:var(--pri);color:#fff;border-color:var(--pri)}.btn.sm{padding:7px 11px;font-size:13px}
+.btn:disabled{opacity:.5;cursor:default}
+.stats{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:20px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.stat .l{font-size:12px;color:var(--t2);font-weight:600}.stat .v{font-size:23px;font-weight:800;letter-spacing:-.02em;margin-top:3px}
+.stat .v.bad{color:var(--rose)}.stat .v.warn{color:var(--amber)}
+.searchbar{margin-bottom:12px}
+.search{position:relative}.search input{width:100%;border:1px solid var(--line);border-radius:12px;padding:12px 14px 12px 40px;font-size:14px;background:var(--card);outline:none}
+.search input:focus{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-bg)}.search .mg{position:absolute;left:14px;top:12px;color:var(--t3)}
+.fbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
+.fchip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:600;color:var(--t2);cursor:pointer;white-space:nowrap}
+.fchip.on{background:var(--ink);color:#fff;border-color:var(--ink)}.fchip .n{opacity:.55;margin-left:5px}
+.bulkbar{display:none;align-items:center;gap:9px;background:var(--ink);color:#fff;border-radius:14px;padding:10px 14px;margin-bottom:12px;flex-wrap:wrap}
+.bulkbar.on{display:flex}.bulkbar b{font-weight:800}.bulkbar .sp{flex:1}
+.bulkbar .bb{border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.08);color:#fff;border-radius:9px;padding:7px 11px;font-size:12.5px;font-weight:600;cursor:pointer}
+.bulkbar .bb:hover{background:rgba(255,255,255,.17)}.bulkbar .bb.danger{border-color:rgba(248,113,113,.55);color:#fecaca}
+.setgrp{display:flex;align-items:center;gap:6px;background:rgba(255,255,255,.1);border-radius:10px;padding:4px 4px 4px 9px}
+.setgrp .c2{color:rgba(255,255,255,.6);font-size:12.5px}
+.setgrp input{width:72px;border:none;background:rgba(255,255,255,.14);border-radius:7px;padding:6px 8px;color:#fff;font-size:12.5px;outline:none}
+.setgrp input::placeholder{color:rgba(255,255,255,.5)}
+.list{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden}
+.lhead{display:flex;align-items:center;gap:16px;padding:10px 18px;border-bottom:1px solid var(--line);font-size:10.5px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.5px}
+.chk{width:17px;height:17px;flex:0 0 17px;cursor:pointer;accent-color:var(--accent)}.chkcell{flex:0 0 17px}
+.item{display:flex;align-items:center;gap:16px;padding:13px 18px;border-bottom:1px solid var(--line2)}
+.item:last-child{border-bottom:none}.item:hover{background:#fbfbfa}
+.thumb{width:44px;height:44px;border-radius:11px;background:var(--line2);display:flex;align-items:center;justify-content:center;font-size:19px;flex:0 0 44px;object-fit:cover;overflow:hidden}
+.thumb img{width:100%;height:100%;object-fit:cover}
+.grow{flex:0 1 380px;min-width:0;cursor:pointer}
+.name{font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub{color:var(--t3);font-size:12.5px;margin-top:1px;font-family:ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rowdata{display:flex;align-items:center;gap:18px;flex:0 0 auto}
+.dc{flex:0 0 auto}.dc.cost,.dc.target{width:92px;text-align:right}.dc.margin{width:60px;text-align:right}.dc.status{width:140px;text-align:right}
+.dc .ml{display:none}
+.inp{position:relative}
+.inp input{width:100%;border:1px solid transparent;border-radius:9px;padding:7px 9px 7px 20px;font-size:13.5px;text-align:right;background:transparent;outline:none;color:var(--ink);font-variant-numeric:tabular-nums}
+.inp input:hover{border-color:var(--line);background:#fcfcfb}.inp input:focus{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-bg)}
+.inp .cur{position:absolute;left:8px;top:7px;color:var(--t3);font-size:12.5px;pointer-events:none}
+.inp.need input{border-color:#f0d49a;background:var(--amber-bg)}.inp.need .cur{color:var(--amber)}
+.margincol{font-weight:700;font-variant-numeric:tabular-nums}
+.m-ok{color:var(--emer)}.m-mid{color:var(--amber)}.m-lo{color:var(--rose)}.m-na{color:var(--t3)}
+.tag{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:5px 11px;font-size:12px;font-weight:700}
+.tag.ok{background:var(--emer-bg);color:var(--emer)}.tag.low{background:var(--amber-bg);color:var(--amber)}
+.tag.out{background:var(--rose-bg);color:var(--rose)}.tag.na{background:#f1f0ec;color:var(--t2)}
+.dot{width:7px;height:7px;border-radius:50%}
+.hint{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--t3);font-size:12px}
+.saved{font-size:11px;color:var(--emer);font-weight:700;opacity:0;transition:opacity .2s}.saved.show{opacity:1}
+.empty{padding:40px;text-align:center;color:var(--t3)}
+/* product panel */
+.panelframe{position:fixed;inset:0;z-index:300;background:var(--bg);display:none;flex-direction:column}
+.panelframe.on{display:flex}
+.panelbar{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line);background:#fff;flex:0 0 auto}
+.panelbar .pbtitle{font-weight:800;font-size:15px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.panelbar .pbtitle span{color:var(--t3);font-weight:600;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.panelbar .sp{flex:1}.panelbar .closebtn{background:var(--ink);color:#fff;border-color:var(--ink)}
+.panelscroll{flex:1;overflow:auto}
+.panelbody{max-width:980px;margin:0 auto;padding:22px}
+.prod{display:grid;grid-template-columns:300px 1fr;gap:22px;align-items:start}
+.pcol-l{position:sticky;top:0;display:flex;flex-direction:column;gap:14px}
+.photo{background:#fff;border:1px solid var(--line);border-radius:18px;padding:16px;text-align:center}
+.photo .ph{width:100%;aspect-ratio:1;border-radius:14px;background:linear-gradient(135deg,#f4f2ee,#eceae4);display:flex;align-items:center;justify-content:center;font-size:66px;overflow:hidden}
+.photo .ph img{width:100%;height:100%;object-fit:cover}
+.photo .pb{display:flex;gap:8px;margin-top:12px}.photo .pb .btn{flex:1;justify-content:center}
+.idcard{background:#fff;border:1px solid var(--line);border-radius:16px;padding:16px}
+.idcard .tags{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.pcol-r{display:flex;flex-direction:column;gap:16px}
+.panel{background:#fff;border:1px solid var(--line);border-radius:18px;padding:20px 22px}
+.panel h3{font-size:12.5px;font-weight:800;color:var(--t2);letter-spacing:.3px;margin-bottom:16px;display:flex;align-items:center;gap:8px}
+.fg{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.fld label{display:block;font-size:11.5px;font-weight:700;color:var(--t2);margin-bottom:5px}
+.fld input{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:14px;outline:none;background:#fdfdfc;font-variant-numeric:tabular-nums}
+.fld input:focus{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-bg);background:#fff}.fld.full{grid-column:1/3}
+.bcrow{display:flex;gap:8px}.bcrow input{flex:1}
+.pricevis{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;margin-bottom:16px}
+.pricevis .cell label{font-size:11.5px;font-weight:700;color:var(--t2)}
+.pricevis .cell input{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px 12px;font-size:16px;font-weight:700;margin-top:5px;outline:none;font-variant-numeric:tabular-nums}
+.pricevis .cell input:focus{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-bg)}
+.marginband{background:#0f1729;border-radius:16px;padding:18px 20px;color:#fff;display:flex;align-items:center;gap:20px}
+.marginband .n{font-size:28px;font-weight:800;letter-spacing:-.02em;line-height:1}
+.marginband .cap{font-size:11px;text-transform:uppercase;letter-spacing:.6px;opacity:.65;font-weight:700;margin-bottom:4px}
+.marginband .track{flex:1;height:10px;background:rgba(255,255,255,.14);border-radius:8px;overflow:hidden}
+.marginband .track i{display:block;height:100%;background:linear-gradient(90deg,#34d399,#10b981);border-radius:8px}
+.sgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:6px}
+.sbox{background:#fafaf8;border:1px solid var(--line);border-radius:14px;padding:14px 16px;text-align:center}
+.sbox .l{font-size:11px;color:var(--t2);font-weight:700;text-transform:uppercase;letter-spacing:.4px}.sbox .v{font-size:22px;font-weight:800;margin-top:4px}
+.note{background:var(--amber-bg);border:1px solid #f6e3c4;border-radius:12px;padding:13px 15px;font-size:13.5px;color:#7c4a12;line-height:1.55;white-space:pre-wrap}
+.tl .r{display:flex;gap:14px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line2)}.tl .r:last-child{border:none}
+.tl .dt{font-size:12.5px;color:var(--t2);width:140px;flex:0 0 140px;font-variant-numeric:tabular-nums}
+.tl .q{font-weight:800;width:44px;flex:0 0 44px;font-variant-numeric:tabular-nums;color:var(--rose)}.tl .q.pos{color:var(--emer)}
+.tl .ev{font-size:13px;color:var(--ink)}
+.psave{position:sticky;bottom:0;background:#fff;border-top:1px solid var(--line);padding:12px 18px;display:flex;align-items:center;gap:10px;flex:0 0 auto}
+.psave .sp{flex:1}
+.toast{position:fixed;bottom:22px;right:22px;background:var(--emer);color:#fff;padding:12px 18px;border-radius:11px;font-weight:700;z-index:400;display:none}.toast.err{background:var(--rose)}.toast.show{display:block}
+@media(max-width:760px){
+  .wrap{padding:16px 14px 50px}.top{flex-wrap:wrap;gap:8px}.top h1{flex:1 1 100%}
+  .stats{grid-template-columns:1fr 1fr;gap:10px}.stat .v{font-size:20px}
+  .fbar{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.fchip{flex:0 0 auto}
+  .bulkbar .sp{display:none}.setgrp{flex:1 1 100%}
+  .lhead{display:none}
+  .item{flex-wrap:wrap;align-items:flex-start;gap:8px 12px;padding:14px}
+  .grow{flex:1 1 calc(100% - 72px);order:2}.item .rowchk{order:1;margin-top:6px}.item .thumb{order:1}
+  .rowdata{order:3;flex:1 1 100%;display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
+  .dc{width:auto!important;text-align:left}
+  .dc .ml{display:block;font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px}
+  .dc.cost,.dc.target{background:#fafaf8;border:1px solid var(--line);border-radius:12px;padding:8px 10px}
+  .dc.margin,.dc.status{display:flex;flex-direction:column;justify-content:center}.dc.margin .margincol{font-size:18px}
+  .inp input{text-align:left;padding:8px 10px 8px 20px;border:1px solid var(--line);background:#fff;width:100%}.inp .cur{top:9px}
+  .prod{grid-template-columns:1fr;gap:14px}.pcol-l{position:static}.pricevis{grid-template-columns:1fr}.fg{grid-template-columns:1fr}.fld.full{grid-column:auto}.sgrid{grid-template-columns:1fr}.marginband{flex-wrap:wrap;gap:12px}
+}
+</style></head><body>
+__NAVBAR__
+<div class="wrap">
+  <div class="top">
+    <h1>📦 Inventory <small>__NAME__ · new</small></h1>
+    <div class="sp"></div>
+    <a class="btn" href="/admin/inventory">Receive / import ▾</a>
+    <a class="btn" href="/admin/inventory" title="The current screen">Old view</a>
+    <button class="btn pri" id="newBtn">+ New product</button>
+  </div>
+  <div class="stats" id="stats"></div>
+  <div class="searchbar"><div class="search"><span class="mg">⌕</span><input id="q" placeholder="Search by name, SKU or barcode…"></div></div>
+  <div class="fbar" id="fbar"></div>
+  <div class="bulkbar" id="bulkbar">
+    <b id="bulkCount">0 selected</b>
+    <div class="setgrp"><span class="c2">$</span><input id="bulkVal" placeholder="value"><button class="bb" data-set="cost">Set cost</button><button class="bb" data-set="target">Set target</button><button class="bb" data-set="reorder">Set reorder</button></div>
+    <button class="bb" data-act="category">🏷️ Set category</button>
+    <div class="sp"></div>
+    <button class="bb" data-act="archive">🗄️ Archive</button>
+    <button class="bb danger" data-act="delete">🗑️ Delete</button>
+    <button class="bb" data-act="clear">Clear</button>
+  </div>
+  <div class="list"><div class="lhead">
+    <div class="chkcell"><input type="checkbox" class="chk" id="selAll"></div>
+    <div style="flex:0 0 44px"></div><div class="grow">Product</div>
+    <div class="rowdata"><div class="dc cost">Cost</div><div class="dc target">Target</div><div class="dc margin">Margin</div><div class="dc status">Status</div></div>
+  </div><div id="rows"><div class="empty">Loading…</div></div></div>
+  <div class="hint"><span>✎ Edit Cost/Target inline (margin updates live, saves on the spot) · ☑ tick rows to bulk-set or archive · click a product to open it.</span><span class="saved" id="savedTick">✓ saved</span></div>
+</div>
+
+<div class="panelframe" id="panel">
+  <div class="panelbar">
+    <button class="btn sm" id="pBack">‹ Inventory</button>
+    <div class="pbtitle" id="pbTitle">Product</div>
+    <div class="sp"></div>
+    <button class="btn sm closebtn" id="pClose">✕ Close</button>
+  </div>
+  <div class="panelscroll"><div class="panelbody"><div class="prod">
+    <div class="pcol-l">
+      <div class="photo"><div class="ph" id="pPh">🧴</div>
+        <input type="file" id="pCamera" accept="image/*" capture="environment" style="display:none">
+        <input type="file" id="pFile" accept="image/*" style="display:none">
+        <div class="pb"><button class="btn sm" id="pCamBtn">📸 Photo</button><button class="btn sm" id="pUpBtn">🖼️ Upload</button></div>
+      </div>
+      <div class="idcard">
+        <div class="fld"><label>Name *</label><input id="pName" placeholder="Product name"></div>
+        <div class="fld" style="margin-top:10px"><label>SKU</label><input id="pSku" readonly style="background:#f3f2ef;color:var(--t2)"></div>
+        <div class="tags" id="pTags"></div>
+        <a class="btn sm" id="pLabel" href="#" target="_blank" style="margin-top:12px;display:inline-flex">🏷️ Print label</a>
+      </div>
+    </div>
+    <div class="pcol-r">
+      <div class="panel"><h3>💲 Pricing &amp; margin</h3>
+        <div class="pricevis">
+          <div class="cell adminCost"><label>Cost ($)</label><input id="pCost" type="number" step="0.01" placeholder="0.00"></div>
+          <div class="cell"><label>Target sell ($)</label><input id="pTarget" type="number" step="0.01" placeholder="0.00"></div>
+          <div class="cell"><label>Retail / MSRP ($)</label><input id="pRetail" type="number" step="0.01" placeholder="0.00"></div>
+        </div>
+        <div class="marginband"><div><div class="cap">Margin at target</div><div class="n" id="pMarginN">—</div></div><div class="track"><i id="pMarginBar" style="width:0%"></i></div></div>
+      </div>
+      <div class="panel"><h3>📦 Stock &amp; reorder</h3>
+        <div class="sgrid">
+          <div class="sbox adminOH"><div class="l">On hand</div><input id="pQty" type="number" style="width:100%;border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;font-size:20px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums"></div>
+          <div class="sbox"><div class="l">Reorder at</div><input id="pReorder" type="number" style="width:100%;border:1px solid var(--line);border-radius:10px;padding:8px;text-align:center;font-size:20px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums"></div>
+          <div class="sbox"><div class="l">Status</div><div class="v" id="pStockTag" style="font-size:14px;margin-top:10px"></div></div>
+        </div>
+      </div>
+      <div class="panel"><h3>🏷️ Product details</h3>
+        <div class="fg">
+          <div class="fld"><label>Category</label><input id="pCat" placeholder="Optional"></div>
+          <div class="fld"><label>Variant (shade / size)</label><input id="pVariant" placeholder="e.g. Red, Large"></div>
+          <div class="fld"><label>Supplier</label><input id="pSupplier" placeholder="Optional"></div>
+          <div class="fld"><label>Parent SKU</label><input id="pParent" placeholder="Groups shades"></div>
+          <div class="fld full"><label>Barcode</label><div class="bcrow"><input id="pBarcode" placeholder="Manufacturer barcode — or generate"><button class="btn sm" id="pGenBc">Generate</button></div></div>
+        </div>
+      </div>
+      <div class="panel" id="pNotesPanel" style="display:none"><h3>📝 Scanit notes</h3><div class="note" id="pNotes"></div></div>
+      <div class="panel"><h3>🕑 Stock history</h3><div class="tl" id="pHistory"><div style="color:var(--t3);font-size:13px">No movements yet.</div></div></div>
+    </div>
+  </div></div></div>
+  <div class="psave"><span id="pMsg" style="color:var(--t3);font-size:12.5px"></span><div class="sp"></div><button class="btn" id="pCloseB">Close</button><button class="btn pri" id="pSave">Save product</button></div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+var ISADMIN=__ISADMIN__===1, DATA=[], COUNTS={}, FILTER='all', Q='', curSku=null, qTmo, saveTmo;
+var $=function(id){return document.getElementById(id);};
+function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}
+function money(v){var n=parseFloat(v);return isNaN(n)?'':n.toFixed(2);}
+function toast(t,err){var e=$('toast');e.textContent=t;e.className='toast show'+(err?' err':'');setTimeout(function(){e.className='toast';},1800);}
+function flashSaved(){var t=$('savedTick');t.classList.add('show');clearTimeout(saveTmo);saveTmo=setTimeout(function(){t.classList.remove('show');},1200);}
+function marginPct(cost,target){cost=parseFloat(cost);target=parseFloat(target);if(!(cost>0)||!(target>0))return null;return Math.round((target-cost)/target*100);}
+function mClass(m){return m==null?'m-na':(m>=40?'m-ok':(m>=25?'m-mid':'m-lo'));}
+function stockState(oh,ro){oh=parseFloat(oh)||0;ro=parseFloat(ro)||0;if(oh<=0)return{k:'out',t:'Out of stock'};if(ro>0&&oh<=ro)return{k:'low',t:'Low · '+oh+' left'};return{k:'ok',t:oh+' in stock'};}
+var FILTERS=[['all','All'],['instock','In stock'],['low','Low'],['out','Out of stock'],['needscost','Needs cost'],['needstarget','Needs target']];
+
+function load(){
+  fetch('/api/products/catalog?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q))
+    .then(function(r){return r.json();}).then(function(d){
+      if(!d.ok){toast('Could not load catalog',true);return;}
+      DATA=d.items||[];COUNTS=d.counts||{};ISADMIN=!!d.is_admin;renderChips();renderStats();renderRows();refreshBulk();
+    }).catch(function(){toast('Network error',true);});
+}
+function renderStats(){
+  var c=COUNTS;$('stats').innerHTML=
+    stat('Products',c.all||0,'')+stat('Out of stock',c.out||0,'bad')+stat('Low stock',c.low||0,'warn')+
+    stat('Needs cost',c.needscost||0,'')+stat('Needs target',c.needstarget||0,'');
+}
+function stat(l,v,cls){return '<div class="stat"><div class="l">'+l+'</div><div class="v '+cls+' num">'+Number(v).toLocaleString()+'</div></div>';}
+function renderChips(){
+  $('fbar').innerHTML=FILTERS.map(function(f){var n=COUNTS[f[0]]; n=(n==null?'':' <span class="n num">'+Number(n).toLocaleString()+'</span>');
+    return '<div class="fchip'+(FILTER===f[0]?' on':'')+'" data-f="'+f[0]+'">'+f[1]+n+'</div>';}).join('');
+}
+function rowHtml(p){
+  var m=marginPct(p.avg_cost,p.target_price), st=stockState(p.on_hand,p.reorder_point);
+  var img=p.image_url?'<img src="'+esc(p.image_url)+'">':'📦';
+  var costCell=ISADMIN?('<div class="dc cost"><span class="ml">Cost</span><div class="inp'+(parseFloat(p.avg_cost)>0?'':' need')+'"><span class="cur">$</span><input data-k="cost" value="'+(p.avg_cost!=null&&p.avg_cost!==''?money(p.avg_cost):'')+'" inputmode="decimal"></div></div>'):'<div class="dc cost"></div>';
+  return '<div class="item" data-sku="'+esc(p.sku)+'">'+
+    '<input type="checkbox" class="chk rowchk">'+
+    '<div class="thumb">'+img+'</div>'+
+    '<div class="grow" data-open="1"><div class="name">'+esc(p.name||'(no name)')+'</div><div class="sub">'+esc(p.barcode||p.sku)+(p.variant_name?(' · '+esc(p.variant_name)):'')+'</div></div>'+
+    '<div class="rowdata">'+costCell+
+      '<div class="dc target"><span class="ml">Target</span><div class="inp'+(parseFloat(p.target_price)>0?'':' need')+'"><span class="cur">$</span><input data-k="target" value="'+(p.target_price?money(p.target_price):'')+'" inputmode="decimal"></div></div>'+
+      '<div class="dc margin"><span class="ml">Margin</span><div class="margincol '+mClass(m)+'">'+(m==null?'—':m+'%')+'</div></div>'+
+      '<div class="dc status"><span class="ml">Status</span><span class="tag '+st.k+'"><span class="dot" style="background:var(--'+(st.k==='ok'?'emer':st.k==='low'?'amber':st.k==='out'?'rose':'t3')+')"></span>'+esc(st.t)+'</span></div>'+
+    '</div></div>';
+}
+function renderRows(){
+  if(!DATA.length){$('rows').innerHTML='<div class="empty">No products'+(Q?' for "'+esc(Q)+'"':'')+'.</div>';return;}
+  $('rows').innerHTML=DATA.map(rowHtml).join('');
+}
+function rowRecalc(el){
+  var ins=el.querySelectorAll('.inp input'),mc=el.querySelector('.margincol');
+  var cost=ISADMIN?ins[0].value:(skuData(el).avg_cost), target=ISADMIN?ins[1].value:ins[0].value;
+  var m=marginPct(cost,target);mc.textContent=(m==null?'—':m+'%');mc.className='margincol '+mClass(m);
+}
+function skuData(el){var s=el.getAttribute('data-sku');for(var i=0;i<DATA.length;i++)if(DATA[i].sku===s)return DATA[i];return{};}
+function saveField(sku,body){body.sku=sku;return fetch('/api/products',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json();});}
+
+// ---- events ----
+$('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(function(){Q=$('q').value.trim();load();},300);});
+$('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');load();});
+$('rows').addEventListener('input',function(e){
+  var inp=e.target.closest('.inp input');if(!inp)return;var item=inp.closest('.item');var sku=item.getAttribute('data-sku');
+  inp.parentNode.classList.toggle('need',!(parseFloat(inp.value)>0));rowRecalc(item);
+  var k=inp.getAttribute('data-k');var body={};body[k==='cost'?'cost':'target_price']=inp.value.trim()||0;
+  clearTimeout(inp._t);inp._t=setTimeout(function(){saveField(sku,body).then(function(d){if(d&&d.ok){flashSaved();var p=skuData(item);if(k==='cost')p.avg_cost=parseFloat(inp.value)||0;else p.target_price=parseFloat(inp.value)||0;}else toast((d&&d.error)||'Save failed',true);});},500);
+});
+$('rows').addEventListener('click',function(e){var g=e.target.closest('[data-open]');if(g){openPanel(g.closest('.item').getAttribute('data-sku'));return;}
+  var th=e.target.closest('.thumb');if(th){openPanel(th.closest('.item').getAttribute('data-sku'));}});
+$('rows').addEventListener('change',function(e){if(e.target.classList.contains('rowchk'))refreshBulk();});
+
+// ---- bulk ----
+function selItems(){return [].slice.call(document.querySelectorAll('.rowchk')).filter(function(c){return c.checked;}).map(function(c){return c.closest('.item');});}
+function refreshBulk(){var s=selItems();var b=$('bulkbar');if(s.length){b.classList.add('on');$('bulkCount').textContent=s.length+' selected';}else b.classList.remove('on');}
+$('selAll').addEventListener('change',function(){var on=$('selAll').checked;[].slice.call(document.querySelectorAll('.rowchk')).forEach(function(c){c.checked=on;});refreshBulk();});
+$('bulkbar').addEventListener('click',function(e){
+  var setk=e.target.getAttribute('data-set'), act=e.target.getAttribute('data-act');
+  var skus=selItems().map(function(it){return it.getAttribute('data-sku');});if(!skus.length)return;
+  if(setk){var v=$('bulkVal').value.trim();if(v===''){toast('Enter a value first',true);return;}
+    bulk({action:setk,value:v,skus:skus},(setk==='cost'?'Cost':setk==='target'?'Target':'Reorder')+' set on '+skus.length);return;}
+  if(act==='category'){var cat=prompt('Set category on '+skus.length+' products:');if(cat===null)return;bulk({action:'category',value:cat,skus:skus},'Category set');return;}
+  if(act==='archive'){if(!confirm('Archive '+skus.length+' product(s)? They are hidden but recoverable.'))return;bulk({action:'archive',skus:skus},'Archived');return;}
+  if(act==='delete'){if(!confirm('Delete '+skus.length+' product(s)?\nThis archives them (recoverable) — stock history is kept.'))return;bulk({action:'delete',skus:skus},'Deleted (archived)');return;}
+  if(act==='clear'){$('selAll').checked=false;[].slice.call(document.querySelectorAll('.rowchk')).forEach(function(c){c.checked=false;});refreshBulk();}
+});
+function bulk(body,okmsg){fetch('/api/products/bulk',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json();}).then(function(d){if(d&&d.ok){toast(okmsg+' ('+d.changed+')');load();}else toast((d&&d.error)||'Action failed',true);});}
+
+// ---- product panel ----
+function openPanel(sku){curSku=sku;$('panel').classList.add('on');$('pMsg').textContent='Loading…';
+  fetch('/api/product/'+encodeURIComponent(sku)).then(function(r){return r.json();}).then(function(d){if(!d.ok){toast('Not found',true);return;}fillPanel(d.product);});
+  fetch('/api/product/'+encodeURIComponent(sku)+'/moves').then(function(r){return r.json();}).then(function(d){renderHistory((d&&d.moves)||[]);});
+}
+function newProduct(){curSku=null;$('panel').classList.add('on');fillPanel({sku:'(auto on save)',name:''});renderHistory([]);$('pbTitle').textContent='New product';$('pSku').value='';}
+function fillPanel(p){
+  $('pbTitle').innerHTML=esc(p.name||'New product')+' <span>'+esc(p.sku||'')+'</span>';
+  $('pName').value=p.name||'';$('pSku').value=p.sku||'';$('pCat').value=p.category||'';
+  $('pVariant').value=p.variant_name||'';$('pSupplier').value=p.supplier||'';$('pParent').value=p.parent_sku||'';
+  $('pBarcode').value=p.barcode||'';$('pTarget').value=p.target_price?money(p.target_price):'';$('pRetail').value=p.retail_price?money(p.retail_price):'';
+  $('pCost').value=(p.avg_cost!=null&&p.avg_cost!=='')?money(p.avg_cost):'';
+  $('pReorder').value=(p.reorder_point!=null?p.reorder_point:'');$('pQty').value=(p.on_hand!=null?p.on_hand:'');
+  $('pPh').innerHTML=p.image_url?'<img src="'+esc(p.image_url)+'">':'🧴';
+  var notes=p.product_notes||'';$('pNotesPanel').style.display=notes?'block':'none';$('pNotes').textContent=notes;
+  $('pLabel').href=p.sku?('/api/product/'+encodeURIComponent(p.sku)+'/label.pdf'):'#';
+  $('pLabel').style.visibility=p.sku?'visible':'hidden';
+  document.querySelectorAll('.adminCost,.adminOH').forEach(function(el){el.style.display=ISADMIN?'':'none';});
+  panelMargin();panelStock();$('pMsg').textContent='';
+}
+function panelMargin(){var m=marginPct($('pCost').value,$('pTarget').value);$('pMarginN').textContent=(m==null?'—':('$'+(($('pTarget').value-$('pCost').value)||0).toFixed(0)+' · '+m+'%'));$('pMarginBar').style.width=(m==null?0:Math.max(0,Math.min(100,m)))+'%';}
+function panelStock(){var st=stockState($('pQty').value,$('pReorder').value);$('pStockTag').innerHTML='<span class="tag '+st.k+'">'+esc(st.t)+'</span>';}
+['pCost','pTarget'].forEach(function(id){$(id).addEventListener('input',panelMargin);});
+['pQty','pReorder'].forEach(function(id){$(id).addEventListener('input',panelStock);});
+function renderHistory(moves){if(!moves.length){$('pHistory').innerHTML='<div style="color:var(--t3);font-size:13px">No movements yet.</div>';return;}
+  $('pHistory').innerHTML=moves.map(function(m){var q=m.qty||0;return '<div class="r"><span class="dt">'+esc((m.moved_at||'').replace('T',' ').slice(0,16))+'</span><span class="q'+(q>0?' pos':'')+'">'+(q>0?'+':'')+q+'</span><span class="ev">'+esc(m.note||'')+(m.moved_by?(' · '+esc(m.moved_by)):'')+'</span></div>';}).join('');}
+function closePanel(){$('panel').classList.remove('on');curSku=null;}
+$('pBack').addEventListener('click',closePanel);$('pClose').addEventListener('click',closePanel);$('pCloseB').addEventListener('click',closePanel);
+$('newBtn').addEventListener('click',newProduct);
+$('pGenBc').addEventListener('click',function(){if(!curSku){toast('Save the product first',true);return;}fetch('/api/product/'+encodeURIComponent(curSku)+'/gen-barcode',{method:'POST'}).then(function(r){return r.json();}).then(function(d){if(d&&d.barcode){$('pBarcode').value=d.barcode;toast('Barcode generated');}else toast('Could not generate',true);});});
+$('pCamBtn').addEventListener('click',function(){$('pCamera').click();});
+$('pUpBtn').addEventListener('click',function(){$('pFile').click();});
+function uploadPhoto(inp){if(!curSku){toast('Save the product first',true);return;}var f=inp.files[0];if(!f)return;var fd=new FormData();fd.append('file',f);
+  fetch('/api/product/'+encodeURIComponent(curSku)+'/image',{method:'POST',body:fd}).then(function(r){return r.json();}).then(function(d){if(d&&d.ok&&d.image_url){$('pPh').innerHTML='<img src="'+esc(d.image_url)+'">';toast('Photo saved');load();}else toast('Upload failed',true);});}
+$('pCamera').addEventListener('change',function(){uploadPhoto(this);});$('pFile').addEventListener('change',function(){uploadPhoto(this);});
+$('pSave').addEventListener('click',function(){
+  var name=$('pName').value.trim();if(!name){toast('Give it a name first',true);$('pName').focus();return;}
+  var body={sku:curSku||'',name:name,barcode:$('pBarcode').value.trim(),category:$('pCat').value.trim(),
+    target_price:$('pTarget').value.trim()||0,retail_price:$('pRetail').value.trim()||0,
+    supplier:$('pSupplier').value.trim(),variant_name:$('pVariant').value.trim(),parent_sku:$('pParent').value.trim(),
+    reorder_point:$('pReorder').value.trim()||0};
+  if(ISADMIN){if($('pCost').value.trim()!=='')body.cost=$('pCost').value.trim();if($('pQty').value.trim()!=='')body.on_hand=$('pQty').value.trim();}
+  $('pSave').disabled=true;$('pMsg').textContent='Saving…';
+  saveField(body.sku,body).then(function(d){$('pSave').disabled=false;if(!d.ok){$('pMsg').textContent=d.error||'Save failed';toast(d.error||'Save failed',true);return;}
+    curSku=d.sku;$('pSku').value=d.sku;$('pMsg').textContent='Saved';toast('Saved');load();});
+});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&$('panel').classList.contains('on'))closePanel();});
+load();
+</script>
+</body></html>'''
