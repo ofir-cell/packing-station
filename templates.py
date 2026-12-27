@@ -135,6 +135,7 @@ def _navbar(active_page=""):
           ])),
           ("Inventory", "📥", _vis([
             ("inventory", "/admin/inventory", "Inventory") if _allowed("inventory") else None,
+            ("inventory2", "/admin/inventory2", "Inventory ✨ New") if _allowed("inventory") else None,
             ("productcleanup", "/admin/product-cleanup", "After-Live Cleanup") if _allowed("productcleanup") else None,
             ("purchasing", "/admin/purchasing", "Purchasing") if _allowed("purchasing") else None,
             ("sku_lookup", "/admin/sku-lookup", "SKU Reconciliation") if _allowed("sku_lookup") else None,
@@ -901,7 +902,7 @@ setInterval(function(){if(st==='r'&&document.activeElement!==mi)mi.focus();if(st
 var CAM_KEY='packCamId', CAMS=[], curCamId=null;
 // ── Recording format ──
 // 'mp4'  = H.264 MP4 at 720p (what TikTok accepts and what the iPhone app already sends).
-// 'webm' = the original VP8 WebM at 480p. Used when this station is switched off in
+// 'webm' = the original VP8 WebM, also at 720p. Used when this station is switched off in
 //          PACK_MP4_STATIONS, when the browser cannot record H.264, or for 24h after an
 //          MP4 recording failed on this computer (so one bad encoder never stops packing).
 var REC_WANT='__STATION_REC__', NOMP4_KEY='packNoMp4';
@@ -910,14 +911,9 @@ var WEBM_TYPES=['video/webm;codecs=vp8','video/webm;codecs=vp9','video/webm','vi
 function firstType(c){for(var i=0;i<c.length;i++){try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}return '';}
 function mp4Blocked(){try{return Date.now()-(+localStorage.getItem(NOMP4_KEY)||0)<86400000}catch(e){return window._noMp4===true}}
 function blockMp4(why){window._noMp4=true;try{localStorage.setItem(NOMP4_KEY,String(Date.now()))}catch(e){}
-  try{console.warn('[rec] MP4 failed on this station, using WebM for 24h: '+why)}catch(e){}
-  // drop the open camera back to 480p too — WebM at 720p is the heaviest thing we could ask of a weak computer
-  var tr=sm&&sm.getVideoTracks?sm.getVideoTracks()[0]:null;
-  if(tr&&tr.applyConstraints){try{return tr.applyConstraints(camConstraints().video).catch(function(){})}catch(e){}}
-  return Promise.resolve();}
+  try{console.warn('[rec] MP4 failed on this station, using WebM for 24h: '+why)}catch(e){}}
 function recMode(){return (REC_WANT==='mp4'&&!mp4Blocked()&&firstType(MP4_TYPES))?'mp4':'webm'}
-function camConstraints(id){var hd=recMode()==='mp4';
-  var v={width:{ideal:hd?1280:854,max:1280},height:{ideal:hd?720:480,max:720},frameRate:{ideal:15,max:24}};
+function camConstraints(id){var v={width:{ideal:1280,max:1280},height:{ideal:720,max:720},frameRate:{ideal:15,max:24}};
   if(id)v.deviceId={exact:id}; return {video:v,audio:false};}
 function stopCam(){if(sm){try{sm.getTracks().forEach(function(t){t.stop()})}catch(e){}}}
 function savedCamId(){try{return localStorage.getItem(CAM_KEY)||null}catch(e){return null}}
@@ -1005,7 +1001,8 @@ function _startRecorder(){
   r.ondataavailable=function(e){if(e.data.size>0)buf.push(e.data)};
   // The MP4 encoder died in the middle of a box: carry on filming this same box in WebM.
   if(mp4)r.onerror=function(ev){
-    blockMp4((ev&&ev.error&&ev.error.name)||'encoder error').then(function(){if(mr===r&&st==='c')_startRecorder()});
+    blockMp4((ev&&ev.error&&ev.error.name)||'encoder error');
+    if(mr===r&&st==='c')_startRecorder();
   };
   try{r.start()}catch(e){if(mp4)return false;throw e}   // no timeslice → one complete blob on stop (no chunk-join risk)
   return true;}

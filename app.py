@@ -41,6 +41,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
     SCANIT_HTML, APPLY_HTML, TRACK_HTML, EQUIPMENT_HTML, LIVE_HTML, LIVE_MATCH_HTML, MATCH_LOG_HTML,
     PRODUCT_CLEANUP_HTML)
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
+from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -4198,6 +4199,10 @@ app.config["SESSION_COOKIE_HTTPONLY"]=True
 app.config["SESSION_COOKIE_SECURE"]=True
 app.config["SESSION_COOKIE_SAMESITE"]="Lax"
 app.config["PERMANENT_SESSION_LIFETIME"]=timedelta(days=7)
+# Auto sign-out after this many seconds with no real user interaction (mouse/keys/scanner/touch).
+# Background polling (heartbeat, broadcast) does NOT count as activity. 0 disables the feature.
+try: IDLE_LOGOUT_SECONDS=int(os.environ.get("IDLE_LOGOUT_SECONDS","1800") or 0)
+except ValueError: IDLE_LOGOUT_SECONDS=1800
 
 # Behind Railway's proxy: trust ONE hop of X-Forwarded-* so request.remote_addr
 # is the real client IP (correct HTTPS detection + accurate login rate-limiting).
@@ -4322,6 +4327,35 @@ def _session_revocation():
         print("session revocation check skipped:",_e,flush=True)
         return
 
+# ── Idle auto-logout (server-side backstop) ───────────────────────────────────
+# Sign out a session with no REAL user interaction for IDLE_LOGOUT_SECONDS. `active_at` only
+# advances on a genuine page navigation (GET that accepts text/html) or when the client beacon
+# reports activity (/api/session/touch) — background JSON polling (heartbeat, broadcast) never
+# advances it, so a station left untouched is logged out even if its client script is blocked.
+_IDLE_OPEN={"/login","/logout","/healthz","/favicon.ico","/api/session/touch"}
+@app.before_request
+def _idle_logout():
+    if IDLE_LOGOUT_SECONDS<=0: return
+    try:
+        if not (session.get("user") or session.get("name")): return
+        p=request.path or "/"
+        if p in _IDLE_OPEN or p.startswith(("/static/","/guide-asset/")): return
+        now=int(time.time()); la=session.get("active_at")
+        if la is None:
+            session["active_at"]=now; return
+        # a real top-level navigation (not an XHR/fetch poll, which sends Accept: */*) = activity
+        if request.method=="GET" and "text/html" in (request.headers.get("Accept") or ""):
+            session["active_at"]=now; return
+        if now-int(la)>=IDLE_LOGOUT_SECONDS:
+            session.clear()
+            if p.startswith("/api/"):
+                return jsonify({"ok":False,"error":"idle_logout",
+                                "message":"Signed out after inactivity. Please sign in again."}),401
+            return redirect("/login?idle=1")
+    except Exception as _e:
+        print("idle-logout check skipped:",_e,flush=True)
+        return
+
 @app.before_request
 def _page_access_gate():
     """Per-screen access (deny layer). Computes the set of screens the signed-in role may NOT
@@ -4399,6 +4433,30 @@ _BROADCAST_SHIM=("<script>(function(){if(window.__bcastOn)return;window.__bcastO
     "function poll(){fetch('/api/control/broadcast/latest').then(function(r){return r.json();}).then(function(d){var b=d&&d.broadcast;if(b&&b.id>seen){seen=b.id;try{localStorage.setItem('bcastSeen',String(seen));}catch(e){}pop(b);}}).catch(function(){});}"
     "setInterval(poll,6000);setTimeout(poll,1500);})();</script>")
 
+# Idle auto-logout (injected into every authenticated HTML page below). Resets on REAL user
+# interaction only (mouse/key/scanner/touch/scroll) — background polling never counts. Warns 60s
+# before, then redirects to /logout?idle=1. A 60s beacon reports activity so the server can enforce
+# the same limit even if this script is somehow blocked (shared packing stations).
+_IDLE_SHIM=("<script>(function(){if(window.__idleOn)return;window.__idleOn=1;"
+    "var LIMIT=__ILIMIT__*1000;if(LIMIT<=0)return;var WARN=60000,last=Date.now(),box=null;"
+    "function clr(){if(box){box.remove();box=null;}}"
+    "function bump(){last=Date.now();clr();}"
+    "['mousemove','mousedown','keydown','touchstart','scroll','wheel'].forEach(function(e){"
+    "window.addEventListener(e,bump,{passive:true,capture:true});});"
+    "function warn(sec){if(!box){box=document.createElement('div');"
+    "box.style.cssText='position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483646;"
+    "background:#1a2130;color:#fff;padding:14px 20px;border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.3);"
+    "font:600 14px -apple-system,Segoe UI,Roboto,sans-serif;text-align:center;max-width:90vw';"
+    "document.body.appendChild(box);}"
+    "box.innerHTML='Signing you out in '+sec+'s due to inactivity.<br><b>Move the mouse or press a key to stay signed in.</b>';}"
+    "function tick(){var idle=Date.now()-last;if(idle>=LIMIT){location.href='/logout?idle=1';return;}"
+    "if(idle>=LIMIT-WARN){warn(Math.ceil((LIMIT-idle)/1000));}else{clr();}}"
+    "setInterval(tick,5000);"
+    "function beat(){fetch('/api/session/touch',{method:'POST',headers:{'Content-Type':'application/json'},"
+    "body:JSON.stringify({active:(Date.now()-last)<60000})}).then(function(r){return r.json();})"
+    ".then(function(d){if(d&&d.logout)location.href='/logout?idle=1';}).catch(function(){});}"
+    "setInterval(beat,60000);})();</script>").replace("__ILIMIT__",str(IDLE_LOGOUT_SECONDS))
+
 @app.teardown_request
 def _close_tracked_conns(exc):
     """Roll back + close any request-scoped DB connection still open at teardown.
@@ -4451,6 +4509,10 @@ def _security_headers(resp):
                 body=body.replace("</body>",_CSRF_SHIM+"</body>",1)
             if "</body>" in body and "__bcastOn" not in body:
                 body=body.replace("</body>",_BROADCAST_SHIM+"</body>",1)
+            # Idle auto-logout — only for signed-in pages, so the login/public pages never self-logout.
+            if IDLE_LOGOUT_SECONDS>0 and (session.get("user") or session.get("name")) \
+                    and "</body>" in body and "__idleOn" not in body:
+                body=body.replace("</body>",_IDLE_SHIM+"</body>",1)
             if "__BRAND" in body:
                 b=session.get("brand") or {}
                 mark=b.get("mark") or "LiveOpsHub"
@@ -4880,7 +4942,7 @@ def _is_mobile_device():
     return any(m in ua for m in ("iphone", "ipad", "android", "mobile", "tablet"))
 
 def _station_rec(sid):
-    """Recording format for one packing station: 'mp4' (H.264, 720p) or 'webm' (VP8, 480p).
+    """Recording format for one packing station: 'mp4' (H.264) or 'webm' (VP8), both at 720p.
 
     PACK_MP4_STATIONS (Railway variable) decides, with no code change:
       unset / empty / "all"  → every station records MP4
@@ -4983,6 +5045,20 @@ def api_heartbeat():
     kind=((request.get_json(silent=True) or {}).get("kind") or "pack")
     if kind not in ("pack","pick"): kind="pack"
     _presence_ping(session.get("name"), kind, session.get("station_name"))
+    return jsonify({"ok":True})
+
+@app.route("/api/session/touch", methods=["POST"])
+@req_login
+def api_session_touch():
+    """Idle-logout beacon. The client posts {active:true} while there is real interaction; that
+    refreshes the server's activity clock. A quiet client ({active:false}) past the limit is signed
+    out server-side. Returns {logout:true} so the page redirects itself."""
+    if IDLE_LOGOUT_SECONDS<=0: return jsonify({"ok":True})
+    now=int(time.time()); la=int(session.get("active_at") or now)
+    if (request.get_json(silent=True) or {}).get("active"):
+        session["active_at"]=now; return jsonify({"ok":True})
+    if now-la>=IDLE_LOGOUT_SECONDS:
+        session.clear(); return jsonify({"ok":True,"logout":True})
     return jsonify({"ok":True})
 
 def _heartbeat_js(kind):
@@ -5289,6 +5365,13 @@ def login_page():
     or admin/CS who don't carry a badge. Default landing is /badge-login."""
     if "user" in session:
         return redirect("/")
+    if request.args.get("idle") and "</body>" in LOGIN_HTML:
+        banner=("<script>(function(){var d=document.createElement('div');"
+                "d.textContent='You were signed out after inactivity. Please sign in again.';"
+                "d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:99999;background:#fef3c7;"
+                "color:#92400e;padding:12px;text-align:center;font:700 14px -apple-system,Segoe UI,Roboto,sans-serif';"
+                "document.body.insertBefore(d,document.body.firstChild);})();</script>")
+        return LOGIN_HTML.replace("</body>", banner+"</body>", 1)
     return LOGIN_HTML
 
 def _delete_org_data(org):
@@ -5342,7 +5425,9 @@ def api_account_delete():
     return jsonify({"ok":True,"deleted_user":u,"org_deleted":org_deleted})
 
 @app.route("/logout")
-def logout(): session.clear(); return redirect("/")
+def logout():
+    was_idle=request.args.get("idle"); session.clear()
+    return redirect("/login?idle=1" if was_idle else "/")
 
 IOS_MIN_VERSION=os.environ.get("IOS_MIN_VERSION","1.0.0")
 
@@ -9812,6 +9897,45 @@ def api_products():
         for d in out: d.pop("avg_cost",None)
     return jsonify(out)
 
+# Health buckets shared by the new inventory screen's filter chips (active products only).
+_INV_BUCKETS={
+    "instock":   "COALESCE(on_hand,0)>0",
+    "out":       "COALESCE(on_hand,0)<=0",
+    "low":       "COALESCE(on_hand,0)>0 AND COALESCE(reorder_point,0)>0 AND COALESCE(on_hand,0)<=COALESCE(reorder_point,0)",
+    "needscost": "COALESCE(avg_cost,0)<=0",
+    "needstarget":"COALESCE(target_price,0)<=0",
+}
+
+@app.route("/api/products/catalog")
+@req_role("admin","cs")
+def api_products_catalog():
+    """Catalog feed for the new inventory screen: active products with filter + per-bucket counts
+    for the chips. Separate from /api/products so the existing screen's contract is untouched."""
+    q=(request.args.get("q") or "").strip().lower()
+    filt=(request.args.get("filter") or "all").strip()
+    is_admin=session.get("role")=="admin"
+    c=sdb()
+    try:
+        base="COALESCE(archived,0)=0"
+        qargs=[]; qclause=""
+        if q:
+            like='%'+q+'%'
+            qclause=" AND (LOWER(sku) LIKE ? OR LOWER(COALESCE(name,'')) LIKE ? OR COALESCE(barcode,'') LIKE ?)"
+            qargs=[like,like,like]
+        counts={"all":c.execute("SELECT COUNT(*) n FROM products WHERE "+base+qclause,qargs).fetchone()["n"]}
+        for k,expr in _INV_BUCKETS.items():
+            counts[k]=c.execute("SELECT COUNT(*) n FROM products WHERE "+base+" AND ("+expr+")"+qclause,qargs).fetchone()["n"]
+        where=base+qclause; args=list(qargs)
+        if filt in _INV_BUCKETS:
+            where+=" AND ("+_INV_BUCKETS[filt]+")"
+        rows=c.execute("SELECT * FROM products WHERE "+where+" ORDER BY updated_at DESC, name LIMIT 500",args).fetchall()
+    finally:
+        c.close()
+    items=[dict(r) for r in rows]
+    for d in items:
+        if not is_admin: d.pop("avg_cost",None)
+    return jsonify({"ok":True,"items":items,"counts":counts,"filter":filt,"is_admin":is_admin,"shown":len(items)})
+
 @app.route("/api/product/lookup/<code>")
 @req_role("admin","cs","worker","picker")
 def api_product_lookup(code):
@@ -9968,6 +10092,39 @@ def api_products_bulk():
                 nm=(nm or "").strip()
                 if not nm: continue
                 n+=c.execute("UPDATE products SET name=?,updated_at=? WHERE sku=?",(nm,now,str(sku).strip())).rowcount
+        elif action=="cost":
+            # Admin-only. Set one cost on every selected product; backfill zero-cost COGS like the save path.
+            if not is_admin:
+                c.close(); return jsonify({"ok":False,"error":"Admin only"}),403
+            if not skus: c.close(); return jsonify({"ok":False,"error":"No products selected"})
+            try: val=round(float(d.get("value")),4)
+            except (TypeError,ValueError): c.close(); return jsonify({"ok":False,"error":"Invalid cost"})
+            if val<0: c.close(); return jsonify({"ok":False,"error":"Cost can't be negative"})
+            for sku in skus:
+                n+=c.execute("UPDATE products SET avg_cost=?,updated_at=? WHERE sku=?",(val,now,sku)).rowcount
+                _backfill_zero_cogs(c, sku, val)
+        elif action in ("target","reorder"):
+            if not skus: c.close(); return jsonify({"ok":False,"error":"No products selected"})
+            if action=="target":
+                try: val=round(float(d.get("value") or 0),2)
+                except (TypeError,ValueError): c.close(); return jsonify({"ok":False,"error":"Invalid target price"})
+                col="target_price"
+            else:
+                try: val=int(float(d.get("value") or 0))
+                except (TypeError,ValueError): c.close(); return jsonify({"ok":False,"error":"Invalid reorder point"})
+                col="reorder_point"
+            if val<0: c.close(); return jsonify({"ok":False,"error":"Value can't be negative"})
+            for sku in skus:   # col is a fixed server constant, never user text
+                n+=c.execute("UPDATE products SET "+col+"=?,updated_at=? WHERE sku=?",(val,now,sku)).rowcount
+        elif action=="delete":
+            # Bulk "delete" is a SOFT delete (archive) — recoverable; the catalog is never hard-deleted
+            # in bulk, so stock history and live-match links are preserved. Admin-only.
+            if not is_admin:
+                c.close(); return jsonify({"ok":False,"error":"Admin only"}),403
+            if not skus: c.close(); return jsonify({"ok":False,"error":"No products selected"})
+            who=session.get("user","")
+            for sku in skus:
+                n+=c.execute("UPDATE products SET archived=1,archived_at=?,archived_by=? WHERE sku=? AND COALESCE(archived,0)=0",(now,who,sku)).rowcount
         else:
             c.close(); return jsonify({"ok":False,"error":"Unknown action"})
         c.commit()
@@ -11646,19 +11803,28 @@ def _show_live_products(c, label):
     for r in live:
         e = out.setdefault(r["product_sku"], {"stickers": [], "units": 0, "sold_total": 0.0, "_keys": set()})
         e["units"] = int(r["u"] or 0); e["sold_total"] = float(r["t"] or 0)
-    # Products bound by Live Match only (no live_sales rows): count from the sold items.
-    need = {sku for sku, e in out.items() if not e["units"]}
-    if need:
+    # Fill from the real sold order lines (shipment_items.revenue) where live_sales is short:
+    #   • units — products bound by Live Match only (no live_sales rows at all); and
+    #   • revenue — items scanned in Live Mode with no price (a no-barcode / new product has no
+    #     target price yet, so live_sales.unit_price defaulted to 0). Their real sale price lives
+    #     on the sold order line, so avg must come from there instead of showing $0.00.
+    need_units = {sku for sku, e in out.items() if not e["units"]}
+    need_price = {sku for sku, e in out.items() if (e["sold_total"] or 0) <= 0}
+    if need_units or need_price:
         by_key = {}
-        for sku in need:
+        for sku in (need_units | need_price):
             for k in out[sku]["_keys"]: by_key[k] = sku
+        agg = {}
         for it in c.execute("""SELECT i.sku, i.product_name, i.quantity, COALESCE(i.revenue,0) rev
                                FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
                                WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0""", (label,)).fetchall():
             k = (str(it["sku"] or ""), int(_sticker_part(it["product_name"]) or 0))
             sku = by_key.get(k)
-            if sku:
-                out[sku]["units"] += int(it["quantity"] or 1); out[sku]["sold_total"] += float(it["rev"] or 0)
+            if not sku: continue
+            a = agg.setdefault(sku, [0, 0.0]); a[0] += int(it["quantity"] or 1); a[1] += float(it["rev"] or 0)
+        for sku, (u, rev) in agg.items():
+            if sku in need_units: out[sku]["units"] += u
+            if sku in need_price and rev > 0: out[sku]["sold_total"] = rev
     for e in out.values():
         e.pop("_keys", None)
         e["stickers"] = sorted(set(e["stickers"]))
@@ -11748,9 +11914,25 @@ def _live_totals(c, label, is_admin=True):
                       WHERE l.import_label=? GROUP BY l.product_sku
                       ORDER BY units DESC""",(label,)).fetchall()
     items=[dict(r) for r in rows]
-    units=sum((r["units"] or 0) for r in rows)
-    cogs=round(sum((r["cogs"] or 0) for r in rows),2)
-    revenue=round(sum((r["revenue"] or 0) for r in rows),2)
+    # Items scanned with no price (no-barcode / unpriced new products) have unit_price 0, so their
+    # live revenue is 0 and the live profit understates them. After the CSV import the real sale
+    # price is on the sold order lines — attribute it the same way /api/profit does. (Before import
+    # there are no order lines yet, so this is a no-op and 0 stays the best available number.)
+    zero=[it for it in items if (it.get("revenue") or 0)<=0 and (it.get("units") or 0)>0]
+    if zero and c.execute("""SELECT 1 FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                             WHERE s.import_label=? LIMIT 1""",(label,)).fetchone():
+        exact,by_st=_ship_bindings(c, label); rev_by={}
+        for it2 in c.execute("""SELECT i.sku,i.product_name,COALESCE(i.revenue,0) rev
+                                FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                                WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0""",(label,)).fetchall():
+            psku=_resolve_item_product(exact,by_st,(it2["sku"] or "").strip(),it2["product_name"])
+            if psku: rev_by[psku]=rev_by.get(psku,0.0)+float(it2["rev"] or 0)
+        for it in zero:
+            r=rev_by.get(it["product_sku"],0.0)
+            if r>0: it["revenue"]=round(r,2)
+    units=sum((it["units"] or 0) for it in items)
+    cogs=round(sum((it["cogs"] or 0) for it in items),2)
+    revenue=round(sum((it["revenue"] or 0) for it in items),2)
     out={"units":units,"revenue":revenue,"has_prices":revenue>0,"products":items}
     if is_admin:
         out["cogs"]=cogs; out["profit"]=round(revenue-cogs,2)
@@ -12189,6 +12371,17 @@ def preshow_page():
 @req_role("admin")
 def inventory_page():
     return INVENTORY_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__ROLE__",esc(session.get("role",""))).replace("__NAVBAR__",_navbar("inventory")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
+
+@app.route("/admin/inventory2")
+@req_role("admin","cs")
+def inventory2_page():
+    """Redesigned inventory screen (opt-in). The live /admin/inventory is untouched until this is
+    proven on real data and the nav is switched over."""
+    return (INVENTORY2_HTML
+        .replace("__NAME__", esc(session.get("name","")))
+        .replace("__ISADMIN__", "1" if session.get("role")=="admin" else "0")
+        .replace("__NAVBAR__", _navbar("inventory2"))
+        .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
 @app.route("/admin/purchasing")
 @req_role("admin","cs","manager")

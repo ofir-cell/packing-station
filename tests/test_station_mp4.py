@@ -1,4 +1,4 @@
-"""Packing stations record H.264 MP4 at 720p, and fall back to the old WebM recording.
+"""Packing stations record H.264 MP4 at 720p, and fall back to the WebM recording.
 
 These run the real packing page in a real Chrome with a fake camera: scan a label, film a few
 seconds, scan it again, and look at what the server stored. They are skipped where there is no
@@ -224,13 +224,13 @@ def test_station_films_h264_mp4_at_720p(runs):
 @needs_chrome
 def test_station_switched_off_films_as_before(runs):
     _webm(runs["off"])
-    assert runs["off"]["tries"][0]["mime"].startswith("video/webm") and runs["off"]["tries"][0]["cam"][1] == 480
+    assert runs["off"]["tries"][0]["mime"].startswith("video/webm") and runs["off"]["tries"][0]["cam"][1] == 720
 
 
 @needs_chrome
 def test_browser_without_h264_films_webm(runs):
     _webm(runs["unsupported"])
-    assert runs["unsupported"]["tries"][0]["cam"][1] == 480
+    assert runs["unsupported"]["tries"][0]["cam"][1] == 720
 
 
 @needs_chrome
