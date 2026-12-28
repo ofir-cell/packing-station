@@ -42,6 +42,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
     PRODUCT_CLEANUP_HTML)
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
+from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -8997,6 +8998,7 @@ PAGES = [
     ("matchlog","/admin/match-log","Match Log","Live & orders"),
     ("scanit","/scanit","Scanit","Live & orders"),
     ("preshow","/admin/preshow","Match Products","Live & orders"),
+    ("livescan","/admin/live-scan","Live Scan","Live & orders"),
     ("pack","/","Pack station","Live & orders"),
     ("pick","/pick","Picking","Live & orders"),
     ("shows","/admin/shows","Shows & orders","Live & orders"),
@@ -12689,6 +12691,16 @@ def preshow_page():
 @req_role("admin")
 def inventory_page():
     return INVENTORY_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__ROLE__",esc(session.get("role",""))).replace("__NAVBAR__",_navbar("inventory")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
+
+@app.route("/admin/live-scan")
+@req_role("admin","cs","worker","picker")
+def live_scan_page():
+    """Assistants' Live Scan screen — builds the sticker->product map during a live
+    (cycle-133). Wired to the /api/live-scan/* engine; no stock move happens here."""
+    return (LIVE_SCAN_HTML
+        .replace("__NAME__", esc(session.get("name","")))
+        .replace("__NAVBAR__", _navbar("livescan"))
+        .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
 @app.route("/admin/inventory2")
 @req_role("admin","cs")

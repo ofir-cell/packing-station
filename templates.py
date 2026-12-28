@@ -112,6 +112,7 @@ def _navbar(active_page=""):
             ("matchlog", "/admin/match-log", "Match Log") if _allowed("matchlog") else None,
             ("scanit", "/scanit", "Scanit") if _allowed("scanit") else None,
             ("preshow", "/admin/preshow", "Match Products") if _allowed("preshow") else None,
+            ("livescan", "/admin/live-scan", "Live Scan") if _allowed("livescan") else None,
             ("pack", "/", "Pack station") if _allowed("pack") else None,
             ("pick", "/pick", "Picking") if _allowed("pick") else None,
             ("shows", "/admin/shows", "Shows & orders") if _allowed("shows") else None,
