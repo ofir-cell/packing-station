@@ -10792,7 +10792,10 @@ def _ai_extract_line_items(f):
     prompt=("This is a supplier purchase order / invoice. Extract every purchased line item. "
             "Return ONLY a JSON array, no prose, no code fences. Each element: "
             "{\"name\": product name/description, \"supplier_sku\": the supplier's SKU or item "
-            "code shown for that line (empty string if none), \"qty\": integer quantity, "
+            "code shown for that line (the value labelled SKU / item # / ref; empty string if none), "
+            "\"upc\": the product's UPC / EAN / GTIN barcode number if the line shows one (the value "
+            "labelled UPC / EAN / GTIN / barcode — usually 12-14 digits; empty string if none), "
+            "\"qty\": integer quantity, "
             "\"unit_cost\": unit cost as a number (not the line total)}.")
     if ext=="pdf":
         block={"type":"document","source":{"type":"base64","media_type":"application/pdf","data":b64}}
@@ -10810,22 +10813,32 @@ def _ai_extract_line_items(f):
         for it in (items if isinstance(items,list) else []):
             ssku=str(it.get("supplier_sku") or it.get("sku") or "")[:40].strip()
             nm=str(it.get("name") or "")[:120].strip()
-            if not nm and not ssku: continue
+            # The real catalog barcode is the UPC/EAN/GTIN when the invoice prints one (cycle-134).
+            # Keep only a clean 8-14 digit code; ignore a tracking-shaped number.
+            upc=re.sub(r"\D","",str(it.get("upc") or it.get("barcode") or ""))
+            if not re.fullmatch(r"\d{8,14}",upc) or _looks_like_tracking(upc): upc=""
+            if not nm and not ssku and not upc: continue
             try: qty=int(float(it.get("qty") or 0))
             except Exception: qty=0
             try: cost=float(str(it.get("unit_cost") or 0).replace("$","").replace(",",""))
             except Exception: cost=0.0
-            clean.append({"name":nm,"supplier_sku":ssku,"qty":qty,"unit_cost":round(cost,4)})
+            clean.append({"name":nm,"supplier_sku":ssku,"barcode":upc,"qty":qty,"unit_cost":round(cost,4)})
         return True, clean
     except Exception as e:
         print("PO extract error:",e,flush=True)
         return False, "Couldn't read that file automatically — try a clearer PDF or add the lines manually."
 
-def _po_match(c, ssku):
-    """Match a supplier code to an existing store product, in order: remembered supplier→store map,
-    then our own SKU, then our BARCODE (cycle-129 — the supplier code is treated as a barcode, so a
-    code printed on the product finds the existing product and its stored data). Returns
-    (store_sku, matched)."""
+def _po_match(c, ssku, barcode=""):
+    """Match an invoice line to an existing store product. Order (cycle-134):
+      1. the line's UPC/EAN/GTIN against our BARCODE — the real match when the invoice prints a UPC;
+      2. remembered supplier→store map (supplier code);
+      3. our own SKU == supplier code;
+      4. the supplier code treated as a barcode (cycle-129, for invoices with no UPC).
+    Returns (store_sku, matched)."""
+    barcode=(barcode or "").strip()
+    if barcode:
+        b=c.execute("SELECT sku FROM products WHERE COALESCE(barcode,'')<>'' AND barcode=? COLLATE NOCASE",(barcode,)).fetchone()
+        if b: return b["sku"], True
     ssku=(ssku or "").strip()
     if not ssku: return "", False
     m=c.execute("SELECT store_sku FROM supplier_sku_map WHERE supplier_sku=? COLLATE NOCASE",(ssku,)).fetchone()
@@ -10847,7 +10860,8 @@ def api_products_import_pdf():
     out=[]
     for it in res:
         ssku=it["supplier_sku"]
-        store_sku,matched=_po_match(c,ssku)
+        bc=it.get("barcode") or ""
+        store_sku,matched=_po_match(c,ssku,bc)
         store_name=""
         cur_target=None; cur_msrp=None; cur_cost=None
         if store_sku:
@@ -10860,7 +10874,7 @@ def api_products_import_pdf():
                 cur_target=round(p["target_price"] or 0,2) or None
                 cur_msrp=round(p["retail_price"] or 0,2) or None
                 cur_cost=round(p["avg_cost"] or 0,2) or None
-        out.append({"name":it["name"],"supplier_sku":ssku,"qty":it["qty"],
+        out.append({"name":it["name"],"supplier_sku":ssku,"barcode":bc,"qty":it["qty"],
                     "unit_cost":it["unit_cost"],"store_sku":store_sku,
                     "matched":matched,"store_name":store_name,
                     "target_price":cur_target,"retail_price":cur_msrp,"cur_cost":cur_cost})

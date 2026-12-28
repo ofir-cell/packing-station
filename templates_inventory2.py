@@ -139,6 +139,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .imatch{font-size:11px;font-weight:800;border-radius:999px;padding:3px 9px;white-space:nowrap}
 .imatch.y{background:var(--emer-bg);color:var(--emer)}.imatch.n{background:#f1f0ec;color:var(--t2)}
 .icode{font-family:ui-monospace,Menlo,monospace;font-weight:800;color:var(--accent)}
+.isub{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--t3);margin-top:2px}
 .ift{display:flex;gap:10px;align-items:center;padding:14px 20px;border-top:1px solid var(--line)}.ift .sp{flex:1}
 .ift select{border:1px solid var(--line);border-radius:8px;padding:7px 9px;font:inherit;background:var(--bg)}
 @media(max-width:760px){
@@ -249,7 +250,7 @@ __NAVBAR__
       <button class="btn pri" id="iRead">Read invoice →</button>
       <span id="iMsg" style="color:var(--t3);font-size:13px"></span>
     </div>
-    <div style="font-size:12px;color:var(--t3);margin-top:8px">We read the line items, match each supplier code to a product already in your catalog <b>by its barcode</b>, and show the existing data. The supplier code is saved as the product barcode; new products get an auto SKU.</div>
+    <div style="font-size:12px;color:var(--t3);margin-top:8px">We read the line items and match each to a product already in your catalog <b>by its UPC/barcode</b> — if the invoice has no UPC we fall back to the supplier code. The matched barcode is saved on the product; new products get an auto SKU.</div>
     <div id="iReviewWrap" style="display:none">
       <table class="itable"><thead><tr>
         <th>Supplier code → barcode</th><th>Product</th><th>In system</th>
@@ -447,8 +448,10 @@ function renderPO(){
   $('iRows').innerHTML=PO.map(function(it,i){
     var inSys=!!(it.matched||it.store_sku);
     var disp=it.store_name||it.name||'';
+    var code=it.barcode?('<span class="icode">'+esc(it.barcode)+'</span>'+(it.supplier_sku?('<div class="isub">SKU '+esc(it.supplier_sku)+'</div>'):''))
+                        :('<span class="icode">'+esc(it.supplier_sku||'\u2014')+'</span>');
     return '<tr>'+
-      '<td><span class="icode">'+esc(it.supplier_sku||'\u2014')+'</span></td>'+
+      '<td>'+code+'</td>'+
       '<td><input data-i="'+i+'" data-k="name" value="'+esc(disp)+'"></td>'+
       '<td>'+(inSys?'<span class="imatch y">\u2713 in system</span>':'<span class="imatch n">new</span>')+'</td>'+
       '<td><input data-i="'+i+'" data-k="qty" type="number" value="'+(it.qty||0)+'"></td>'+
@@ -463,7 +466,7 @@ function renderPO(){
 $('iImport').addEventListener('click',function(){
   if(!PO.length)return;
   var items=PO.map(function(it){return {name:it.name,supplier_sku:it.supplier_sku,store_sku:it.store_sku||'',
-    barcode:it.supplier_sku||'',qty:it.qty||0,unit_cost:it.unit_cost||0,
+    barcode:it.barcode||it.supplier_sku||'',qty:it.qty||0,unit_cost:it.unit_cost||0,
     target_price:it.target_price||0,retail_price:it.retail_price||0};});
   $('iImport').disabled=true;$('iResult').textContent='Importing…';
   fetch('/api/products/import-pdf/confirm',{method:'POST',headers:{'Content-Type':'application/json'},
