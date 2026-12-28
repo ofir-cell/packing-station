@@ -10819,27 +10819,34 @@ def _ai_extract_line_items(f):
         print("PO extract error:",e,flush=True)
         return False, "Couldn't read that file automatically — try a clearer PDF or add the lines manually."
 
+def _po_match(c, ssku):
+    """Match a supplier code to an existing store product, in order: remembered supplier→store map,
+    then our own SKU, then our BARCODE (cycle-129 — the supplier code is treated as a barcode, so a
+    code printed on the product finds the existing product and its stored data). Returns
+    (store_sku, matched)."""
+    ssku=(ssku or "").strip()
+    if not ssku: return "", False
+    m=c.execute("SELECT store_sku FROM supplier_sku_map WHERE supplier_sku=? COLLATE NOCASE",(ssku,)).fetchone()
+    if m and (m["store_sku"] or ""): return m["store_sku"], True
+    if c.execute("SELECT 1 FROM products WHERE sku=? COLLATE NOCASE",(ssku,)).fetchone(): return ssku, True
+    b=c.execute("SELECT sku FROM products WHERE COALESCE(barcode,'')<>'' AND barcode=? COLLATE NOCASE",(ssku,)).fetchone()
+    if b: return b["sku"], True
+    return "", False
+
 @app.route("/api/products/import-pdf",methods=["POST"])
 @req_role("admin")
 def api_products_import_pdf():
-    """Step 1 of PDF import: read a supplier PO PDF and return the line items for
-    review. Pre-fills each row's store SKU from the remembered supplier→store map."""
+    """Step 1 of PDF import: read a supplier PO PDF and return the line items for review. Pre-fills
+    each row's store SKU + existing data by matching the supplier code to the map / our SKU / our
+    barcode (cycle-129)."""
     ok,res=_ai_extract_line_items(request.files.get("file"))
     if not ok: return jsonify({"ok":False,"error":res})
     c=sdb()
     out=[]
     for it in res:
         ssku=it["supplier_sku"]
-        store_sku=""; matched=False; store_name=""
-        if ssku:
-            m=c.execute("SELECT store_sku FROM supplier_sku_map WHERE supplier_sku=? COLLATE NOCASE",
-                        (ssku,)).fetchone()
-            if m:
-                store_sku=m["store_sku"]; matched=True
-            else:
-                # If the supplier code already equals one of our SKUs, pre-select it.
-                if c.execute("SELECT 1 FROM products WHERE sku=? COLLATE NOCASE",(ssku,)).fetchone():
-                    store_sku=ssku
+        store_sku,matched=_po_match(c,ssku)
+        store_name=""
         cur_target=None; cur_msrp=None; cur_cost=None
         if store_sku:
             # cycle-97: pull the matched product's EXISTING Target / MSRP (and cost) so the review
