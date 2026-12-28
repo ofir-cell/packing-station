@@ -46,6 +46,7 @@ from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Sh
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
 from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new route, opt-in)
+from templates_purchasing2 import PURCHASING2_HTML  # redesigned purchasing screen (new route, opt-in)
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -11295,6 +11296,63 @@ def api_po_list():
     c.close()
     return jsonify(out)
 
+_PO_STATUSES=["open","ordered","in_transit","receiving","received"]
+
+@app.route("/api/po/list")
+@req_role("admin","cs","manager")
+def api_po_list2():
+    """Paginated, searchable, sortable purchase-order feed for the catalog-style screen (cycle-145).
+    Separate from /api/po so the live screen's contract is untouched."""
+    q=(request.args.get("q") or "").strip().lower()
+    filt=(request.args.get("filter") or "all").strip().lower()
+    is_admin=session.get("role")=="admin"; is_mgr=session.get("role")=="manager"
+    try: per=min(100,max(10,int(request.args.get("per") or 50)))
+    except Exception: per=50
+    try: page=max(1,int(request.args.get("page") or 1))
+    except Exception: page=1
+    c=sdb()
+    try:
+        where="1=1"; args=[]
+        if q:
+            like="%"+q+"%"
+            where+=(" AND (CAST(id AS TEXT) LIKE ? OR LOWER(COALESCE(supplier,'')) LIKE ? "
+                    "OR LOWER(COALESCE(tracking,'')) LIKE ? OR LOWER(COALESCE(invoice_name,'')) LIKE ? "
+                    "OR id IN (SELECT po_id FROM po_items WHERE LOWER(COALESCE(sku,'')) LIKE ? OR LOWER(COALESCE(product_name,'')) LIKE ?))")
+            args+=[like,like,like,like,like,like]
+        counts={"all":c.execute("SELECT COUNT(*) n FROM purchase_orders WHERE "+where,args).fetchone()["n"]}
+        for st in _PO_STATUSES:
+            counts[st]=c.execute("SELECT COUNT(*) n FROM purchase_orders WHERE "+where+" AND status=?",args+[st]).fetchone()["n"]
+        wh=where; wargs=list(args)
+        if filt in _PO_STATUSES:
+            wh+=" AND status=?"; wargs.append(filt)
+        matched=counts[filt] if filt in _PO_STATUSES else counts["all"]
+        pages=max(1,(matched+per-1)//per)
+        if page>pages: page=pages
+        sort=(request.args.get("sort") or "").strip().lower()
+        direction=(request.args.get("dir") or "").strip().lower()
+        _order_map={"supplier":"LOWER(COALESCE(supplier,''))","status":"LOWER(COALESCE(status,''))",
+                    "created":"COALESCE(created_at,'')","expected":"COALESCE(expected_at,'')"}
+        if sort in _order_map:
+            order="ORDER BY "+_order_map[sort]+(" ASC" if direction=="asc" else " DESC")+", id DESC"
+        else:
+            order="ORDER BY created_at DESC, id DESC"
+        rows=c.execute("SELECT * FROM purchase_orders WHERE "+wh+" "+order+" LIMIT ? OFFSET ?",
+                       wargs+[per,(page-1)*per]).fetchall()
+        out=[]
+        for r in rows:
+            d=dict(r)
+            agg=c.execute("""SELECT COUNT(*) lines, COALESCE(SUM(qty_ordered),0) units,
+                                    COALESCE(SUM(qty_received),0) recv, COALESCE(SUM(qty_ordered*unit_cost),0) value
+                             FROM po_items WHERE po_id=?""",(r["id"],)).fetchone()
+            d["lines"]=agg["lines"]; d["units"]=agg["units"]; d["recv_units"]=agg["recv"]
+            d["value"]=round(agg["value"] or 0,2) if is_admin else None
+            if is_mgr: d["supplier"]=None; d["supplier_hidden"]=True
+            out.append(d)
+    finally:
+        c.close()
+    return jsonify({"ok":True,"items":out,"counts":counts,"filter":filt,"is_admin":is_admin,
+                    "page":page,"per":per,"pages":pages,"matched":matched})
+
 @app.route("/api/po/<int:poid>/receive",methods=["POST"])
 @req_role("admin","cs","manager")
 def api_po_receive(poid):
@@ -12930,6 +12988,16 @@ def inventory2_page():
 @req_role("admin","cs","manager")
 def purchasing_page():
     return PURCHASING_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__ROLE__",esc(session.get("role",""))).replace("__NAVBAR__",_navbar("purchasing")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
+
+@app.route("/admin/purchasing2")
+@req_role("admin","cs","manager")
+def purchasing2_page():
+    """Redesigned purchasing screen (opt-in, cycle-145). Live /admin/purchasing is untouched until
+    approved and the nav is switched over."""
+    return (PURCHASING2_HTML
+        .replace("__NAME__",esc(session.get("name","")))
+        .replace("__ISADMIN__","1" if session.get("role")=="admin" else "0")
+        .replace("__NAVBAR__",_navbar("purchasing")).replace("__NAVBAR_CSS__",_NAVBAR_CSS))
 
 @app.route("/admin/stocktake")
 @req_role("admin","cs")
