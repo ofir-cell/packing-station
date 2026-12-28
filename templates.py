@@ -15560,9 +15560,9 @@ function card(x){
     '<div class="fields">'+
       '<div class="f name"><label>Name</label><input class="i-name'+miss('name')+'" value="'+esc(nm)+'" placeholder="e.g. Rare Beauty Blush - Joy"></div>'+
       '<div class="f"><label>Category</label><input class="i-cat'+miss('review')+'" value="'+esc(cat)+'" placeholder="e.g. Blush"></div>'+
+      (d_isAdmin()?'<div class="f"><label>Cost $</label><input class="i-cost'+miss('cost')+'" inputmode="decimal" value="'+money(x.avg_cost||'')+'"></div>':'<div class="f"></div>')+
       '<div class="f"><label>Target $</label><input class="i-tp'+miss('target_price')+'" inputmode="decimal" value="'+money(x.target_price||'')+'"></div>'+
       '<div class="f"><label>MSRP $</label><input class="i-rp" inputmode="decimal" value="'+money(x.retail_price||'')+'"></div>'+
-      (d_isAdmin()?'<div class="f"><label>Cost $</label><input class="i-cost'+miss('cost')+'" inputmode="decimal" value="'+money(x.avg_cost||'')+'"></div>':'<div class="f"></div>')+
     '</div><div style="display:flex;align-items:center;gap:12px;margin-top:10px"><button class="save">Save</button><div class="msg"></div></div></div></div>';
 }
 function d_isAdmin(){return !!(DATA&&DATA.is_admin);}
