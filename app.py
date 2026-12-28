@@ -7422,9 +7422,12 @@ def api_shipments_list():
     except Exception: per = 50
     try: page = max(1, int(request.args.get("page") or 1))
     except Exception: page = 1
+    show = (request.args.get("show") or "").strip()
     c = sdb()
     try:
         where = "1=1"; args = []
+        if show:
+            where += " AND import_label=?"; args.append(show)
         if q:
             like = "%" + q + "%"
             where += (" AND (LOWER(shipment_id) LIKE ? OR LOWER(COALESCE(tracking_code,'')) LIKE ? "
@@ -7459,8 +7462,20 @@ def api_shipments_list():
                                            " LIMIT ? OFFSET ?", wargs + [per, (page - 1) * per]).fetchall()]
     finally:
         c.close()
-    return jsonify({"ok": True, "items": rows, "counts": counts, "filter": filt,
+    return jsonify({"ok": True, "items": rows, "counts": counts, "filter": filt, "show": show,
                     "page": page, "per": per, "pages": pages, "matched": matched})
+
+@app.route("/api/shipments/shows")
+@req_role("admin", "cs", "manager")
+def api_shipments_shows():
+    """Distinct shows (import_label) with a count + latest date, for the Shipments show filter."""
+    c = sdb()
+    rows = c.execute("""SELECT import_label AS label, COUNT(*) AS n, MAX(show_date) AS show_date,
+                               MAX(imported_at) AS imported_at
+                        FROM shipments WHERE COALESCE(import_label,'')<>''
+                        GROUP BY import_label ORDER BY MAX(imported_at) DESC LIMIT 400""").fetchall()
+    c.close()
+    return jsonify({"ok": True, "shows": [dict(r) for r in rows]})
 
 def _giveaway_by_tracking(code):
     """Find a STANDALONE giveaway by its own tracking number (exact or substring),

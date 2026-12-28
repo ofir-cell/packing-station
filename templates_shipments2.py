@@ -30,6 +30,8 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .searchbar{margin-bottom:12px}
 .search{position:relative}.search input{width:100%;border:1px solid var(--line);border-radius:12px;padding:12px 14px 12px 40px;font-size:14px;background:var(--card);outline:none}
 .search input:focus{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-bg)}.search .mg{position:absolute;left:14px;top:12px;color:var(--t3)}
+.showsel{border:1px solid var(--line);border-radius:12px;padding:0 14px;font:inherit;font-size:14px;background:var(--card);color:var(--ink);outline:none;cursor:pointer;min-width:200px;max-width:340px}
+.showsel:focus{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-bg)}
 .fbar{display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap}
 .fchip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:600;color:var(--t2);cursor:pointer;white-space:nowrap}
 .fchip.on{background:var(--ink);color:#fff;border-color:var(--ink)}.fchip .n{opacity:.55;margin-left:5px}
@@ -98,7 +100,10 @@ __NAVBAR__
     <a class="btn" href="/admin/shipments" title="Open the classic shipments screen">Classic view</a>
   </div>
   <div class="stats" id="stats"></div>
-  <div class="searchbar"><div class="search"><span class="mg">⌕</span><input id="q" placeholder="Search by order #, tracking, buyer name or @username…"></div></div>
+  <div class="searchbar" style="display:flex;gap:10px;flex-wrap:wrap">
+    <div class="search" style="flex:1;min-width:240px"><span class="mg">⌕</span><input id="q" placeholder="Search by order #, tracking, buyer name or @username…"></div>
+    <select id="showSel" class="showsel"><option value="">All shows</option></select>
+  </div>
   <div class="fbar" id="fbar"></div>
   <div class="list"><div class="lhead" id="lhead">
     <div style="flex:0 0 40px"></div><div class="grow sortable" data-sort="buyer">Order / Buyer<i class="sar"></i></div>
@@ -124,7 +129,7 @@ __NAVBAR__
 </div>
 <div class="toast" id="toast"></div>
 <script>
-var FILTER='all',Q='',PAGE=1,PER=50,DATA=[],COUNTS={},qTmo,SORT='',DIR='desc';
+var FILTER='all',Q='',PAGE=1,PER=50,DATA=[],COUNTS={},qTmo,SORT='',DIR='desc',SHOW='';
 var CHIPS=[['all','All'],['pending','Pending'],['picked','Picked'],['packed','Packed'],['shipped','Shipped'],['delivered','Delivered'],['issue','Issues'],['cancelled','Cancelled']];
 function $(id){return document.getElementById(id);}
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}
@@ -137,7 +142,7 @@ function statusTag(s){s=(s||'').toLowerCase();var lbl={pending:'Pending',picked:
 function delivTag(s){s=(s||'').toLowerCase();if(!s)return '<span class="tag na">—</span>';if(s==='delivered')return '<span class="tag delivered">✓ Delivered</span>';return '<span class="tag shipped">'+esc(s.replace(/_/g,' '))+'</span>';}
 
 function load(){
-  fetch('/api/shipments/list?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&page='+PAGE+'&per='+PER+'&sort='+encodeURIComponent(SORT)+'&dir='+DIR)
+  fetch('/api/shipments/list?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&page='+PAGE+'&per='+PER+'&sort='+encodeURIComponent(SORT)+'&dir='+DIR+'&show='+encodeURIComponent(SHOW))
     .then(function(r){return r.json();}).then(function(d){
       if(!d||!d.ok){$('rows').innerHTML='<div class="empty">'+esc((d&&d.error)||'Failed to load')+'</div>';return;}
       DATA=d.items||[];COUNTS=d.counts||{};renderStats();renderChips();renderRows();renderPager(d);applySortUI();
@@ -193,6 +198,15 @@ $('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(fu
 $('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');PAGE=1;load();});
 $('lhead').addEventListener('click',function(e){var h=e.target.closest('.sortable');if(!h)return;var k=h.getAttribute('data-sort');
   if(SORT===k){DIR=(DIR==='asc'?'desc':'asc');}else{SORT=k;DIR=(k==='buyer'?'asc':'desc');}PAGE=1;load();});
+$('showSel').addEventListener('change',function(){SHOW=this.value;PAGE=1;load();});
+function loadShows(){
+  fetch('/api/shipments/shows').then(function(r){return r.json();}).then(function(d){
+    if(!d||!d.ok||!d.shows)return;var sel=$('showSel');
+    sel.innerHTML='<option value="">All shows</option>'+d.shows.map(function(s){
+      var lbl=s.label+(s.n?(' ('+s.n+')'):'');return '<option value="'+esc(s.label)+'">'+esc(lbl)+'</option>';}).join('');
+    if(SHOW)sel.value=SHOW;
+  }).catch(function(){});
+}
 $('rows').addEventListener('click',function(e){var it=e.target.closest('.item');if(it)openDetail(it.getAttribute('data-id'));});
 $('pBack').addEventListener('click',closeDetail);$('pClose').addEventListener('click',closeDetail);
 
@@ -222,6 +236,6 @@ function renderDetail(d){
   var il='<div class="panel"><h3>📦 Items ('+items.length+')</h3>'+li+'</div>';
   $('pBody').innerHTML=sum+il;
 }
-load();
+loadShows();load();
 </script>
 </body></html>'''

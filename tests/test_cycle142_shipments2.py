@@ -46,6 +46,27 @@ def test_search_by_tracking(admin, sdb):
     assert any(x["shipment_id"] == sid for x in r["items"])
 
 
+def test_filter_by_show(admin, sdb):
+    label = "SHOW-" + uuid.uuid4().hex[:6]
+    other = "SHOW-" + uuid.uuid4().hex[:6]
+    sid = "SH" + uuid.uuid4().hex[:10]
+    c = sdb()
+    c.execute("INSERT INTO shipments(shipment_id,buyer_username,buyer_name,total_items,status,import_label,imported_at) "
+              "VALUES(?,?,?,?,?,?,datetime('now'))", (sid, "u1", "B", 2, "pending", label))
+    c.execute("INSERT INTO shipments(shipment_id,buyer_username,buyer_name,total_items,status,import_label,imported_at) "
+              "VALUES(?,?,?,?,?,?,datetime('now'))", ("SH" + uuid.uuid4().hex[:10], "u2", "B2", 1, "pending", other))
+    c.commit(); c.close()
+    r = admin.get("/api/shipments/list?show=" + label + "&per=100").get_json()
+    ids = [x["shipment_id"] for x in r["items"]]
+    assert sid in ids and r["matched"] == 1          # only the one shipment in this show
+    # a different show's shipment must not leak in
+    other_ids = [x["shipment_id"] for x in admin.get("/api/shipments/list?show=" + other + "&per=100").get_json()["items"]]
+    assert sid not in other_ids
+    # the shows list exposes the label
+    shows = admin.get("/api/shipments/shows").get_json()
+    assert shows["ok"] and any(s["label"] == label for s in shows["shows"])
+
+
 def test_list_requires_role(appmod):
     c = appmod.app.test_client()
     r = c.get("/api/shipments/list")
