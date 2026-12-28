@@ -124,6 +124,23 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .psave{position:sticky;bottom:0;background:#fff;border-top:1px solid var(--line);padding:12px 18px;display:flex;align-items:center;gap:10px;flex:0 0 auto}
 .psave .sp{flex:1}
 .toast{position:fixed;bottom:22px;right:22px;background:var(--emer);color:#fff;padding:12px 18px;border-radius:11px;font-weight:700;z-index:400;display:none}.toast.err{background:var(--rose)}.toast.show{display:block}
+/* import-invoice modal */
+.imodal{position:fixed;inset:0;z-index:320;background:rgba(31,36,48,.42);display:none;align-items:flex-start;justify-content:center;padding:26px;overflow:auto}
+.imodal.on{display:flex}
+.ibox{background:var(--bg);border:1px solid var(--line);border-radius:18px;max-width:980px;width:100%;box-shadow:0 30px 70px rgba(0,0,0,.22)}
+.ihd{display:flex;align-items:center;gap:10px;padding:15px 20px;border-bottom:1px solid var(--line)}
+.ihd h3{font-size:16px;font-weight:800}.ihd .sp{flex:1}
+.ibody{padding:16px 20px}
+.idrop{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.itable{width:100%;border-collapse:collapse;margin-top:14px;font-size:13px}
+.itable th{text-align:left;font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.4px;padding:8px;border-bottom:1px solid var(--line)}
+.itable td{padding:7px 8px;border-bottom:1px solid var(--line2);vertical-align:middle}
+.itable input{border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:13px;font-family:inherit;width:100%;font-variant-numeric:tabular-nums}
+.imatch{font-size:11px;font-weight:800;border-radius:999px;padding:3px 9px;white-space:nowrap}
+.imatch.y{background:var(--emer-bg);color:var(--emer)}.imatch.n{background:#f1f0ec;color:var(--t2)}
+.icode{font-family:ui-monospace,Menlo,monospace;font-weight:800;color:var(--accent)}
+.ift{display:flex;gap:10px;align-items:center;padding:14px 20px;border-top:1px solid var(--line)}.ift .sp{flex:1}
+.ift select{border:1px solid var(--line);border-radius:8px;padding:7px 9px;font:inherit;background:var(--bg)}
 @media(max-width:760px){
   .wrap{padding:16px 14px 50px}.top{flex-wrap:wrap;gap:8px}.top h1{flex:1 1 100%}
   .stats{grid-template-columns:1fr 1fr;gap:10px}.stat .v{font-size:20px}
@@ -146,8 +163,9 @@ __NAVBAR__
   <div class="top">
     <h1>📦 Inventory <small>__NAME__ · new</small></h1>
     <div class="sp"></div>
-    <a class="btn" href="/admin/inventory">Receive / import ▾</a>
-    <a class="btn" href="/admin/inventory" title="The current screen">Old view</a>
+    <button class="btn" id="importBtn">📑 Import invoice</button>
+    <a class="btn" href="/api/products/export.csv" title="Download the whole catalog as CSV">⬇ Export</a>
+    <a class="btn" href="/admin/inventory" title="Receive stock / CSV import / the current screen">Old view</a>
     <button class="btn" id="cleanBtn" style="display:none" title="Archive products whose barcode is actually a shipping tracking number">🧹 Clean junk</button>
     <button class="btn pri" id="newBtn">+ New product</button>
   </div>
@@ -224,6 +242,30 @@ __NAVBAR__
   </div></div></div>
   <div class="psave"><span id="pMsg" style="color:var(--t3);font-size:12.5px"></span><div class="sp"></div><button class="btn" id="pCloseB">Close</button><button class="btn pri" id="pSave">Save product</button></div>
 </div>
+<div class="imodal" id="imodal"><div class="ibox">
+  <div class="ihd"><h3>📑 Import supplier invoice</h3><div class="sp"></div><button class="btn sm" id="iClose">✕ Close</button></div>
+  <div class="ibody">
+    <div class="idrop">
+      <input type="file" id="iFile" accept=".pdf,.jpg,.jpeg,.png,.webp">
+      <button class="btn pri" id="iRead">Read invoice →</button>
+      <span id="iMsg" style="color:var(--t3);font-size:13px"></span>
+    </div>
+    <div style="font-size:12px;color:var(--t3);margin-top:8px">We read the line items, match each supplier code to a product already in your catalog <b>by its barcode</b>, and show the existing data. The supplier code is saved as the product barcode; new products get an auto SKU.</div>
+    <div id="iReviewWrap" style="display:none">
+      <table class="itable"><thead><tr>
+        <th>Supplier code → barcode</th><th>Product</th><th>In system</th>
+        <th style="width:64px">Qty</th><th style="width:78px">Cost $</th><th style="width:78px">Target $</th><th style="width:78px">MSRP $</th>
+      </tr></thead><tbody id="iRows"></tbody></table>
+    </div>
+  </div>
+  <div class="ift">
+    <label style="font-size:12px;color:var(--t2)">On-hand: <select id="iMode"><option value="add">Add to stock (receive)</option><option value="replace">Replace on-hand (set)</option></select></label>
+    <div class="sp"></div>
+    <span id="iResult" style="color:var(--t3);font-size:12.5px"></span>
+    <button class="btn" id="iCancel">Cancel</button>
+    <button class="btn pri" id="iImport" style="display:none">Import all →</button>
+  </div>
+</div></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -383,6 +425,56 @@ $('cleanBtn').addEventListener('click',function(){
       if(x&&x.ok){toast('Archived '+x.archived+' junk product(s)');load();}else toast((x&&x.error)||'Failed',true);
     }).catch(function(){b.disabled=false;toast('Network error',true);});
   }).catch(function(){b.disabled=false;toast('Network error',true);});
+});
+
+// ---- import supplier invoice (inline) ----
+var PO=[];
+function closeImport(){$('imodal').classList.remove('on');}
+$('importBtn').addEventListener('click',function(){$('imodal').classList.add('on');});
+$('iClose').addEventListener('click',closeImport);$('iCancel').addEventListener('click',closeImport);
+$('iRead').addEventListener('click',function(){
+  var f=$('iFile').files[0];if(!f){toast('Choose a file',true);return;}
+  var fd=new FormData();fd.append('file',f);
+  $('iMsg').textContent='Reading…';$('iRead').disabled=true;
+  fetch('/api/products/import-pdf',{method:'POST',body:fd}).then(function(r){return r.json();}).then(function(d){
+    $('iRead').disabled=false;
+    if(!d||!d.ok){$('iMsg').innerHTML='<span style="color:var(--rose)">'+esc((d&&d.error)||'Failed')+'</span>';return;}
+    if(!d.items||!d.items.length){$('iMsg').innerHTML='<span style="color:var(--amber)">No line items found in that file.</span>';return;}
+    PO=d.items;$('iMsg').textContent='Found '+d.items.length+' line items — review, then import.';
+    renderPO();$('iReviewWrap').style.display='';$('iImport').style.display='';
+  }).catch(function(){$('iRead').disabled=false;$('iMsg').innerHTML='<span style="color:var(--rose)">Upload failed</span>';});
+});
+function renderPO(){
+  $('iRows').innerHTML=PO.map(function(it,i){
+    var inSys=!!(it.matched||it.store_sku);
+    var disp=it.store_name||it.name||'';
+    return '<tr>'+
+      '<td><span class="icode">'+esc(it.supplier_sku||'\u2014')+'</span></td>'+
+      '<td><input data-i="'+i+'" data-k="name" value="'+esc(disp)+'"></td>'+
+      '<td>'+(inSys?'<span class="imatch y">\u2713 in system</span>':'<span class="imatch n">new</span>')+'</td>'+
+      '<td><input data-i="'+i+'" data-k="qty" type="number" value="'+(it.qty||0)+'"></td>'+
+      '<td><input data-i="'+i+'" data-k="unit_cost" type="number" step="0.01" value="'+(it.unit_cost||'')+'"></td>'+
+      '<td><input data-i="'+i+'" data-k="target_price" type="number" step="0.01" value="'+(it.target_price||'')+'" placeholder="\u2014"></td>'+
+      '<td><input data-i="'+i+'" data-k="retail_price" type="number" step="0.01" value="'+(it.retail_price||'')+'" placeholder="\u2014"></td>'+
+    '</tr>';
+  }).join('');
+  $('iRows').querySelectorAll('input').forEach(function(inp){inp.addEventListener('input',function(){
+    PO[+inp.getAttribute('data-i')][inp.getAttribute('data-k')]=inp.value;});});
+}
+$('iImport').addEventListener('click',function(){
+  if(!PO.length)return;
+  var items=PO.map(function(it){return {name:it.name,supplier_sku:it.supplier_sku,store_sku:it.store_sku||'',
+    barcode:it.supplier_sku||'',qty:it.qty||0,unit_cost:it.unit_cost||0,
+    target_price:it.target_price||0,retail_price:it.retail_price||0};});
+  $('iImport').disabled=true;$('iResult').textContent='Importing…';
+  fetch('/api/products/import-pdf/confirm',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({mode:$('iMode').value,items:items})}).then(function(r){return r.json();}).then(function(d){
+    $('iImport').disabled=false;
+    if(!d||!d.ok){$('iResult').textContent=(d&&d.error)||'Failed';toast('Import failed',true);return;}
+    toast('Imported \u00b7 '+d.created+' new, '+d.updated+' updated, '+d.stocked+' stocked');
+    closeImport();PO=[];$('iReviewWrap').style.display='none';$('iImport').style.display='none';
+    $('iFile').value='';$('iMsg').textContent='';$('iResult').textContent='';load();
+  }).catch(function(){$('iImport').disabled=false;toast('Network error',true);});
 });
 load();
 </script>

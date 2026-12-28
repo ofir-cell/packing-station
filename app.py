@@ -10886,11 +10886,14 @@ def api_products_import_pdf_confirm():
         try: cost=float(str(it.get("unit_cost") or 0).replace("$","").replace(",",""))
         except Exception: cost=0.0
         if not (name or store_sku or ssku): skipped+=1; continue
-        # Resolve the store SKU: explicit → supplier code → auto-generated.
-        if not store_sku: store_sku = ssku or _gen_sku()
-        # A numeric SKU is a manufacturer barcode — store it in the barcode column too (fill blanks
-        # only). Target + MSRP from the review step are saved on the product (never clobber manual).
-        _bc = store_sku if re.fullmatch(r'\d{8,14}', store_sku or '') else None
+        # The supplier code goes in the BARCODE column (cycle-130); the SKU is auto-generated for a
+        # new product so a supplier code is never mistaken for our SKU. An explicit barcode from the
+        # review step wins; else a numeric store SKU is treated as a barcode. A tracking is refused.
+        _bc = (it.get("barcode") or "").strip() or ssku
+        if _bc and _looks_like_tracking(_bc): _bc=""
+        if not _bc and re.fullmatch(r'\d{8,14}', store_sku or ''): _bc=store_sku
+        _bc = _bc or None
+        if not store_sku: store_sku = _gen_sku()
         try: _tp=round(float(str(it.get("target_price") or 0).replace("$","").replace(",","")),2)
         except Exception: _tp=0.0
         try: _rp=round(float(str(it.get("retail_price") or 0).replace("$","").replace(",","")),2)
