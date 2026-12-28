@@ -12234,6 +12234,228 @@ def api_live_sticker_assign():
     c.commit(); c.close()
     return jsonify({"ok":True,"sku":sku,"name":name,"qty":qty,"cost":unit_cost})
 
+# ── LIVE SCAN (assistant, pace-driven) ─────────────────────────────────────────
+# The assistant stickers each product and scans/photographs it, building the sticker→product map
+# (show_product_map) BEFORE any sale — no stock is moved here; the CSV reconcile deducts stock later.
+# A per-show numbering engine assigns the next number; TikTok caps a part at 1000 and resets to 1 on
+# the next part; Whatnot is one continuous part. The map is keyed (import_label, number, part), so
+# picking/packing and the reconcile join to it exactly as they do for CSV-matched shows.
+LIVE_TIKTOK_PART_CAP = 1000
+
+def _lss_ensure(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS live_scan_state(
+        import_label TEXT PRIMARY KEY, platform TEXT DEFAULT 'tiktok', part INTEGER DEFAULT 1,
+        next_num INTEGER DEFAULT 1, last_from INTEGER, last_to INTEGER, updated_at TEXT)""")
+
+def _lss_get(c, label):
+    _lss_ensure(c)
+    r=c.execute("SELECT * FROM live_scan_state WHERE import_label=?",(label,)).fetchone()
+    return dict(r) if r else {"import_label":label,"platform":"tiktok","part":1,"next_num":1,"last_from":None,"last_to":None}
+
+def _lss_save(c, s):
+    c.execute("""INSERT INTO live_scan_state(import_label,platform,part,next_num,last_from,last_to,updated_at)
+                 VALUES(?,?,?,?,?,?,?)
+                 ON CONFLICT(import_label) DO UPDATE SET platform=excluded.platform,part=excluded.part,
+                    next_num=excluded.next_num,last_from=excluded.last_from,last_to=excluded.last_to,
+                    updated_at=excluded.updated_at""",
+              (s["import_label"],s["platform"],int(s["part"]),int(s["next_num"]),
+               s.get("last_from"),s.get("last_to"),datetime.now().isoformat(timespec='seconds')))
+
+def _lss_bind(c, label, num, part, product_sku, who, photo_key=None):
+    """Bind one number to a product in the show map — no stock move (pre-pick). Keeps an existing
+    photo unless a new one is given; keeps an existing product unless a new one is given."""
+    now=datetime.now().isoformat(timespec='seconds')
+    c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_at,mapped_by,photo_url)
+                 VALUES(?,?,?,?,0,?,?,?)
+                 ON CONFLICT(import_label,sticker_sku,part) DO UPDATE SET
+                    product_sku=COALESCE(NULLIF(excluded.product_sku,''),show_product_map.product_sku),
+                    photo_url=COALESCE(excluded.photo_url,show_product_map.photo_url),
+                    mapped_at=excluded.mapped_at,mapped_by=excluded.mapped_by""",
+              (label,str(num),int(part),product_sku or "",now,who,photo_key))
+
+def _lss_counts(c, label, part):
+    tot=c.execute("SELECT COUNT(*) n FROM show_product_map WHERE import_label=?",(label,)).fetchone()["n"]
+    inp=c.execute("SELECT COUNT(*) n FROM show_product_map WHERE import_label=? AND part=?",(label,part)).fetchone()["n"]
+    return tot,inp
+
+def _lss_recent(c, label, limit=8):
+    rows=c.execute("""SELECT m.sticker_sku num, m.part, m.product_sku, m.photo_url, p.name, p.image_url
+                      FROM show_product_map m LEFT JOIN products p ON p.sku=m.product_sku
+                      WHERE m.import_label=? ORDER BY m.mapped_at DESC, CAST(m.sticker_sku AS INTEGER) DESC
+                      LIMIT ?""",(label,limit)).fetchall()
+    return [{"number":r["num"],"part":r["part"],"sku":r["product_sku"] or "","name":r["name"] or "",
+             "image_url":r["image_url"] or "","photo":bool(r["photo_url"])} for r in rows]
+
+def _lss_payload(c, s):
+    tot,inp=_lss_counts(c, s["import_label"], s["part"])
+    cap=LIVE_TIKTOK_PART_CAP if (s["platform"]=="tiktok") else None
+    return {"ok":True,"show":s["import_label"],"platform":s["platform"],"part":s["part"],
+            "next_num":s["next_num"],"cap":cap,"total_scanned":tot,"in_part":inp,
+            "can_undo":s.get("last_from") is not None,"recent":_lss_recent(c, s["import_label"])}
+
+@app.route("/api/live-scan/start",methods=["POST"])
+@req_role("admin","cs","worker","picker")
+def api_live_scan_start():
+    d=request.get_json() or {}
+    show=(d.get("show") or "").strip()
+    if not show: return jsonify({"ok":False,"error":"Type the live name first"})
+    plat=(d.get("platform") or "").strip().lower()
+    c=sdb()
+    try:
+        s=_lss_get(c, show)
+        if plat in ("tiktok","whatnot"): s["platform"]=plat
+        _lss_save(c, s); c.commit()
+        return jsonify(_lss_payload(c, s))
+    finally:
+        c.close()
+
+@app.route("/api/live-scan/state")
+@req_role("admin","cs","worker","picker")
+def api_live_scan_state():
+    show=(request.args.get("show") or "").strip()
+    if not show: return jsonify({"ok":False,"error":"show required"})
+    c=sdb()
+    try: return jsonify(_lss_payload(c, _lss_get(c, show)))
+    finally: c.close()
+
+@app.route("/api/live-scan/scan",methods=["POST"])
+@req_role("admin","cs","worker","picker")
+def api_live_scan_scan():
+    d=request.get_json() or {}
+    show=(d.get("show") or "").strip()
+    code=re.sub(r"[\s\-]","",(d.get("code") or "")).strip()
+    if not show: return jsonify({"ok":False,"error":"Type the live name first"})
+    if not code: return jsonify({"ok":False,"error":"Scan a product barcode"})
+    c=sdb()
+    try:
+        s=_lss_get(c, show); who=session.get("name","")[:60]
+        if s["platform"]=="tiktok" and s["next_num"]>LIVE_TIKTOK_PART_CAP:
+            return jsonify({"ok":False,"part_full":True,"message":"Part full (1000 numbers) — tap Finish Part to start the next one."})
+        prod,created,src=_resolve_or_create_product_by_barcode(c, code)
+        if src=="tracking":
+            return jsonify({"ok":False,"is_tracking":True,"message":"That looks like a shipping tracking number, not a product barcode — scan the barcode on the product."})
+        if not prod: return jsonify({"ok":False,"error":"Scan a product barcode"})
+        num=s["next_num"]
+        _lss_bind(c, show, num, s["part"], prod["sku"], who)
+        s["next_num"]=num+1; s["last_from"]=num; s["last_to"]=num; _lss_save(c, s); c.commit()
+        p={"sku":prod["sku"],"name":prod["name"],"barcode":prod["barcode"] or "","image_url":prod["image_url"] or ""}
+        return jsonify({"ok":True,"number":num,"part":s["part"],"created":created,
+                        "product":p, **_lss_payload(c, s)})
+    finally:
+        c.close()
+
+@app.route("/api/live-scan/multi",methods=["POST"])
+@req_role("admin","cs","worker","picker")
+def api_live_scan_multi():
+    """Assign the SAME product to a run of numbers. 'From' is the current number; the caller passes
+    'to' (the last number stickered) OR 'count'. Same product, one action."""
+    d=request.get_json() or {}
+    show=(d.get("show") or "").strip()
+    code=re.sub(r"[\s\-]","",(d.get("code") or "")).strip()
+    psku=(d.get("product_sku") or "").strip()
+    if not show: return jsonify({"ok":False,"error":"Type the live name first"})
+    c=sdb()
+    try:
+        s=_lss_get(c, show); who=session.get("name","")[:60]
+        frm=s["next_num"]
+        if d.get("to") not in (None,""):
+            try: to=int(d.get("to"))
+            except Exception: return jsonify({"ok":False,"error":"Enter the last number"})
+        else:
+            try: cnt=max(1,int(d.get("count") or 0))
+            except Exception: cnt=0
+            if cnt<=0: return jsonify({"ok":False,"error":"Enter how many"})
+            to=frm+cnt-1
+        if to<frm: return jsonify({"ok":False,"error":"The last number must be ≥ the current number (%d)"%frm})
+        if s["platform"]=="tiktok" and to>LIVE_TIKTOK_PART_CAP:
+            return jsonify({"ok":False,"error":"That range passes 1000 — finish the part first (TikTok caps a part at 1000)."})
+        if (to-frm+1)>2000: return jsonify({"ok":False,"error":"Range too large"})
+        prod=None
+        if psku: prod=c.execute("SELECT * FROM products WHERE sku=?",(psku,)).fetchone()
+        elif code:
+            prod,created,src=_resolve_or_create_product_by_barcode(c, code)
+            if src=="tracking": return jsonify({"ok":False,"is_tracking":True,"message":"That looks like a tracking number, not a product barcode."})
+        if not prod: return jsonify({"ok":False,"error":"Scan the product first"})
+        for n in range(frm,to+1):
+            _lss_bind(c, show, n, s["part"], prod["sku"], who)
+        s["next_num"]=to+1; s["last_from"]=frm; s["last_to"]=to; _lss_save(c, s); c.commit()
+        return jsonify({"ok":True,"from":frm,"to":to,"count":to-frm+1,
+                        "product":{"sku":prod["sku"],"name":prod["name"]}, **_lss_payload(c, s)})
+    finally:
+        c.close()
+
+@app.route("/api/live-scan/photo",methods=["POST"])
+@req_role("admin","cs","worker","picker")
+def api_live_scan_photo():
+    """A no-barcode item: store a photo for the next number (product bound later in After-Live
+    Cleanup). No stock move."""
+    show=(request.form.get("show") or "").strip()
+    if not show: return jsonify({"ok":False,"error":"Type the live name first"})
+    f=request.files.get("file")
+    if not f or not f.filename: return jsonify({"ok":False,"error":"Take a photo"})
+    ext=f.filename.rsplit(".",1)[-1].lower() if "." in f.filename else "jpg"
+    if ext not in _STICKER_IMG_EXT: return jsonify({"ok":False,"error":"Use a photo (JPG/PNG/HEIC)"})
+    c=sdb()
+    try:
+        s=_lss_get(c, show); who=session.get("name","")[:60]; num=s["next_num"]
+        if s["platform"]=="tiktok" and num>LIVE_TIKTOK_PART_CAP:
+            return jsonify({"ok":False,"part_full":True,"message":"Part full — finish the part first."})
+        org=current_org()
+        safe=secure_filename("%s-%d-P%d"%(show,num,s["part"])) or ("s"+str(num))
+        key=f"{org}/stickers/{safe}.{ext}"
+        if r2:
+            r2.upload_fileobj(f.stream,R2_BUCKET,key,ExtraArgs={"ContentType":f.mimetype or "image/"+ext})
+        else:
+            dd=org_path(org,"stickers"); os.makedirs(dd,exist_ok=True)
+            f.save(os.path.join(dd,safe+"."+ext)); key=safe+"."+ext
+        _lss_bind(c, show, num, s["part"], "", who, photo_key=key)
+        s["next_num"]=num+1; s["last_from"]=num; s["last_to"]=num; _lss_save(c, s); c.commit()
+        return jsonify({"ok":True,"number":num,"part":s["part"],
+                        "photo_view_url":_sticker_photo_viewurl(show,str(num),s["part"]), **_lss_payload(c, s)})
+    finally:
+        c.close()
+
+@app.route("/api/live-scan/finish-part",methods=["POST"])
+@req_role("admin","cs","worker","picker")
+def api_live_scan_finish_part():
+    """Lock the current part's manifest. TikTok: open the next part and reset numbering to 1.
+    Whatnot: one continuous part, so numbering is left as-is."""
+    d=request.get_json() or {}
+    show=(d.get("show") or "").strip()
+    if not show: return jsonify({"ok":False,"error":"show required"})
+    c=sdb()
+    try:
+        s=_lss_get(c, show); finished=s["part"]
+        _,inp=_lss_counts(c, show, finished)
+        if s["platform"]=="tiktok":
+            s["part"]=finished+1; s["next_num"]=1
+        s["last_from"]=None; s["last_to"]=None; _lss_save(c, s)
+        c.commit()  # release the write lock before alog() opens its own connection
+        try: alog("live_scan.finish_part","%s part %d locked (%d numbers)"%(show,finished,inp))
+        except Exception: pass
+        return jsonify({"ok":True,"finished_part":finished,"finished_count":inp, **_lss_payload(c, s)})
+    finally:
+        c.close()
+
+@app.route("/api/live-scan/undo",methods=["POST"])
+@req_role("admin","cs","worker","picker")
+def api_live_scan_undo():
+    d=request.get_json() or {}
+    show=(d.get("show") or "").strip()
+    if not show: return jsonify({"ok":False,"error":"show required"})
+    c=sdb()
+    try:
+        s=_lss_get(c, show)
+        if s.get("last_from") is None: return jsonify({"ok":False,"error":"Nothing to undo"})
+        a,b=int(s["last_from"]),int(s["last_to"]); removed=0
+        for n in range(a,b+1):
+            removed+=c.execute("DELETE FROM show_product_map WHERE import_label=? AND sticker_sku=? AND part=?",
+                               (show,str(n),s["part"])).rowcount
+        s["next_num"]=a; s["last_from"]=None; s["last_to"]=None; _lss_save(c, s); c.commit()
+        return jsonify({"ok":True,"removed":removed, **_lss_payload(c, s)})
+    finally:
+        c.close()
+
 @app.route("/live-photo")
 @req_login
 def live_photo():
