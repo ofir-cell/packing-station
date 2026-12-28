@@ -10053,13 +10053,19 @@ def api_product_save():
     now=datetime.now().isoformat(timespec='seconds')
     c=sdb()
     exists=c.execute("SELECT on_hand,avg_cost FROM products WHERE sku=?",(sku,)).fetchone()
-    c.execute("""INSERT INTO products(sku,name,barcode,image_url,category,updated_at)
-                 VALUES(?,?,?,?,?,?)
-                 ON CONFLICT(sku) DO UPDATE SET name=excluded.name,barcode=excluded.barcode,
-                    image_url=COALESCE(excluded.image_url,products.image_url),
-                    category=excluded.category,updated_at=excluded.updated_at""",
-              (sku,(d.get("name") or "").strip(),(d.get("barcode") or "").strip() or None,
-               d.get("image_url"),d.get("category"),now))
+    # Create the row if missing, then overwrite ONLY the identity fields actually present in this
+    # request. A partial inline save (e.g. just a barcode, or just the cost) must never wipe the
+    # name/category/barcode of an existing product (cycle-136 — the old upsert clobbered them).
+    c.execute("INSERT OR IGNORE INTO products(sku,created_at,updated_at) VALUES(?,?,?)",(sku,now,now))
+    if "name" in d:
+        c.execute("UPDATE products SET name=? WHERE sku=?",((d.get("name") or "").strip(),sku))
+    if "barcode" in d:
+        c.execute("UPDATE products SET barcode=? WHERE sku=?",((d.get("barcode") or "").strip() or None,sku))
+    if d.get("image_url"):
+        c.execute("UPDATE products SET image_url=? WHERE sku=?",(d.get("image_url"),sku))
+    if "category" in d:
+        c.execute("UPDATE products SET category=? WHERE sku=?",((d.get("category") or "").strip(),sku))
+    c.execute("UPDATE products SET updated_at=? WHERE sku=?",(now,sku))
     # Target sell price + supplier + reorder point are editable by admin/cs.
     if "target_price" in d:
         c.execute("UPDATE products SET target_price=? WHERE sku=?",(float(d.get("target_price") or 0),sku))

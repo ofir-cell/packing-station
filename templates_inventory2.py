@@ -139,7 +139,16 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .imatch{font-size:11px;font-weight:800;border-radius:999px;padding:3px 9px;white-space:nowrap}
 .imatch.y{background:var(--emer-bg);color:var(--emer)}.imatch.n{background:#f1f0ec;color:var(--t2)}
 .icode{font-family:ui-monospace,Menlo,monospace;font-weight:800;color:var(--accent)}
+.icodein{font-family:ui-monospace,Menlo,monospace;font-weight:800;color:var(--accent);border:1px solid var(--line);border-radius:8px;padding:6px 9px;width:150px;outline:none;background:var(--card)}
+.icodein:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+.icodein::placeholder{color:var(--amber);font-family:'DM Sans',sans-serif;font-weight:600}
 .isub{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--t3);margin-top:2px}
+.subrow{display:flex;align-items:center;gap:8px;margin-top:2px;flex-wrap:wrap}
+.bcwrap{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:8px;padding:2px 7px;background:var(--card)}
+.bcwrap.need{border-color:var(--amber);background:var(--amber-bg)}
+.bcwrap .bcico{color:var(--t3);font-size:12px}
+.bcedit{border:none;background:none;outline:none;font-family:ui-monospace,Menlo,monospace;font-size:12px;color:var(--ink);width:120px;padding:1px 0}
+.bcedit::placeholder{color:var(--amber);font-family:'DM Sans',sans-serif;font-weight:600}
 .ift{display:flex;gap:10px;align-items:center;padding:14px 20px;border-top:1px solid var(--line)}.ift .sp{flex:1}
 .ift select{border:1px solid var(--line);border-radius:8px;padding:7px 9px;font:inherit;background:var(--bg)}
 @media(max-width:760px){
@@ -186,7 +195,7 @@ __NAVBAR__
     <div style="flex:0 0 44px"></div><div class="grow">Product</div>
     <div class="rowdata"><div class="dc cost">Cost</div><div class="dc target">Target</div><div class="dc margin">Margin</div><div class="dc status">Status</div></div>
   </div><div id="rows"><div class="empty">Loading…</div></div></div>
-  <div class="hint"><span>✎ Edit Cost/Target inline (margin updates live, saves on the spot) · ☑ tick rows to bulk-set or archive · click a product to open it.</span><span class="saved" id="savedTick">✓ saved</span></div>
+  <div class="hint"><span>✎ Edit Cost/Target/Barcode inline (saves on the spot — scan into the ⌗ barcode box, Enter saves) · ☑ tick rows to bulk-set or archive · click a product to open it.</span><span class="saved" id="savedTick">✓ saved</span></div>
   <div class="pager" id="pager"></div>
 </div>
 
@@ -317,7 +326,12 @@ function rowHtml(p){
   return '<div class="item" data-sku="'+esc(p.sku)+'">'+
     '<input type="checkbox" class="chk rowchk">'+
     '<div class="thumb">'+img+'</div>'+
-    '<div class="grow" data-open="1"><div class="name">'+esc(p.name||'(no name)')+'</div><div class="sub">'+esc(p.barcode||p.sku)+(p.variant_name?(' · '+esc(p.variant_name)):'')+'</div></div>'+
+    '<div class="grow" data-open="1"><div class="name">'+esc(p.name||'(no name)')+'</div>'+
+      '<div class="subrow"><span class="sub">'+esc(p.sku)+(p.variant_name?(' · '+esc(p.variant_name)):'')+'</span>'+
+      (ISADMIN
+        ?('<span class="bcwrap'+(p.barcode?'':' need')+'"><span class="bcico">⌗</span><input class="bcedit" data-k="barcode" value="'+esc(p.barcode||'')+'" placeholder="add barcode" inputmode="numeric" autocomplete="off" spellcheck="false"></span>')
+        :(p.barcode?('<span class="sub"> · '+esc(p.barcode)+'</span>'):''))+
+      '</div></div>'+
     '<div class="rowdata">'+costCell+
       '<div class="dc target"><span class="ml">Target</span><div class="inp'+(parseFloat(p.target_price)>0?'':' need')+'"><span class="cur">$</span><input data-k="target" value="'+(p.target_price?money(p.target_price):'')+'" inputmode="decimal"></div></div>'+
       '<div class="dc margin"><span class="ml">Margin</span><div class="margincol '+mClass(m)+'">'+(m==null?'—':m+'%')+'</div></div>'+
@@ -339,13 +353,31 @@ function saveField(sku,body){body.sku=sku;return fetch('/api/products',{method:'
 // ---- events ----
 $('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(function(){Q=$('q').value.trim();PAGE=1;load();},300);});
 $('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');PAGE=1;load();});
+function saveBarcode(inp,item,sku,immediate){
+  var p=skuData(item);var val=inp.value.trim();
+  clearTimeout(inp._t);
+  var run=function(){ saveField(sku,{barcode:val}).then(function(d){
+    if(d&&d.ok){ flashSaved(); p.barcode=val; inp.closest('.bcwrap').classList.toggle('need',!val); }
+    else { toast((d&&d.error)||'Save failed',true); }
+  }); };
+  if(immediate) run(); else inp._t=setTimeout(run,600);
+}
 $('rows').addEventListener('input',function(e){
+  var bc=e.target.closest('.bcedit');
+  if(bc){ var it=bc.closest('.item'); saveBarcode(bc,it,it.getAttribute('data-sku'),false); return; }
   var inp=e.target.closest('.inp input');if(!inp)return;var item=inp.closest('.item');var sku=item.getAttribute('data-sku');
   inp.parentNode.classList.toggle('need',!(parseFloat(inp.value)>0));rowRecalc(item);
   var k=inp.getAttribute('data-k');var body={};body[k==='cost'?'cost':'target_price']=inp.value.trim()||0;
   clearTimeout(inp._t);inp._t=setTimeout(function(){saveField(sku,body).then(function(d){if(d&&d.ok){flashSaved();var p=skuData(item);if(k==='cost')p.avg_cost=parseFloat(inp.value)||0;else p.target_price=parseFloat(inp.value)||0;}else toast((d&&d.error)||'Save failed',true);});},500);
 });
-$('rows').addEventListener('click',function(e){var g=e.target.closest('[data-open]');if(g){openPanel(g.closest('.item').getAttribute('data-sku'));return;}
+// a scanner wedge types the barcode then sends Enter → save at once and move on
+$('rows').addEventListener('keydown',function(e){
+  var bc=e.target.closest('.bcedit');if(!bc||e.key!=='Enter')return;e.preventDefault();
+  var it=bc.closest('.item');saveBarcode(bc,it,it.getAttribute('data-sku'),true);bc.blur();
+});
+$('rows').addEventListener('click',function(e){
+  if(e.target.closest('input'))return;   // don't open the panel when editing a field inline
+  var g=e.target.closest('[data-open]');if(g){openPanel(g.closest('.item').getAttribute('data-sku'));return;}
   var th=e.target.closest('.thumb');if(th){openPanel(th.closest('.item').getAttribute('data-sku'));}});
 $('rows').addEventListener('change',function(e){if(e.target.classList.contains('rowchk'))refreshBulk();});
 
@@ -448,8 +480,8 @@ function renderPO(){
   $('iRows').innerHTML=PO.map(function(it,i){
     var inSys=!!(it.matched||it.store_sku);
     var disp=it.store_name||it.name||'';
-    var code=it.barcode?('<span class="icode">'+esc(it.barcode)+'</span>'+(it.supplier_sku?('<div class="isub">SKU '+esc(it.supplier_sku)+'</div>'):''))
-                        :('<span class="icode">'+esc(it.supplier_sku||'\u2014')+'</span>');
+    var code='<input class="icodein" data-i="'+i+'" data-k="barcode" value="'+esc(it.barcode||'')+'" placeholder="add barcode" inputmode="numeric" autocomplete="off" spellcheck="false">'+
+             (it.supplier_sku?('<div class="isub">SKU '+esc(it.supplier_sku)+'</div>'):'');
     return '<tr>'+
       '<td>'+code+'</td>'+
       '<td><input data-i="'+i+'" data-k="name" value="'+esc(disp)+'"></td>'+
