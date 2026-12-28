@@ -10796,7 +10796,11 @@ def _ai_extract_line_items(f):
             "\"upc\": the product's UPC / EAN / GTIN barcode number if the line shows one (the value "
             "labelled UPC / EAN / GTIN / barcode — usually 12-14 digits; empty string if none), "
             "\"qty\": integer quantity, "
-            "\"unit_cost\": unit cost as a number (not the line total)}.")
+            "\"unit_cost\": unit cost as a number (not the line total), "
+            "\"target\": the Target price for that line as a number if a Target column/value is shown "
+            "(drop any '+' or '$'; empty string if none), "
+            "\"retail\": the Retail / MSRP / list reference price for that line as a number if shown "
+            "(drop any '+' or '$'; empty string if none)}.")
     if ext=="pdf":
         block={"type":"document","source":{"type":"base64","media_type":"application/pdf","data":b64}}
     else:
@@ -10822,7 +10826,12 @@ def _ai_extract_line_items(f):
             except Exception: qty=0
             try: cost=float(str(it.get("unit_cost") or 0).replace("$","").replace(",",""))
             except Exception: cost=0.0
-            clean.append({"name":nm,"supplier_sku":ssku,"barcode":upc,"qty":qty,"unit_cost":round(cost,4)})
+            def _money(v):
+                try: return round(float(re.sub(r"[^0-9.]","",str(v or ""))),2)
+                except Exception: return 0.0
+            tgt=_money(it.get("target")); rtl=_money(it.get("retail") or it.get("msrp"))
+            clean.append({"name":nm,"supplier_sku":ssku,"barcode":upc,"qty":qty,
+                          "unit_cost":round(cost,4),"target":tgt,"retail":rtl})
         return True, clean
     except Exception as e:
         print("PO extract error:",e,flush=True)
@@ -10874,10 +10883,15 @@ def api_products_import_pdf():
                 cur_target=round(p["target_price"] or 0,2) or None
                 cur_msrp=round(p["retail_price"] or 0,2) or None
                 cur_cost=round(p["avg_cost"] or 0,2) or None
+        # cycle-135: if the invoice itself prints a Target / MSRP for the line, pull it in. The
+        # existing catalog value wins when it's already set; otherwise the invoice value fills the row.
+        inv_t=it.get("target") or 0; inv_r=it.get("retail") or 0
+        row_target=cur_target if cur_target else (round(inv_t,2) if inv_t else None)
+        row_msrp=cur_msrp if cur_msrp else (round(inv_r,2) if inv_r else None)
         out.append({"name":it["name"],"supplier_sku":ssku,"barcode":bc,"qty":it["qty"],
                     "unit_cost":it["unit_cost"],"store_sku":store_sku,
                     "matched":matched,"store_name":store_name,
-                    "target_price":cur_target,"retail_price":cur_msrp,"cur_cost":cur_cost})
+                    "target_price":row_target,"retail_price":row_msrp,"cur_cost":cur_cost})
     c.close()
     return jsonify({"ok":True,"items":out})
 
