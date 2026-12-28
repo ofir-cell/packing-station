@@ -44,6 +44,7 @@ from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
+from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -7400,6 +7401,67 @@ def api_shipments_recent():
     return jsonify(rows)
 
 
+_SHIP_BUCKETS = {
+    "pending":   "status='pending'",
+    "picked":    "status='picked'",
+    "packed":    "status IN ('packed','done')",
+    "shipped":   "status IN ('shipped','labeled')",
+    "delivered": "LOWER(COALESCE(delivery_status,''))='delivered'",
+    "issue":     "status='issue'",
+    "cancelled": "status='cancelled'",
+}
+
+@app.route("/api/shipments/list")
+@req_role("admin", "cs", "manager")
+def api_shipments_list():
+    """Paginated, searchable, sortable shipments feed for the catalog-style screen (cycle-142).
+    Separate from /api/shipments/recent so the live desktop screen's contract is untouched."""
+    q = (request.args.get("q") or "").strip().lower()
+    filt = (request.args.get("filter") or "all").strip().lower()
+    try: per = min(100, max(10, int(request.args.get("per") or 50)))
+    except Exception: per = 50
+    try: page = max(1, int(request.args.get("page") or 1))
+    except Exception: page = 1
+    c = sdb()
+    try:
+        where = "1=1"; args = []
+        if q:
+            like = "%" + q + "%"
+            where += (" AND (LOWER(shipment_id) LIKE ? OR LOWER(COALESCE(tracking_code,'')) LIKE ? "
+                      "OR LOWER(COALESCE(buyer_username,'')) LIKE ? OR LOWER(COALESCE(buyer_name,'')) LIKE ? "
+                      "OR shipment_id IN (SELECT shipment_id FROM shipment_items WHERE LOWER(COALESCE(order_id,'')) LIKE ?))")
+            args += [like, like, like, like, like]
+        counts = {"all": c.execute("SELECT COUNT(*) n FROM shipments WHERE " + where, args).fetchone()["n"]}
+        for k, expr in _SHIP_BUCKETS.items():
+            counts[k] = c.execute("SELECT COUNT(*) n FROM shipments WHERE " + where + " AND (" + expr + ")", args).fetchone()["n"]
+        wargs = list(args); wh = where
+        if filt in _SHIP_BUCKETS:
+            wh += " AND (" + _SHIP_BUCKETS[filt] + ")"
+        matched = counts[filt] if filt in _SHIP_BUCKETS else counts["all"]
+        pages = max(1, (matched + per - 1) // per)
+        if page > pages: page = pages
+        sort = (request.args.get("sort") or "").strip().lower()
+        direction = (request.args.get("dir") or "").strip().lower()
+        _order_map = {
+            "buyer": "LOWER(COALESCE(buyer_name,buyer_username,''))",
+            "items": "COALESCE(total_items,0)",
+            "show": "COALESCE(show_date,'')",
+            "status": "LOWER(COALESCE(status,''))",
+            "date": "COALESCE(imported_at,'')",
+        }
+        if sort in _order_map:
+            order = "ORDER BY " + _order_map[sort] + (" ASC" if direction == "asc" else " DESC") + ", imported_at DESC"
+        else:
+            order = "ORDER BY imported_at DESC"
+        cols = ("shipment_id, tracking_code, buyer_username, buyer_name, total_items, status, "
+                "platform, show_date, imported_at, delivery_status, ship_by, packed_by, picked_by")
+        rows = [dict(r) for r in c.execute("SELECT " + cols + " FROM shipments WHERE " + wh + " " + order +
+                                           " LIMIT ? OFFSET ?", wargs + [per, (page - 1) * per]).fetchall()]
+    finally:
+        c.close()
+    return jsonify({"ok": True, "items": rows, "counts": counts, "filter": filt,
+                    "page": page, "per": per, "pages": pages, "matched": matched})
+
 def _giveaway_by_tracking(code):
     """Find a STANDALONE giveaway by its own tracking number (exact or substring),
     for the pack/record screen. Piggyback giveaways ride an order and are excluded."""
@@ -13675,6 +13737,16 @@ def api_hosts_recent():
 def shipments_admin_page():
     return (SHIPMENTS_ADMIN_HTML
         .replace("__ROLE__", session.get("role",""))
+        .replace("__NAVBAR__", _navbar("shipments"))
+        .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
+
+@app.route("/admin/shipments2")
+@req_role("admin","cs","manager")
+def shipments2_page():
+    """Redesigned shipments screen (opt-in, cycle-142). Live /admin/shipments is untouched until
+    approved and the nav is switched over."""
+    return (SHIPMENTS2_HTML
+        .replace("__NAME__", esc(session.get("name","")))
         .replace("__NAVBAR__", _navbar("shipments"))
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
