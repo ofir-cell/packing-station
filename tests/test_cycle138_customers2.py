@@ -57,6 +57,28 @@ def test_list_requires_auth(appmod):
     assert r.status_code == 401
 
 
+def test_sort_by_column(admin, sdb):
+    tag = uuid.uuid4().hex[:5]
+    a = "aaa_" + tag; z = "zzz_" + tag
+    _seed(sdb, a, "Aaron First", shipments=1, revenue_each=100.0)
+    _seed(sdb, z, "Zoe Last", shipments=9, revenue_each=1.0)
+    # name ascending -> Aaron before Zoe
+    names = [x["username"] for x in admin.get("/api/customers/list?sort=name&dir=asc&per=100").get_json()["items"]]
+    assert names.index(a) < names.index(z)
+    # shipments descending -> Zoe (9) before Aaron (1)
+    ships = [x["username"] for x in admin.get("/api/customers/list?sort=shipments&dir=desc&per=100").get_json()["items"]]
+    assert ships.index(z) < ships.index(a)
+    # revenue ascending -> Zoe ($9) before Aaron ($100)
+    rev = [x["username"] for x in admin.get("/api/customers/list?sort=revenue&dir=asc&per=100").get_json()["items"]]
+    assert rev.index(z) < rev.index(a)
+
+
+def test_sort_headers_present(client, admin):
+    html = client.get("/customers2").data.decode()
+    assert 'data-sort="name"' in html and 'data-sort="revenue"' in html
+    assert "applySortUI" in html
+
+
 def test_page_renders_and_opt_in(client, admin):
     html = client.get("/customers2").data.decode()
     assert client.get("/customers2").status_code == 200

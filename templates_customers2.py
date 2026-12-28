@@ -37,6 +37,11 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .list{background:var(--card);border:1px solid var(--line);border-radius:18px}
 .lhead{display:flex;align-items:stretch;gap:16px;padding:12px 18px;border-bottom:1px solid var(--line);font-size:10.5px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.5px;position:sticky;top:0;z-index:5;background:var(--card);border-radius:18px 18px 0 0}
 .lhead .grow{display:flex;align-items:center}
+.lhead .dc{flex-direction:row;gap:4px}
+.sortable{cursor:pointer;user-select:none}
+.sortable:hover{color:var(--ink)}
+.sortable.on{color:var(--ink)}
+.sar{font-style:normal;font-size:9px}
 .item{display:flex;align-items:stretch;gap:16px;padding:13px 18px;border-bottom:1px solid var(--line2);cursor:pointer}
 .item:last-child{border-bottom:none}.item:hover{background:#fbfbfa}
 .av{width:44px;height:44px;border-radius:50%;background:linear-gradient(135deg,#eceae4,#f4f2ee);display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:800;color:var(--t2);flex:0 0 44px;align-self:center}
@@ -119,9 +124,15 @@ __NAVBAR__
   <div class="stats" id="stats"></div>
   <div class="searchbar"><div class="search"><span class="mg">⌕</span><input id="q" placeholder="Search by name, @username, order # or tracking…"></div></div>
   <div class="fbar" id="fbar"></div>
-  <div class="list"><div class="lhead">
-    <div style="flex:0 0 44px"></div><div class="grow">Customer</div>
-    <div class="rowdata"><div class="dc ship">Shipments</div><div class="dc items">Items</div><div class="dc rev">Revenue</div><div class="dc last">Last show</div><div class="dc flagc">Flag</div></div>
+  <div class="list"><div class="lhead" id="lhead">
+    <div style="flex:0 0 44px"></div><div class="grow sortable" data-sort="name">Customer<i class="sar"></i></div>
+    <div class="rowdata">
+      <div class="dc ship sortable" data-sort="shipments">Shipments<i class="sar"></i></div>
+      <div class="dc items sortable" data-sort="items">Items<i class="sar"></i></div>
+      <div class="dc rev sortable" data-sort="revenue">Revenue<i class="sar"></i></div>
+      <div class="dc last sortable" data-sort="last_show">Last show<i class="sar"></i></div>
+      <div class="dc flagc sortable" data-sort="flag">Flag<i class="sar"></i></div>
+    </div>
   </div><div id="rows"><div class="empty">Loading…</div></div></div>
   <div class="hint"><span>Click a customer to open the full profile · search accepts a name, @username, order # or tracking number.</span></div>
   <div class="pager" id="pager"></div>
@@ -138,7 +149,7 @@ __NAVBAR__
 <div class="toast" id="toast"></div>
 <script>
 var ISADMIN=__ISADMIN__;
-var FILTER='all',Q='',PAGE=1,PER=50,DATA=[],COUNTS={},qTmo;
+var FILTER='all',Q='',PAGE=1,PER=50,DATA=[],COUNTS={},qTmo,SORT='',DIR='desc';
 var CHIPS=[['all','All'],['repeat','Repeat'],['vip','VIP'],['watch','Watch'],['blocked','Blocked']];
 function $(id){return document.getElementById(id);}
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}
@@ -148,10 +159,10 @@ function toast(m,err){var t=$('toast');t.textContent=m;t.className='toast show'+
 function fmtDate(s){if(!s)return '—';return String(s).slice(0,10);}
 
 function load(){
-  fetch('/api/customers/list?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&page='+PAGE+'&per='+PER)
+  fetch('/api/customers/list?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&page='+PAGE+'&per='+PER+'&sort='+encodeURIComponent(SORT)+'&dir='+DIR)
     .then(function(r){return r.json();}).then(function(d){
       if(!d||!d.ok){$('rows').innerHTML='<div class="empty">'+esc((d&&d.error)||'Failed to load')+'</div>';return;}
-      DATA=d.items||[];COUNTS=d.counts||{};renderStats();renderChips();renderRows();renderPager(d);
+      DATA=d.items||[];COUNTS=d.counts||{};renderStats();renderChips();renderRows();renderPager(d);applySortUI();
     }).catch(function(){$('rows').innerHTML='<div class="empty">Network error</div>';});
 }
 function renderStats(){
@@ -200,6 +211,16 @@ function bindPer(){if($('perSel'))$('perSel').onchange=function(){PER=parseInt(t
 
 $('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(function(){Q=$('q').value.trim();PAGE=1;load();},300);});
 $('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');PAGE=1;load();});
+function applySortUI(){
+  var hs=document.querySelectorAll('#lhead .sortable');
+  for(var i=0;i<hs.length;i++){var h=hs[i],k=h.getAttribute('data-sort'),ar=h.querySelector('.sar');
+    if(k===SORT){h.classList.add('on');ar.textContent=(DIR==='asc'?' ▲':' ▼');}else{h.classList.remove('on');ar.textContent='';}}
+}
+$('lhead').addEventListener('click',function(e){
+  var h=e.target.closest('.sortable');if(!h)return;var k=h.getAttribute('data-sort');
+  if(SORT===k){DIR=(DIR==='asc'?'desc':'asc');}else{SORT=k;DIR=(k==='name'?'asc':'desc');}
+  PAGE=1;load();
+});
 $('rows').addEventListener('click',function(e){var it=e.target.closest('.item');if(it)openProfile(it.getAttribute('data-u'));});
 $('pBack').addEventListener('click',closeProfile);$('pClose').addEventListener('click',closeProfile);
 

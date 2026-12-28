@@ -7874,8 +7874,22 @@ def api_customers_list():
     # filter
     if filt == "repeat": rows = [r for r in rows if (r["shipments"] or 0) > 1]
     elif filt in ("vip", "watch", "blocked"): rows = [r for r in rows if r["flag"] == filt]
-    # sort: most shipments first, then most recent show
-    rows.sort(key=lambda r: ((r["shipments"] or 0), r["last_show"] or ""), reverse=True)
+    # sort — clickable column headers (cycle-140). Default: most shipments, then most recent show.
+    sort = (request.args.get("sort") or "").strip().lower()
+    direction = (request.args.get("dir") or "").strip().lower()
+    _flag_rank = {"vip": 3, "watch": 2, "blocked": 1, "": 0}
+    _keys = {
+        "name": lambda r: ((r["buyer_name"] or r["username"] or "").lower()),
+        "shipments": lambda r: (r["shipments"] or 0),
+        "items": lambda r: (r["total_items"] or 0),
+        "revenue": lambda r: (r["revenue"] or 0),
+        "last_show": lambda r: (r["last_show"] or ""),
+        "flag": lambda r: _flag_rank.get(r["flag"], 0),
+    }
+    if sort in _keys:
+        rows.sort(key=_keys[sort], reverse=(direction != "asc"))
+    else:
+        rows.sort(key=lambda r: ((r["shipments"] or 0), r["last_show"] or ""), reverse=True)
     total = len(rows)
     start = (page - 1) * per
     page_rows = rows[start:start + per]
