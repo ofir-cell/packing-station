@@ -45,6 +45,7 @@ from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen 
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
+from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new route, opt-in)
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -23540,6 +23541,14 @@ def returns_page():
             .replace("__ROLE__",session.get("role",""))
             .replace("__NAVBAR__",_navbar("returns")).replace("__NAVBAR_CSS__",_NAVBAR_CSS))
 
+@app.route("/admin/returns2")
+@req_role("admin","cs","manager")
+def returns2_page():
+    """Redesigned returns screen (opt-in, cycle-144). Live /admin/returns is untouched until
+    approved and the nav is switched over."""
+    return (RETURNS2_HTML.replace("__NAME__",esc(session.get("name","")))
+            .replace("__NAVBAR__",_navbar("returns")).replace("__NAVBAR_CSS__",_NAVBAR_CSS))
+
 @app.route("/admin/cs")
 @req_role("admin","cs","manager")
 def cs_hub_page():
@@ -23723,6 +23732,56 @@ def api_returns_list():
     out=[_ret_case_dict(c,r,full=False) for r in rows]
     c.close()
     return jsonify({"ok":True,"count":len(out),"returns":out})
+
+_RET_LIST_STATUSES=["received","matched","decided","restocked","reshipped","closed","unmatched","hold","discarded"]
+
+@app.route("/api/returns/list")
+def api_returns_list2():
+    """Paginated, searchable, sortable returns feed for the catalog-style screen (cycle-144).
+    Separate from /api/returns so the live screen's contract is untouched."""
+    actor,is_ai=_req_returns_rw()
+    if not actor: return jsonify({"ok":False,"error":"auth required"}),401
+    q=(request.args.get("q") or "").strip().lower()
+    filt=(request.args.get("filter") or "all").strip().lower()
+    platform=(request.args.get("platform") or "").strip()
+    try: per=min(100,max(10,int(request.args.get("per") or 50)))
+    except Exception: per=50
+    try: page=max(1,int(request.args.get("page") or 1))
+    except Exception: page=1
+    c=_rdb()
+    try:
+        where="COALESCE(voided,0)=0"; args=[]
+        if platform: where+=" AND platform=?"; args.append(platform)
+        if q:
+            like="%"+q+"%"
+            where+=(" AND (LOWER(COALESCE(tracking_in,'')) LIKE ? OR LOWER(COALESCE(order_id,'')) LIKE ? "
+                    "OR LOWER(COALESCE(customer_username,'')) LIKE ? OR LOWER(COALESCE(customer_name,'')) LIKE ?)")
+            args+=[like,like,like,like]
+        counts={"all":c.execute("SELECT COUNT(*) n FROM return_cases WHERE "+where,args).fetchone()["n"]}
+        for st in _RET_LIST_STATUSES:
+            counts[st]=c.execute("SELECT COUNT(*) n FROM return_cases WHERE "+where+" AND status=?",args+[st]).fetchone()["n"]
+        wh=where; wargs=list(args)
+        if filt in _RET_LIST_STATUSES:
+            wh+=" AND status=?"; wargs.append(filt)
+        matched=counts[filt] if filt in _RET_LIST_STATUSES else counts["all"]
+        pages=max(1,(matched+per-1)//per)
+        if page>pages: page=pages
+        sort=(request.args.get("sort") or "").strip().lower()
+        direction=(request.args.get("dir") or "").strip().lower()
+        _order_map={"customer":"LOWER(COALESCE(customer_name,customer_username,''))",
+                    "refund":"COALESCE(refund_amount,0)","status":"LOWER(COALESCE(status,''))",
+                    "created":"COALESCE(created_at,'')","updated":"COALESCE(updated_at,'')"}
+        if sort in _order_map:
+            order="ORDER BY "+_order_map[sort]+(" ASC" if direction=="asc" else " DESC")+", id DESC"
+        else:
+            order="ORDER BY id DESC"
+        rows=c.execute("SELECT * FROM return_cases WHERE "+wh+" "+order+" LIMIT ? OFFSET ?",
+                       wargs+[per,(page-1)*per]).fetchall()
+        out=[_ret_case_dict(c,r,full=False) for r in rows]
+    finally:
+        c.close()
+    return jsonify({"ok":True,"items":out,"counts":counts,"filter":filt,
+                    "page":page,"per":per,"pages":pages,"matched":matched})
 
 @app.route("/api/returns/search")
 def api_returns_search():
