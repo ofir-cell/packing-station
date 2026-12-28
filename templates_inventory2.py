@@ -165,7 +165,6 @@ __NAVBAR__
     <div class="sp"></div>
     <button class="btn" id="importBtn">📑 Import invoice</button>
     <a class="btn" href="/api/products/export.csv" title="Download the whole catalog as CSV">⬇ Export</a>
-    <a class="btn" href="/admin/inventory" title="Receive stock / CSV import / the current screen">Old view</a>
     <button class="btn" id="cleanBtn" style="display:none" title="Archive products whose barcode is actually a shipping tracking number">🧹 Clean junk</button>
     <button class="btn pri" id="newBtn">+ New product</button>
   </div>
