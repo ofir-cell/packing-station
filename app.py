@@ -10060,7 +10060,21 @@ def api_products_catalog():
         where=base+qclause; args=list(qargs)
         if filt in _INV_BUCKETS:
             where+=" AND ("+_INV_BUCKETS[filt]+")"
-        rows=c.execute("SELECT * FROM products WHERE "+where+" ORDER BY updated_at DESC, name LIMIT ? OFFSET ?",
+        # clickable column sort (cycle-141). Whitelisted expressions only.
+        sort=(request.args.get("sort") or "").strip().lower()
+        direction=(request.args.get("dir") or "").strip().lower()
+        _order_map={
+            "name":"LOWER(COALESCE(name,''))",
+            "cost":"COALESCE(avg_cost,0)",
+            "target":"COALESCE(target_price,0)",
+            "margin":"CASE WHEN COALESCE(target_price,0)>0 THEN (COALESCE(target_price,0)-COALESCE(avg_cost,0))/target_price ELSE -1 END",
+            "status":"COALESCE(on_hand,0)",
+        }
+        if sort in _order_map:
+            order="ORDER BY "+_order_map[sort]+(" ASC" if direction=="asc" else " DESC")+", LOWER(COALESCE(name,''))"
+        else:
+            order="ORDER BY updated_at DESC, name"
+        rows=c.execute("SELECT * FROM products WHERE "+where+" "+order+" LIMIT ? OFFSET ?",
                        args+[per,(page-1)*per]).fetchall()
     finally:
         c.close()

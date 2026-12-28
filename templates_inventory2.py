@@ -47,18 +47,24 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .setgrp .c2{color:rgba(255,255,255,.6);font-size:12.5px}
 .setgrp input{width:72px;border:none;background:rgba(255,255,255,.14);border-radius:7px;padding:6px 8px;color:#fff;font-size:12.5px;outline:none}
 .setgrp input::placeholder{color:rgba(255,255,255,.5)}
-.list{background:var(--card);border:1px solid var(--line);border-radius:18px;overflow:hidden}
-.lhead{display:flex;align-items:center;gap:16px;padding:10px 18px;border-bottom:1px solid var(--line);font-size:10.5px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.5px}
+.list{background:var(--card);border:1px solid var(--line);border-radius:18px}
+.lhead{display:flex;align-items:stretch;gap:16px;padding:12px 18px;border-bottom:1px solid var(--line);font-size:10.5px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.5px;position:sticky;top:0;z-index:5;background:var(--card);border-radius:18px 18px 0 0}
+.lhead .grow{display:flex;align-items:center}
+.lhead .dc{flex-direction:row;gap:4px;justify-content:flex-end}
+.sortable{cursor:pointer;user-select:none}.sortable:hover{color:var(--ink)}.sortable.on{color:var(--ink)}
+.sar{font-style:normal;font-size:9px}
 .chk{width:17px;height:17px;flex:0 0 17px;cursor:pointer;accent-color:var(--accent)}.chkcell{flex:0 0 17px}
-.item{display:flex;align-items:center;gap:16px;padding:13px 18px;border-bottom:1px solid var(--line2)}
+.item{display:flex;align-items:stretch;gap:16px;padding:13px 18px;border-bottom:1px solid var(--line2)}
+.item .thumb,.item .rowchk{align-self:center}.item .grow{display:flex;flex-direction:column;justify-content:center}
 .item:last-child{border-bottom:none}.item:hover{background:#fbfbfa}
 .thumb{width:44px;height:44px;border-radius:11px;background:var(--line2);display:flex;align-items:center;justify-content:center;font-size:19px;flex:0 0 44px;object-fit:cover;overflow:hidden}
 .thumb img{width:100%;height:100%;object-fit:cover}
 .grow{flex:0 1 380px;min-width:0;cursor:pointer}
 .name{font-weight:700;font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sub{color:var(--t3);font-size:12.5px;margin-top:1px;font-family:ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rowdata{display:flex;align-items:center;gap:18px;flex:0 0 auto}
-.dc{flex:0 0 auto}.dc.cost,.dc.target{width:92px;text-align:right}.dc.margin{width:60px;text-align:right}.dc.status{width:140px;text-align:right}
+.rowdata{display:flex;align-items:stretch;gap:16px;flex:0 0 auto}
+.dc{flex:0 0 auto;display:flex;flex-direction:column;justify-content:center;border-left:1px solid var(--line2);padding-left:16px}
+.dc.cost,.dc.target{width:98px;text-align:right}.dc.margin{width:66px;text-align:center;align-items:center}.dc.status{width:146px;text-align:center;align-items:center}
 .dc .ml{display:none}
 .inp{position:relative}
 .inp input{width:100%;border:1px solid transparent;border-radius:9px;padding:7px 9px 7px 20px;font-size:13.5px;text-align:right;background:transparent;outline:none;color:var(--ink);font-variant-numeric:tabular-nums}
@@ -160,7 +166,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
   .item{flex-wrap:wrap;align-items:flex-start;gap:8px 12px;padding:14px}
   .grow{flex:1 1 calc(100% - 72px);order:2}.item .rowchk{order:1;margin-top:6px}.item .thumb{order:1}
   .rowdata{order:3;flex:1 1 100%;display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
-  .dc{width:auto!important;text-align:left}
+  .dc{width:auto!important;text-align:left;border-left:none;padding-left:0;align-items:flex-start}
   .dc .ml{display:block;font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px}
   .dc.cost,.dc.target{background:#fafaf8;border:1px solid var(--line);border-radius:12px;padding:8px 10px}
   .dc.margin,.dc.status{display:flex;flex-direction:column;justify-content:center}.dc.margin .margincol{font-size:18px}
@@ -190,10 +196,15 @@ __NAVBAR__
     <button class="bb danger" data-act="delete">🗑️ Delete</button>
     <button class="bb" data-act="clear">Clear</button>
   </div>
-  <div class="list"><div class="lhead">
+  <div class="list"><div class="lhead" id="lhead">
     <div class="chkcell"><input type="checkbox" class="chk" id="selAll"></div>
-    <div style="flex:0 0 44px"></div><div class="grow">Product</div>
-    <div class="rowdata"><div class="dc cost">Cost</div><div class="dc target">Target</div><div class="dc margin">Margin</div><div class="dc status">Status</div></div>
+    <div style="flex:0 0 44px"></div><div class="grow sortable" data-sort="name">Product<i class="sar"></i></div>
+    <div class="rowdata">
+      <div class="dc cost sortable" data-sort="cost">Cost<i class="sar"></i></div>
+      <div class="dc target sortable" data-sort="target">Target<i class="sar"></i></div>
+      <div class="dc margin sortable" data-sort="margin">Margin<i class="sar"></i></div>
+      <div class="dc status sortable" data-sort="status">Status<i class="sar"></i></div>
+    </div>
   </div><div id="rows"><div class="empty">Loading…</div></div></div>
   <div class="hint"><span>✎ Edit Cost/Target/Barcode inline (saves on the spot — scan into the ⌗ barcode box, Enter saves) · ☑ tick rows to bulk-set or archive · click a product to open it.</span><span class="saved" id="savedTick">✓ saved</span></div>
   <div class="pager" id="pager"></div>
@@ -278,7 +289,7 @@ __NAVBAR__
 <div class="toast" id="toast"></div>
 
 <script>
-var ISADMIN=__ISADMIN__===1, DATA=[], COUNTS={}, FILTER='all', Q='', curSku=null, qTmo, saveTmo, PAGE=1, PER=25;
+var ISADMIN=__ISADMIN__===1, DATA=[], COUNTS={}, FILTER='all', Q='', curSku=null, qTmo, saveTmo, PAGE=1, PER=25, SORT='', DIR='desc';
 var $=function(id){return document.getElementById(id);};
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}
 function money(v){var n=parseFloat(v);return isNaN(n)?'':n.toFixed(2);}
@@ -290,11 +301,16 @@ function stockState(oh,ro){oh=parseFloat(oh)||0;ro=parseFloat(ro)||0;if(oh<=0)re
 var FILTERS=[['all','All'],['instock','In stock'],['low','Low'],['out','Out of stock'],['needscost','Needs cost'],['needstarget','Needs target']];
 
 function load(){
-  fetch('/api/products/catalog?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&page='+PAGE+'&per='+PER)
+  fetch('/api/products/catalog?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&page='+PAGE+'&per='+PER+'&sort='+encodeURIComponent(SORT)+'&dir='+DIR)
     .then(function(r){return r.json();}).then(function(d){
       if(!d.ok){toast('Could not load catalog',true);return;}
-      DATA=d.items||[];COUNTS=d.counts||{};ISADMIN=!!d.is_admin;renderChips();renderStats();renderRows();renderPager(d);refreshBulk();
+      DATA=d.items||[];COUNTS=d.counts||{};ISADMIN=!!d.is_admin;renderChips();renderStats();renderRows();renderPager(d);refreshBulk();applySortUI();
     }).catch(function(){toast('Network error',true);});
+}
+function applySortUI(){
+  var hs=document.querySelectorAll('#lhead .sortable');
+  for(var i=0;i<hs.length;i++){var h=hs[i],k=h.getAttribute('data-sort'),ar=h.querySelector('.sar');
+    if(k===SORT){h.classList.add('on');ar.textContent=(DIR==='asc'?' \u25B2':' \u25BC');}else{h.classList.remove('on');ar.textContent='';}}
 }
 function renderPager(d){
   var per=d.per||PER, page=d.page||1, pages=d.pages||1, matched=(d.matched!=null?d.matched:DATA.length);
@@ -353,6 +369,11 @@ function saveField(sku,body){body.sku=sku;return fetch('/api/products',{method:'
 // ---- events ----
 $('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(function(){Q=$('q').value.trim();PAGE=1;load();},300);});
 $('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');PAGE=1;load();});
+$('lhead').addEventListener('click',function(e){
+  var h=e.target.closest('.sortable');if(!h)return;var k=h.getAttribute('data-sort');
+  if(SORT===k){DIR=(DIR==='asc'?'desc':'asc');}else{SORT=k;DIR=(k==='name'?'asc':'desc');}
+  PAGE=1;load();
+});
 function saveBarcode(inp,item,sku,immediate){
   var p=skuData(item);var val=inp.value.trim();
   clearTimeout(inp._t);
