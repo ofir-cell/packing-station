@@ -43,6 +43,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
+from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -7761,6 +7762,17 @@ def customers_page():
         .replace("__NAVBAR__", _navbar("customers"))
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
+@app.route("/customers2")
+@req_role("admin", "cs", "manager")
+def customers2_page():
+    """Redesigned customers screen (opt-in, cycle-138). The live /customers is untouched until this
+    is approved and the nav is switched over."""
+    return (CUSTOMERS2_HTML
+        .replace("__NAME__", esc(session.get("name", "")))
+        .replace("__ISADMIN__", "1" if session.get("role") in ("admin", "manager") else "0")
+        .replace("__NAVBAR__", _navbar("customers"))
+        .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
+
 @app.route("/api/customers/search")
 def api_customers_search():
     """Fuzzy search across buyer_username and buyer_name. Min 2 chars.
@@ -7809,6 +7821,67 @@ def api_customers_search():
     """ % where, params).fetchall()
     c.close()
     return jsonify([dict(r) for r in rows])
+
+@app.route("/api/customers/list")
+def api_customers_list():
+    """Paginated, browseable customer list for the catalog-style screen (cycle-138). Per-customer
+    rollups (shipments, items, revenue, first/last show, flag) + counts for the filter chips.
+    Accepts a staff session (admin/cs/manager) OR a scoped key with customers:read."""
+    org = _read_org_for("customers:read", "admin", "cs", "manager")
+    if not org:
+        return jsonify({"ok": False, "error": "auth required"}), 401
+    q = (request.args.get("q") or "").strip().lower()
+    filt = (request.args.get("filter") or "all").strip().lower()
+    try: page = max(1, int(request.args.get("page") or 1))
+    except Exception: page = 1
+    try: per = min(100, max(10, int(request.args.get("per") or 50)))
+    except Exception: per = 50
+    c = sdb(org)
+    # One row per buyer, with rollups. Revenue is summed from shipment_items (authoritative), joined
+    # per shipment. Flag comes from customer_flags.
+    base = """
+        SELECT s.buyer_username AS username,
+               MAX(s.buyer_name) AS buyer_name,
+               COUNT(DISTINCT s.shipment_id) AS shipments,
+               COALESCE(SUM(s.total_items),0) AS total_items,
+               MAX(s.show_date) AS last_show,
+               MIN(s.show_date) AS first_show,
+               COALESCE(f.flag,'') AS flag
+        FROM shipments s
+        LEFT JOIN customer_flags f ON f.username = s.buyer_username
+        WHERE s.buyer_username != ''
+        GROUP BY s.buyer_username
+    """
+    rows = [dict(r) for r in c.execute(base).fetchall()]
+    # Revenue per buyer (separate pass keeps the group query simple and correct).
+    rev = {}
+    for r in c.execute("""SELECT s.buyer_username u, COALESCE(SUM(i.revenue),0) rev
+                          FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id
+                          WHERE s.buyer_username!='' GROUP BY s.buyer_username""").fetchall():
+        rev[r["u"]] = round(r["rev"] or 0, 2)
+    c.close()
+    for r in rows:
+        r["revenue"] = rev.get(r["username"], 0.0)
+    # chip counts (before search/filter)
+    counts = {"all": len(rows),
+              "repeat": sum(1 for r in rows if (r["shipments"] or 0) > 1),
+              "vip": sum(1 for r in rows if r["flag"] == "vip"),
+              "watch": sum(1 for r in rows if r["flag"] == "watch"),
+              "blocked": sum(1 for r in rows if r["flag"] == "blocked")}
+    # search
+    if len(q) >= 1:
+        rows = [r for r in rows if q in (r["username"] or "").lower() or q in (r["buyer_name"] or "").lower()]
+    # filter
+    if filt == "repeat": rows = [r for r in rows if (r["shipments"] or 0) > 1]
+    elif filt in ("vip", "watch", "blocked"): rows = [r for r in rows if r["flag"] == filt]
+    # sort: most shipments first, then most recent show
+    rows.sort(key=lambda r: ((r["shipments"] or 0), r["last_show"] or ""), reverse=True)
+    total = len(rows)
+    start = (page - 1) * per
+    page_rows = rows[start:start + per]
+    return jsonify({"ok": True, "items": page_rows, "counts": counts,
+                    "total": total, "page": page, "per": per,
+                    "pages": max(1, (total + per - 1) // per)})
 
 _SEARCH_PAGES = [
     # (title, sub, icon, url, keywords, admin_only)
