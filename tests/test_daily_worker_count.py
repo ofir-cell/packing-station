@@ -1,9 +1,10 @@
 """Every packer sees the packages they packed today and every picker the orders they picked today,
 and the number goes up with each one (not on a timer). One number, their own: no rank, no names.
 """
-import csv, io, os, time, uuid
+import csv, io, json, os, shutil, socketserver, subprocess, tempfile, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime as real_datetime
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
 import pytest
 
@@ -168,3 +169,96 @@ def test_pick_screen_shows_today_only_to_floor_staff(appmod):
     assert 'body[data-role="picker"] .stats-row{display:none' not in html
     assert 'body[data-role="picker"] .session-stat:not(.brand)' in html   # session / week stay hidden
     assert "picked today" in html and "recolectados hoy" in html
+
+
+# ── the real pages in a real Chrome (GitHub's runners have it), with a fake camera ───────────
+CHROME = shutil.which("google-chrome") or shutil.which("google-chrome-stable")
+
+DRIVER = """<script>(async function(){
+  var P=new URLSearchParams(location.search),codes=P.get('codes').split(','),out={seen:[]};
+  var wait=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
+  var until=async function(f,what){var t1=Date.now();while(!f()){if(Date.now()-t1>20000)throw new Error('timeout: '+what);await wait(20)}};
+  var box=function(q){var e=document.querySelector(q),r=e.getBoundingClientRect();
+    return {w:r.width,inside:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}};
+  var read=function(q){return [].map.call(document.querySelectorAll(q),function(e){return e.textContent}).join('/')};
+  try{
+    if(P.get('page')==='pack'){
+      await until(function(){return !!sm&&st==='r'&&read('.todayN')!=='—/—'},'station ready');
+      out.start=read('.todayN');out.badge=box('#todayStat');out.end=box('#endBtn');
+      for(var c of codes){startRec(c);await until(function(){return st==='c'},'recording');await wait(1200);finishBox();
+        await until(function(){return st==='d'||st==='e'},'saved');out.seen.push(st+':'+read('.todayN'));
+        await until(function(){return st==='r'},'ready again')}
+    }else{
+      await until(function(){return document.getElementById('scanView').classList.contains('on')},'scan screen');await wait(500);
+      out.start=read('#todayCount');out.badge=box('.session-stat.brand');
+      out.hidden=[box('#sessionCount').w,box('#weekCount').w];
+      for(var c of codes){currentDetail=c;currentItems=[];completePick();
+        await until(function(){return currentDetail===null},'order done');out.seen.push(read('#todayCount'))}
+    }
+  }catch(e){out.error=String(e)}
+  await fetch('/__result',{method:'POST',body:JSON.stringify(out)});
+})()</script>"""
+
+
+class _Srv(socketserver.ThreadingMixIn, WSGIServer):
+    daemon_threads = True
+
+
+class _Quiet(WSGIRequestHandler):
+    def log_message(self, *a): pass
+
+
+def _in_chrome(A, page, role, codes, size):
+    """Open the page as a floor worker, do the work, return what the screen showed."""
+    name, result = _name(), []
+    with A.update_json(A.USERS_FILE) as users:
+        users[name.lower()] = {"password": "x", "role": role, "name": name, "org": A.DEFAULT_ORG}
+    target = {"pack": "/?force=pack&", "pick": "/pick?show=DC%20live&"}[page] + "page=%s&codes=%s" % (page, ",".join(codes))
+
+    def app(env, start):
+        if env["PATH_INFO"] == "/__go":
+            cookie = A.app.session_interface.get_signing_serializer(A.app).dumps(
+                dict(user=name.lower(), name=name, role=role, roles=[role], org=A.DEFAULT_ORG, station="S1", station_name="Station 1"))
+            start("302 Found", [("Location", target), ("Set-Cookie", "%s=%s; Path=/" % (A.app.config["SESSION_COOKIE_NAME"], cookie))])
+            return [b""]
+        if env["PATH_INFO"] == "/__result":
+            result.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"]))))
+            start("200 OK", []); return [b""]
+        if "codes=" not in env.get("QUERY_STRING", ""):
+            return A.app(env, start)
+        head = {}
+        body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", DRIVER.encode() + b"</body>", 1)
+        start(head["s"], [(k, v) for k, v in head["h"] if k.lower() != "content-length"] + [("Content-Length", str(len(body)))])
+        return [body]
+
+    srv = _Srv(("127.0.0.1", 0), _Quiet); srv.set_app(app)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    prof = tempfile.mkdtemp(prefix="chr-")
+    p = subprocess.Popen([CHROME, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--mute-audio",
+                          "--window-size=%d,%d" % size, "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+                          "--user-data-dir=" + prof, "http://localhost:%d/__go" % srv.server_port],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        t1 = time.time()
+        while not result and time.time() - t1 < 90: time.sleep(.1)
+    finally:
+        p.terminate(); p.wait(15); srv.shutdown(); shutil.rmtree(prof, ignore_errors=True)
+    assert result, "the page never answered"
+    assert not result[0].get("error"), result[0]
+    return result[0]
+
+
+@pytest.mark.skipif(not CHROME, reason="needs Google Chrome")
+def test_pack_station_number_goes_up_with_each_box(appmod):
+    r = _in_chrome(appmod, "pack", "worker", [_order(appmod)[1] for _ in range(3)], (1366, 768))
+    assert r["start"] == "0/0"
+    assert r["seen"] == ["d:1/1", "d:2/2", "d:3/3"]        # already new while the screen still says "Saved!"
+    assert r["badge"]["w"] > 0 and r["badge"]["inside"] and r["end"]["inside"], r
+
+
+@pytest.mark.skipif(not CHROME, reason="needs Google Chrome")
+def test_pick_ipad_number_goes_up_with_each_order(appmod):
+    r = _in_chrome(appmod, "pick", "picker", [_order(appmod)[0] for _ in range(3)], (1024, 768))
+    assert r["start"] == "0" and r["seen"] == ["1", "2", "3"]
+    assert r["badge"]["w"] > 0 and r["badge"]["inside"], r      # on screen without scrolling
+    assert r["hidden"] == [0, 0]                                # session / week stay hidden
