@@ -152,8 +152,8 @@ def test_approval_needs_this_workspaces_admin_with_2fa(on):
     for b in (_admin(on, role="cs"), _admin(on, role="manager"), _admin(on, twofa=False), _admin(on, "other-co")):
         for r in (b.get("/oauth/mcp/authorize", query_string=p),
                   b.post("/oauth/mcp/authorize", data=dict(p, _csrf="tok", decision="allow"))):
-            # refused here, or held by the app's own "set up 2FA first" screen; never sent on to Claude
-            assert r.status_code == 403 or (r.status_code == 302 and r.headers["Location"].startswith("/me?setup2fa"))
+            # refused here, or held earlier by the app's own gates (set up 2FA, billing); never sent on to Claude
+            assert r.status_code == 403 or r.headers["Location"] in ("/me?setup2fa=1", "/billing")
     b = _admin(on)
     page = b.get("/oauth/mcp/authorize", query_string=dict(p, state='"><script>x</script>')).get_data(as_text=True)
     assert "claude.ai" in page and "<script>x</script>" not in page
