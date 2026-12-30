@@ -4,7 +4,7 @@
 Production web app for packing video recording & lookup.
 """
 import os,csv,json,hashlib,hmac,base64,secrets,time,threading,re,sys,sqlite3,fcntl,io
-from datetime import datetime,timedelta
+from datetime import datetime,timedelta,timezone
 from functools import wraps
 from contextlib import contextmanager
 from flask import Flask,request,jsonify,send_file,redirect,session,Response,has_request_context,g
@@ -4716,6 +4716,27 @@ def _filter_by_window(rows, window='month'):
         return [r for r in rows if r.get('date','').startswith(prefix)]
     return rows
 
+def _today_start_utc():
+    """Local midnight (the server's TZ, New York in production) as the UTC text SQLite's
+    CURRENT_TIMESTAMP writes. Comparing the stored UTC date with the local date instead makes
+    a daily count freeze at 7-8 PM and start the next morning with last evening's work."""
+    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S')
+
+def _packed_today(name):
+    """Packages this worker packed since local midnight. A package filmed twice by the same
+    worker is one package. Runs after every box, so only today's log lines are parsed."""
+    today = datetime.now().strftime('%Y-%m-%d')
+    if not os.path.exists(log_file()): return 0
+    with open(log_file()) as f:
+        rows = csv.DictReader((ln for ln in f if today in ln), fieldnames=LOG_FIELDS)
+        return len({r['tracking_number'] for r in rows if r['date'] == today and r['worker'] == name})
+
+def _picked_today(c, name):
+    """Orders this worker finished picking since local midnight."""
+    return c.execute("SELECT COUNT(*) FROM shipments WHERE picked_by=? AND picked_at>=?",
+                     (name, _today_start_utc())).fetchone()[0]
+
 def _aggregate_by_worker(rows):
     """Group rows by worker name. Returns {name: {count, total_dur, avg_dur, days, last_date}}."""
     agg = {}
@@ -4992,15 +5013,9 @@ def index():
 @app.route("/api/pack/mystats")
 @req_role("worker","admin","cs","picker","manager")
 def api_pack_mystats():
-    """The current packer's own stats for today: how many they packed, and their rank
-    among today's packers — WITHOUT exposing any other worker's name or count."""
-    me=session.get("name","Unknown") or "Unknown"
-    agg=_aggregate_by_worker(_filter_by_window(_read_log(),'today'))
-    mine=int(agg.get(me,{}).get('count',0))
-    total=len(agg)                                   # distinct packers active today
-    ahead=sum(1 for v in agg.values() if int(v.get('count',0))>mine)  # strictly ahead
-    rank=(ahead+1) if mine>0 else None               # standard competition ranking
-    return jsonify({"ok":True,"count":mine,"rank":rank,"total":total})
+    """How many packages the signed-in worker packed today. Their own number only: no rank and
+    nobody else's name or count."""
+    return jsonify({"ok":True,"count":_packed_today(session.get("name","Unknown"))})
 
 def _presence_ping(name, kind, station=None):
     """Record a live heartbeat from a pack/pick station so the manager dashboard can
@@ -5796,7 +5811,11 @@ def api_upload():
             g.commit(); g.close()
     except Exception as e:
         print("giveaway filmed-status update failed for", trk, ":", e, flush=True)
-    return jsonify({"ok":True,"pack":pack_res})
+    # The packer's new daily total rides back on the same response, so the screen goes up with the box.
+    today_n=None
+    try: today_n=_packed_today(wrk)
+    except Exception as e: print("daily pack count failed for", wrk, ":", e, flush=True)
+    return jsonify({"ok":True,"pack":pack_res,"today":today_n})
 
 @app.route("/api/backfill-packed-status", methods=["POST"])
 @req_role("admin")
@@ -6150,8 +6169,8 @@ def analytics_page():
 # ══════════════════════════════════════════════════════════
 
 def _hide_worker_stats():
-    """cycle-109: hide personal pack-count displays (counter, rank, leaderboard, 'your numbers')
-    from floor staff so they just pack without watching the number. Managers/CS/admin still see
+    """cycle-109: hide rank, leaderboard and 'your numbers' from floor staff. (Their own count for
+    today is back on the pack and pick screens, at Ofir's request of Dec 30 2026.) Managers/CS/admin still see
     everything. True only for a pure worker/picker with no manager-level role."""
     roles = set(session.get("roles") or [session.get("role", "")])
     if roles & {"admin", "manager", "cs", "superadmin"}: return False
@@ -8733,10 +8752,8 @@ def api_pick_my_stats():
     """Personal picking counters for today + this week. Drives the encouragement
     card on the iPad scan view ('You've picked X orders today')."""
     user = session.get("name", "")
-    today = datetime.now().strftime("%Y-%m-%d")
     c = sdb()
-    today_n = c.execute("""SELECT COUNT(*) FROM shipments
-                           WHERE picked_by=? AND substr(picked_at,1,10)=?""", (user, today)).fetchone()[0]
+    today_n = _picked_today(c, user)
     week_n = c.execute("""SELECT COUNT(*) FROM shipments
                           WHERE picked_by=? AND picked_at >= date('now','-7 days')""", (user,)).fetchone()[0]
     # Last pick time
@@ -8882,8 +8899,10 @@ def api_pick_complete(sid):
     c.execute("""UPDATE shipments SET pick_started_by=?, pick_started_at=CURRENT_TIMESTAMP
                  WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""", (user, sid))
     _oev(c, sid, "picked", "pick completed", actor=user)
-    c.commit(); c.close()
-    return jsonify({"ok": True})
+    c.commit()
+    today_n = _picked_today(c, user)
+    c.close()
+    return jsonify({"ok": True, "today": today_n})
 
 
 # ══════════════════════════════════════════════════════════
