@@ -150,8 +150,10 @@ def test_approval_needs_this_workspaces_admin_with_2fa(on):
     r = anon.get("/oauth/mcp/authorize", query_string=p)
     assert r.status_code == 200 and "Sign in first" in r.get_data(as_text=True)
     for b in (_admin(on, role="cs"), _admin(on, role="manager"), _admin(on, twofa=False), _admin(on, "other-co")):
-        assert b.get("/oauth/mcp/authorize", query_string=p).status_code == 403
-        assert b.post("/oauth/mcp/authorize", data=dict(p, _csrf="tok", decision="allow")).status_code == 403
+        for r in (b.get("/oauth/mcp/authorize", query_string=p),
+                  b.post("/oauth/mcp/authorize", data=dict(p, _csrf="tok", decision="allow"))):
+            # refused here, or held by the app's own "set up 2FA first" screen; never sent on to Claude
+            assert r.status_code == 403 or (r.status_code == 302 and r.headers["Location"].startswith("/me?setup2fa"))
     b = _admin(on)
     page = b.get("/oauth/mcp/authorize", query_string=dict(p, state='"><script>x</script>')).get_data(as_text=True)
     assert "claude.ai" in page and "<script>x</script>" not in page
@@ -273,3 +275,25 @@ def test_other_post_routes_still_need_csrf(on):
     b = _admin(on)
     assert b.post("/api/tiktok/pause", json={}).status_code == 403
     assert b.post("/oauth/mcp/authorize", data={}).status_code == 403
+
+
+# ── the optional Shopify store ───────────────────────────────────────────────────
+def test_shopify_tools_show_only_in_the_workspace_they_were_set_for(on, monkeypatch):
+    org = on.DEFAULT_ORG
+    c = on.pdb()
+    c.execute("INSERT OR IGNORE INTO organizations(org_id,company_name,sub_status) VALUES('other-co','Other Co','active')")
+    c.commit(); c.close()
+    _, anon, p, t = _connect(on)
+    _, anon2, _, t2 = _connect(on, "other-co")
+    names = lambda c, o, tok: {x["name"] for x in _rpc(c, o, tok, "tools/list").get_json()["result"]["tools"]}
+    assert not any("shopify" in n for n in names(anon, org, t["access_token"]))
+    assert "error" in _rpc(anon, org, t["access_token"], "tools/call", {"name": "get_shopify_sales"}).get_json()
+    for k, v in (("ORG", org), ("STORE", "demo-store"), ("CLIENT_ID", "cid"), ("CLIENT_SECRET", "s3cret")):
+        monkeypatch.setenv("MCP_SHOPIFY_" + k, v)
+    assert "get_shopify_sales" in names(anon, org, t["access_token"])
+    assert not any("shopify" in n for n in names(anon2, "other-co", t2["access_token"]))
+    assert "error" in _rpc(anon2, "other-co", t2["access_token"], "tools/call", {"name": "get_shopify_sales"}).get_json()
+    monkeypatch.setattr(sys.modules["mcp_connector.shopify"], "_send", lambda *a: (400, {"error": "app_not_installed"}))
+    res = _rpc(anon, org, t["access_token"], "tools/call", {"name": "get_shopify_sales", "arguments": {}}).get_json()["result"]
+    assert res["isError"] and "not installed" in res["content"][0]["text"]
+    assert "Shopify" in _admin(on).get("/oauth/mcp/authorize", query_string=p).get_data(as_text=True)

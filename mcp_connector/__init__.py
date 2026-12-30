@@ -8,6 +8,7 @@ Off unless the deployment says otherwise:
   MCP_PUBLIC_URL  the site's address, https://www.getwhatnot.com by default. Requests on any
                   other host are 404, because tokens are tied to this address.
   MCP_BUSINESSES  which shops / live names belong to which business (see core.Businesses).
+  MCP_SHOPIFY_*   optional: one Shopify store for one workspace, also read only (see shopify.py).
 
 Access: a workspace ADMIN signs in to the app as usual (password + 2FA) and approves once.
 Every call re-checks that person, the workspace and its subscription. One address per
@@ -25,7 +26,7 @@ from urllib.parse import urlencode, urlparse
 
 from flask import Blueprint, Response, jsonify, redirect, request, session
 
-from . import core
+from . import core, shopify
 from .oauth import SCOPE, OAuthError, Server
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -161,13 +162,15 @@ def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_
             r = page("Connect to Claude",
                      "<h1>Let %s read %s?</h1><p>It will be able to look up, but never change:</p><ul>"
                      "<li>Lives, sales, orders and cancellations</li><li>Picking and packing progress, and who packed</li>"
-                     "<li>Links to packing videos, which still need a sign-in here</li></ul>"
+                     "<li>Links to packing videos, which still need a sign-in here</li>%s</ul>"
                      "<p>It never sees buyers' names, usernames or addresses.</p>"
                      "<p class=muted>The approval goes to <b>%s</b>. Signed in as %s. You can disconnect any time at "
                      "/admin/claude-connector.</p><form method=post action=/oauth/mcp/authorize>%s"
                      "<input type=hidden name=_csrf value=\"%s\"><button class=go name=decision value=allow>Allow</button> "
                      "<button name=decision value=deny>Cancel</button></form>"
-                     % (escape(client), escape(org_name(org)), escape(urlparse(p["redirect_uri"]).netloc),
+                     % (escape(client), escape(org_name(org)),
+                        "<li>Orders, products and stock of its Shopify store</li>" if shopify.configured(org) else "",
+                        escape(urlparse(p["redirect_uri"]).netloc),
                         escape(str(session["user"])), hidden, escape(tok)))
             if not request.cookies.get(csrf_cookie):
                 r.set_cookie(csrf_cookie, tok, max_age=7 * 86400, secure=True, httponly=False, samesite="Lax")
@@ -239,15 +242,17 @@ def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_
             return Response("", 202)
         if not isinstance(params, dict):
             return rpc(id_, error={"code": -32602, "message": "params must be an object"})
+        store = shopify.configured(org)
         if method == "initialize":
             asked = params.get("protocolVersion")
             return rpc(id_, {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
-                             "capabilities": {"tools": {}}, "instructions": core.INSTRUCTIONS,
+                             "capabilities": {"tools": {}},
+                             "instructions": core.INSTRUCTIONS + (shopify.INSTRUCTIONS if store else ""),
                              "serverInfo": {"name": "live-ops-hub", "title": org_name(org), "version": "1.0.0"}})
         if method == "ping":
             return rpc(id_, {})
         if method == "tools/list":
-            return rpc(id_, {"tools": core.TOOLS})
+            return rpc(id_, {"tools": core.TOOLS + (shopify.TOOLS if store else [])})
         if method != "tools/call":
             return rpc(id_, error={"code": -32601, "message": "Method not found"})
 
@@ -258,8 +263,11 @@ def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_
             return answer("Too many questions this hour. Try again later.", True)
         name = params.get("name")
         try:
-            with reader(org) as rd:
-                out = core.call_tool(rd, name, params.get("arguments"))
+            if store and isinstance(name, str) and name in shopify.NAMES:
+                out = shopify.call_tool(shopify.Store(store), name, params.get("arguments"))
+            else:
+                with reader(org) as rd:
+                    out = core.call_tool(rd, name, params.get("arguments"))
         except KeyError:
             return rpc(id_, error={"code": -32602, "message": "Unknown tool"})
         except core.ToolError as e:

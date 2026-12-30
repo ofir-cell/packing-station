@@ -25,6 +25,28 @@ the app, because the data is SQLite on this service's volume. It only reads.
 In Claude: Settings > Connectors > Add custom connector, address `<MCP_PUBLIC_URL>/mcp/<org>`, then
 sign in as that workspace's admin (2FA must be on) and press Allow. One address per workspace.
 
+## Optional: one Shopify store, read only (`shopify.py`)
+
+Adds `get_shopify_sales`, `list_shopify_orders_to_ship`, `find_shopify_order` and `get_shopify_stock`. Off, and not
+even listed to Claude, until all four are set:
+
+| Variable | Meaning |
+|---|---|
+| `MCP_SHOPIFY_ORG` | the one workspace the store belongs to. No other workspace sees it |
+| `MCP_SHOPIFY_STORE` | `<name>.myshopify.com` |
+| `MCP_SHOPIFY_CLIENT_ID`, `MCP_SHOPIFY_CLIENT_SECRET` | from the app below. Set in Railway only |
+
+The store's owner makes the app once, at dev.shopify.com/dashboard, in the store's own organization:
+
+1. Create app > Start from Dev Dashboard. In Versions pick the scopes `read_orders`, `read_all_orders`,
+   `read_products`, `read_inventory` (nothing with `write_`: such an app is refused), then Release.
+2. Settings > Access requests > Protected customer data access > Manage: customer data only, without
+   name, email, phone or address. Needed since Dec 10, 2026 to read orders at all; granted at once.
+3. Install the app on the store, then copy Client ID and Client secret from Settings into Railway.
+
+Only fixed queries are sent, only to that store's address, never following a redirect. They never ask for the customer,
+address, note or tags. 8 s per request, 20 s per question, up to 1,000 orders per sales answer (it says when cut).
+
 **Off again:** `/admin/claude-connector` disconnects one connection; emptying `MCP_ORGS` stops all.
 
 ## Safety, and where it lives
