@@ -4234,6 +4234,10 @@ def _csrf_protect():
         return
     if request.path in _CSRF_EXEMPT:
         return
+    # Claude connector: called by Claude's servers with a bearer token (or a one-time code), never
+    # a cookie. Its approval screen (/oauth/mcp/authorize) is NOT here and keeps the CSRF check.
+    if request.path.startswith(_MCP_CSRF_EXEMPT):
+        return
     # The Returns AI API authenticates with a bearer key, not an ambient cookie, so CSRF (which
     # only guards cookie-ridden requests) doesn't apply. Bypass it ONLY for a valid key.
     if request.path.startswith("/api/returns"):
@@ -24927,6 +24931,25 @@ from mobile import init_mobile
 from templates import _brand_style as _mobile_brand_style
 init_mobile(app, req_role=req_role, sdb=sdb, esc=esc, brand_style=_mobile_brand_style,
             staging_banner=_staging_banner, heartbeat_js=_heartbeat_js)
+
+# ══════════════════════════════════════════════════════════
+# CLAUDE CONNECTOR (/mcp/<org>) — read-only answers for the owner inside Claude, in mcp_connector/.
+# Does nothing (404) until MCP_ORGS names a workspace. See mcp_connector/README.md.
+# ══════════════════════════════════════════════════════════
+from mcp_connector import init_mcp, CSRF_EXEMPT_PREFIXES as _MCP_CSRF_EXEMPT
+
+def _mcp_user(username):
+    u=(ldj(USERS_FILE) if os.path.exists(USERS_FILE) else {}).get(username)
+    return dict(u, org=u.get("org") or DEFAULT_ORG) if isinstance(u,dict) else None
+
+init_mcp(app, pdb=pdb, secret_key=SECRET_KEY, get_user=_mcp_user, user_roles=_effective_roles,
+         # a changed password, 2FA secret or "sign out trusted devices" ends the connection too
+         user_binding=lambda u: hashlib.sha256((_trusted_binding(u)+"|"+(u.get("password") or "")).encode()).hexdigest(),
+         needs_2fa=lambda u: _twofa_required(u) and not u.get("twofa_enabled"),
+         org_access=org_access, org_name=lambda o: org_get(o).get("company_name") or o,
+         session_roles=session_roles, is_super=is_super, rate_ok=_rate_ok, audit=plog, autosync=_tt_autosync_on,
+         paths=lambda o: {"shipments": shipments_db_path(o), "platform": PLATFORM_DB, "packing_log": log_file(o)},
+         csrf_cookie=CSRF_COOKIE, retention_days=RETENTION_DAYS)
 
 if __name__=="__main__":
     print("="*50)
