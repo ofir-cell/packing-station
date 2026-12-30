@@ -9,7 +9,13 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 import pytest
 
 
+def _user(appmod, name, role):
+    with appmod.update_json(appmod.USERS_FILE) as users:
+        users[name] = {"password": "x", "role": role, "name": name, "org": appmod.DEFAULT_ORG}
+
+
 def _login(appmod, name, role="worker"):
+    _user(appmod, name, role)
     c = appmod.app.test_client()
     with c.session_transaction() as s:
         s.clear()
@@ -21,7 +27,7 @@ def _login(appmod, name, role="worker"):
 H = {"X-CSRF-Token": "tok"}
 
 
-def _name(): return "W" + uuid.uuid4().hex[:8]
+def _name(): return "w" + uuid.uuid4().hex[:8]
 def _trk(): return "9400" + uuid.uuid4().hex[:12]
 
 
@@ -175,14 +181,14 @@ def test_pick_screen_shows_today_only_to_floor_staff(appmod):
 CHROME = shutil.which("google-chrome") or shutil.which("google-chrome-stable")
 
 DRIVER = """<script>(async function(){
-  var P=new URLSearchParams(location.search),codes=P.get('codes').split(','),out={seen:[]};
+  var page='__PAGE__',codes='__CODES__'.split(','),out={seen:[]};
   var wait=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
   var until=async function(f,what){var t1=Date.now();while(!f()){if(Date.now()-t1>20000)throw new Error('timeout: '+what);await wait(20)}};
   var box=function(q){var e=document.querySelector(q),r=e.getBoundingClientRect();
     return {w:r.width,inside:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight}};
   var read=function(q){return [].map.call(document.querySelectorAll(q),function(e){return e.textContent}).join('/')};
   try{
-    if(P.get('page')==='pack'){
+    if(page==='pack'){
       await until(function(){return !!sm&&st==='r'&&read('.todayN')!=='—/—'},'station ready');
       out.start=read('.todayN');out.badge=box('#todayStat');out.end=box('#endBtn');
       for(var c of codes){startRec(c);await until(function(){return st==='c'},'recording');await wait(1200);finishBox();
@@ -195,7 +201,7 @@ DRIVER = """<script>(async function(){
       for(var c of codes){currentDetail=c;currentItems=[];completePick();
         await until(function(){return currentDetail===null},'order done');out.seen.push(read('#todayCount'))}
     }
-  }catch(e){out.error=String(e)}
+  }catch(e){out.error=String(e)+' at '+location.href}
   await fetch('/__result',{method:'POST',body:JSON.stringify(out)});
 })()</script>"""
 
@@ -211,23 +217,23 @@ class _Quiet(WSGIRequestHandler):
 def _in_chrome(A, page, role, codes, size):
     """Open the page as a floor worker, do the work, return what the screen showed."""
     name, result = _name(), []
-    with A.update_json(A.USERS_FILE) as users:
-        users[name.lower()] = {"password": "x", "role": role, "name": name, "org": A.DEFAULT_ORG}
-    target = {"pack": "/?force=pack&", "pick": "/pick?show=DC%20live&"}[page] + "page=%s&codes=%s" % (page, ",".join(codes))
+    _user(A, name, role)
+    target = {"pack": "/?force=pack&drive=1", "pick": "/pick?show=DC%20live&drive=1"}[page]
+    driver = DRIVER.replace("__PAGE__", page).replace("__CODES__", ",".join(codes)).encode()
 
     def app(env, start):
         if env["PATH_INFO"] == "/__go":
             cookie = A.app.session_interface.get_signing_serializer(A.app).dumps(
-                dict(user=name.lower(), name=name, role=role, roles=[role], org=A.DEFAULT_ORG, station="S1", station_name="Station 1"))
+                dict(user=name, name=name, role=role, roles=[role], org=A.DEFAULT_ORG, station="S1", station_name="Station 1"))
             start("302 Found", [("Location", target), ("Set-Cookie", "%s=%s; Path=/" % (A.app.config["SESSION_COOKIE_NAME"], cookie))])
             return [b""]
         if env["PATH_INFO"] == "/__result":
             result.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"]))))
             start("200 OK", []); return [b""]
-        if "codes=" not in env.get("QUERY_STRING", ""):
+        if "drive=1" not in env.get("QUERY_STRING", ""):
             return A.app(env, start)
         head = {}
-        body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", DRIVER.encode() + b"</body>", 1)
+        body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", driver + b"</body>", 1)
         start(head["s"], [(k, v) for k, v in head["h"] if k.lower() != "content-length"] + [("Content-Length", str(len(body)))])
         return [body]
 
