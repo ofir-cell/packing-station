@@ -119,6 +119,10 @@ def test_lighter_boxes_are_reported():
 # ── the server: who may see it, and that it reads this company's log ──
 
 def _as(client, appmod, role, extra=()):
+    # A real user record: the server re-reads the role from it on every request.
+    with appmod.update_json(appmod.USERS_FILE) as users:
+        users["u-" + role] = {"password": "x", "role": role, "name": "U " + role,
+                              "extra_roles": list(extra), "org": appmod.DEFAULT_ORG}
     with client.session_transaction() as s:
         s.clear()
         s.update(user="u-" + role, name="U " + role, role=role, roles=[role, *extra], org=appmod.DEFAULT_ORG)

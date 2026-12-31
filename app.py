@@ -13392,7 +13392,8 @@ def api_pack_pace():
     rows=[]
     if os.path.exists(log_file()):
         with open(log_file()) as f:
-            rows=[r for r in csv.DictReader(f) if lo<=(r.get("date") or "")<=hi]
+            # Named columns, so a log without its header line still reads; the header itself is no date.
+            rows=[r for r in csv.DictReader(f,fieldnames=LOG_FIELDS) if lo<=(r.get("date") or "")<=hi]
     items=_items_by_tracking(sorted({(r.get("tracking_number") or "").strip() for r in rows}))
     d=pack_pace.report(rows,since,until,days,(request.args.get("worker") or "").strip(),items)
     d["ok"]=True
