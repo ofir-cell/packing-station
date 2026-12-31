@@ -47,6 +47,8 @@ from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen 
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
 from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new route, opt-in)
 from templates_purchasing2 import PURCHASING2_HTML  # redesigned purchasing screen (new route, opt-in)
+from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before vs after a change (admin only)
+import pack_pace
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -13345,6 +13347,65 @@ def api_packer_analytics():
 @req_role("admin","cs")
 def packer_analytics_page():
     return PACKER_HTML.replace("__NAME__",esc(session.get("name",""))).replace("__NAVBAR__",_navbar("packer")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
+
+# ── PACKING PACE — boxes per packing hour by clock hour, before vs after a change (admin only) ──
+# Not in PAGES on purpose: a screen listed there can be granted to other roles in the access matrix.
+PACK_PACE_DEFAULT_SINCE="2026-12-30T11:20"   # the packers' daily count went live
+
+def _admin_role_only(f):
+    """Only a user who really holds the admin role. req_role("admin") also lets a Warehouse Manager
+    and access-matrix grants through, and these are numbers about individual packers."""
+    @wraps(f)
+    def d(*a,**k):
+        if "user" not in session: return _auth_fail()
+        if "admin" not in session_roles(): return _role_fail()
+        return f(*a,**k)
+    return d
+
+def _items_by_tracking(codes):
+    """tracking number -> products in the box, for the given numbers only."""
+    out={}; codes=[x for x in codes if x]
+    c=sdb()
+    for i in range(0,len(codes),500):
+        part=codes[i:i+500]
+        for r in c.execute("SELECT tracking_code,SUM(total_items) n FROM shipments WHERE tracking_code IN (%s) GROUP BY tracking_code"
+                           %",".join("?"*len(part)),part).fetchall():
+            if r["n"]: out[r["tracking_code"]]=r["n"]
+    c.close()
+    return out
+
+@app.route("/api/pack-pace")
+@_admin_role_only
+def api_pack_pace():
+    now=datetime.now()
+    try:
+        since=datetime.fromisoformat(request.args.get("since") or PACK_PACE_DEFAULT_SINCE)
+        until=datetime.fromisoformat(request.args.get("until")) if request.args.get("until") else now
+        days=int(request.args.get("days") or 14)
+        if since.tzinfo or until.tzinfo: raise ValueError
+    except ValueError:
+        return jsonify({"ok":False,"error":"That date isn't valid."}),400
+    until=min(until,now); days=max(1,min(days,60))
+    if since>=until: return jsonify({"ok":False,"error":"The change has to start before the end date, and not in the future."}),400
+    if until-since>timedelta(days=120): return jsonify({"ok":False,"error":"Choose at most 120 days after the change."}),400
+    lo=pack_pace.window(since,until,days)[0].strftime("%Y-%m-%d"); hi=until.strftime("%Y-%m-%d")
+    rows=[]
+    if os.path.exists(log_file()):
+        with open(log_file()) as f:
+            # Named columns, so a log without its header line still reads; the header itself is no date.
+            rows=[r for r in csv.DictReader(f,fieldnames=LOG_FIELDS) if lo<=(r.get("date") or "")<=hi]
+    items=_items_by_tracking(sorted({(r.get("tracking_number") or "").strip() for r in rows}))
+    d=pack_pace.report(rows,since,until,days,(request.args.get("worker") or "").strip(),items)
+    d["ok"]=True
+    return jsonify(d)
+
+@app.route("/admin/pack-pace")
+@_admin_role_only
+def pack_pace_page():
+    since=PACK_PACE_DEFAULT_SINCE
+    if datetime.now()-datetime.fromisoformat(since)>timedelta(days=28):
+        since=(datetime.now()-timedelta(days=7)).strftime("%Y-%m-%dT00:00")
+    return PACK_PACE_HTML.replace("__DEFSINCE__",since).replace("__NAVBAR__",_navbar("packpace")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
 
 # Operations hub: (tab_key, tab_label, [ (icon, title, sublabel, url, admin_only), ... ])
 OPS_GROUPS = [

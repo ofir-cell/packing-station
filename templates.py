@@ -140,6 +140,7 @@ def _navbar(active_page=""):
           ])),
           ("Analytics", "📊", _vis([
             ("packer", "/admin/packer-analytics", "Warehouse Analytics") if _allowed("packer") else None,
+            ("packpace", "/admin/pack-pace", "Packing Pace") if has("admin") else None,   # never grantable
             ("hosts", "/admin/hosts", "Host Analytics") if _allowed("hosts") else None,
             ("profit", "/admin/profit", "Profit") if _allowed("profit") else None,
             ("geo", "/admin/geo-analytics", "Geography") if _allowed("geo") else None,
