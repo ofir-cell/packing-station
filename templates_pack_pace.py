@@ -20,9 +20,9 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:#f6f5f2
 .pp .filters{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
 .pp .filters>div{min-width:0}
 .pp label{display:block;font-size:12px;font-weight:700;color:var(--t2);margin-bottom:5px}
-.pp select,.pp input{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;color:var(--ink);background:#fff;max-width:100%;min-height:42px}
+.pp select,.pp input{border:1px solid var(--line);border-radius:10px;padding:10px 12px;font:inherit;color:var(--ink);background:#fff;max-width:100%;height:44px}
 .pp select:focus,.pp input:focus,.pp button:focus-visible{outline:3px solid #d9d4ff;border-color:var(--bar-a)}
-.pp .btn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 14px;font:inherit;font-weight:700;color:var(--ink);cursor:pointer;min-height:42px}
+.pp .btn{border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px 14px;font:inherit;font-weight:700;color:var(--ink);cursor:pointer;height:44px}
 .pp .verdict{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
 .pp .big{font-size:44px;font-weight:800;letter-spacing:-.03em;line-height:1.1;white-space:nowrap}
 .pp .vt{flex:1 1 320px;min-width:0}.pp .vt b{font-size:17px;font-weight:800;display:block}
@@ -52,6 +52,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:#f6f5f2
 .pp .empty{padding:26px 0;color:var(--t2);text-align:center}
 .ppTip{position:fixed;z-index:500;background:#1f2430;color:#fff;border-radius:10px;padding:9px 12px;font-size:12.5px;line-height:1.55;pointer-events:none;display:none;max-width:260px}
 @media(max-width:820px){.pp{padding:16px 14px 50px}.pp .stats{grid-template-columns:1fr 1fr}.pp .big{font-size:36px}.pp .filters>div{flex:1 1 150px}.pp .filters select,.pp .filters input{width:100%}}
+@media(max-width:480px){.pp .filters>div:nth-child(-n+2){flex-basis:100%}}
 </style></head><body>
 __NAVBAR__
 <div class="pp">
@@ -75,7 +76,7 @@ function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return '&#'+c.charCodeAt(0)+';';});}
 function hr(h){return (h%12||12)+(h<12?' AM':' PM');}
 function num(v,d){return v==null?'–':Number(v).toLocaleString('en-US',{maximumFractionDigits:d==null?1:d});}
-function dur(s){if(s==null)return '–';s=Math.round(s);return s<60?s+' sec':Math.floor(s/60)+' min '+(s%60)+' sec';}
+function dur(s){if(s==null)return '–';s=Math.round(s);return Math.floor(s/60)+':'+('0'+s%60).slice(-2);}
 function pct(v){return v==null?'–':(v>0?'+':v<0?'−':'')+Math.abs(v).toFixed(Math.abs(v)<10?1:0)+'%';}
 function cls(v){return v==null||Math.abs(v)<0.05?'flat':v>0?'up':'down';}
 function chg(v){return '<span class="chg '+cls(v)+'">'+(v==null?'–':(v>0.05?'▲ ':v<-0.05?'▼ ':'')+pct(v))+'</span>';}
@@ -120,7 +121,7 @@ function render(d){
   if(!b.boxes&&!a.boxes){fail('No packing was recorded in these dates.');return;}
   var h=verdict(d)+'<div class="stats">'+
     stat('Boxes per packing hour',num(b.pace)+' → '+num(a.pace),'all hours together')+
-    stat('Time per box',dur(b.sec_per_box)+' → '+dur(a.sec_per_box),'breaks over 10 min left out')+
+    stat('Minutes per box',dur(b.sec_per_box)+' → '+dur(a.sec_per_box),'breaks over 10 min left out')+
     (d.worker?stat('Packing hours',num(b.hours)+' → '+num(a.hours),days(b.days)+' → '+days(a.days))
              :stat('Same packers',chg(d.same_packers),'each against their own pace'))+
     stat('Boxes',num(b.boxes,0)+' → '+num(a.boxes,0),days(b.days)+' → '+days(a.days)+(d.worker?'':', '+b.packers+' → '+a.packers+' packers'))+'</div>';
@@ -129,7 +130,7 @@ function render(d){
     chart(d.hours)+'<details><summary>Show the numbers</summary><div class="scroll"><table><thead><tr><th>Hour</th><th>Before</th><th>After</th><th>Change</th><th>Boxes before</th><th>Boxes after</th></tr></thead><tbody>'+
     d.hours.map(function(r){return '<tr><td>'+hr(r.hour)+'</td><td>'+num(r.before_pace)+'</td><td>'+num(r.after_pace)+'</td><td>'+chg(r.change)+'</td><td>'+num(r.before_boxes,0)+'</td><td>'+num(r.after_boxes,0)+'</td></tr>';}).join('')+
     '</tbody></table></div></details></div>';
-  h+='<div class="card"><h2>By packer</h2><div class="note">Click a name to see that packer hour by hour. A percent shows once there is an hour of packing on both sides.</div><div class="scroll"><table><thead><tr><th>Packer</th><th>Before</th><th>After</th><th>Change</th><th>Time per box after</th><th>Boxes after</th><th>Packing hours after</th></tr></thead><tbody>'+
+  h+='<div class="card"><h2>By packer</h2><div class="note">Click a name to see that packer hour by hour. A percent shows once there is an hour of packing on both sides.</div><div class="scroll"><table><thead><tr><th>Packer</th><th>Before</th><th>After</th><th>Change</th><th>Minutes per box after</th><th>Boxes after</th><th>Packing hours after</th></tr></thead><tbody>'+
     d.packers.map(function(r){return '<tr><td><button type="button" class="pk" data-n="'+esc(r.name)+'">'+esc(r.name)+'</button></td><td>'+num(r.before_pace)+'</td><td>'+num(r.after_pace)+'</td><td>'+chg(r.change)+'</td><td>'+dur(r.after_pace?3600/r.after_pace:null)+'</td><td>'+num(r.after_boxes,0)+'</td><td>'+num(r.after_hours)+'</td></tr>';}).join('')+
     '</tbody></table></div></div>'+
     '<p class="note">A box is one tracking number per packer per day. Its time runs from the packer’s previous box, so work between two videos counts.</p>';
