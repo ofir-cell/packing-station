@@ -11,6 +11,7 @@ from flask import Flask,request,jsonify,send_file,redirect,session,Response,has_
 from werkzeug.utils import secure_filename
 from markupsafe import escape as _mescape
 import bcrypt
+import product_match
 
 def esc(s):
     """HTML-escape any value for safe interpolation into templates (& < > \" ')."""
@@ -50,7 +51,6 @@ from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new r
 from templates_purchasing2 import PURCHASING2_HTML  # redesigned purchasing screen (new route, opt-in)
 from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before vs after a change (admin only)
 import pack_pace
-import product_match
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
