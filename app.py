@@ -43,6 +43,8 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
 import inventory_value as IV
+import stock_rebuild
+from templates_stock_rebuild import STOCK_CHECK_HTML  # stock worked out from invoices and scans (admin only, read only)
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
@@ -10340,13 +10342,27 @@ def api_inventory_invoices():
     try: return jsonify({"ok":True,"invoices":IV.invoices(c),"waiting":IV.waiting(c)})
     finally: c.close()
 
-@app.route("/api/inventory/past-orders")
+@app.route("/api/inventory/rebuild")
 @_admin_role_only
-def api_inventory_past_orders():
-    """Read only: units that left the warehouse and were never taken off stock. Changes nothing."""
-    c=sdb()
-    try: _kit_ensure(c); return jsonify({"ok":True,**IV.past_orders(c,_part_num)})
-    finally: c.close()
+def api_inventory_rebuild():
+    """Read only: stock worked out again from every invoice and every scan, next to today's stock.
+    The connection is locked for writing while it runs, so this can't change anything."""
+    c=sdb(); t0=time.time()
+    try:
+        c.execute("PRAGMA query_only=ON")
+        d=stock_rebuild.rebuild(c,_part_num,(request.args.get("once") or "").split(","))
+    finally:
+        try: c.execute("PRAGMA query_only=OFF")
+        finally: c.close()
+    # Totals only, no product or show names: enough to see in the server log that the numbers make sense.
+    print("[stock-check] %.1fs %s unknown=%s why=%s"%(time.time()-t0,json.dumps(d["total"]),json.dumps(dict(d["unknown"])),
+          json.dumps({k:sum(n for r in d["rows"] for w,n in r["why"] if w==k) for k in stock_rebuild.WHY})),flush=True)
+    return jsonify({"ok":True,**d})
+
+@app.route("/admin/stock-check")
+@_admin_role_only
+def stock_check_page():
+    return STOCK_CHECK_HTML.replace("__NAVBAR__",_navbar("inventory2")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
 
 @app.route("/api/product/lookup/<code>")
 @req_role("admin","cs","worker","picker")

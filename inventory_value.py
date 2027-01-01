@@ -173,33 +173,3 @@ def invoices(c, limit=60):
         d["lines"].insert(0, {"sku": r["sku"], "name": r["name"] or r["sku"], "variant": r["variant"] or "", "qty": r["qty"],
                               "left": r["left_now"], "archived": bool(r["archived"])})
     return out
-
-
-def past_orders(c, part_of):
-    """Units in boxes that left and were never taken off stock, by reason. Reads only. Shows that
-    were scanned live are counted against their CSV instead, so they are left out."""
-    live = {r[0] for r in c.execute("SELECT DISTINCT import_label FROM live_sales WHERE COALESCE(source,'live')='live'")}
-    named = {(r[0], (r[1] or "").strip(), r[2] or 0) for r in c.execute("SELECT DISTINCT import_label,sticker_sku,part FROM live_sales WHERE source='cleanup_old'")}
-    exact, by = {}, {}
-    for r in c.execute("SELECT import_label,sticker_sku,part,product_sku FROM show_product_map WHERE COALESCE(product_sku,'')<>''"):
-        k = (r[0], (r[1] or "").strip()); exact[k + (r[2],)] = r[3]; by.setdefault(k, set()).add(r[3])
-    kits = {}
-    for r in c.execute("SELECT import_label,sticker_sku,part,component_sku FROM show_kit"):
-        kits.setdefault((r[0], (r[1] or "").strip(), r[2] or 0), set()).add(r[3])
-    out = {k: {"units": 0, "products": set()} for k in ("matched", "bundle_first", "no_product")}
-    for r in c.execute("SELECT s.import_label l, i.sku, i.product_name n, COALESCE(i.quantity,1) q, COALESCE(i.depleted_qty,0) dq, i.depleted_sku d"
-                       " FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id"
-                       " WHERE COALESCE(i.cancelled,0)=0 AND COALESCE(s.import_label,'')<>'' AND s.status IN ('packed','shipped')"
-                       " AND (COALESCE(i.depleted_qty,0)=0 OR i.depleted_sku='**KIT**')"):
-        if r["l"] in live: continue
-        st = (r["sku"] or "").strip(); part = part_of(r["n"] or "") or 0
-        cand = by.get((r["l"], st), ())
-        sku = exact.get((r["l"], st, part)) or (next(iter(cand)) if len(cand) == 1 else "")
-        if sku.startswith("NOBC-") or (r["l"], st, part) in named: continue
-        if r["d"] == "**KIT**" and r["dq"]:
-            if not sku or sku in kits.get((r["l"], st, part), ()): continue
-            k = "bundle_first"
-        else: k = "matched" if sku else "no_product"
-        out[k]["units"] += r["q"]
-        if sku: out[k]["products"].add(sku)
-    return {k: {"units": v["units"], "products": len(v["products"])} for k, v in out.items()}
