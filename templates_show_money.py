@@ -69,7 +69,7 @@ function draw(d){
   else h+=box('Commissions and fees',tt?usd(fees,1):null,tt?sub((O.missing?'Covers '+num(all-O.missing)+' of '+num(all)+' orders':!O.estimated?'Final for all '+plural(all,'order'):O.settled?'Final for '+num(O.settled)+' of '+num(all)+' orders, the rest is TikTok\u2019s estimate':'TikTok\u2019s estimate for all '+plural(all,'order'))+share(fees,L.sales))+f:'');
   var cust=tt?L.cust_ship:S.cust_ship,we=-L.shipping;
   h+='<div class="b"><div class="l">Shipping</div><div class="v'+(!tt||K==='none'?' none">Label cost not known yet':'">'+usd(m.label.cents,1))+'</div>'+
-     (tt&&K!=='all'?sub(K==='none'?'TikTok adds it after delivery':'Labels so far. Still missing for '+plural(m.label.waiting,'order')):'')+
+     (tt&&K!=='all'?sub(K==='none'?'TikTok charges it after delivery':'Labels so far. Still missing for '+plural(m.label.waiting,'order')):'')+
      row('Customers paid',usd(cust))+(K==='all'?we<0?row('Left over for us',usd(-we)):row('We paid',usd(we)):row('We paid','Not known yet'))+'</div>';
   function worth(c,none,n){return none===n?'amount not in the file':usd(c)+(none?', '+num(none)+' without an amount':'');}
   h+=box('Cancellations',num(S.cancelled_orders),sub((S.cancelled_orders?worth(S.cancelled_cents,S.cancelled_no_amount,S.cancelled_orders)+' · ':'')+(S.orders+S.cancelled_orders?(100*S.cancelled_orders/(S.orders+S.cancelled_orders)).toFixed(1).replace('.0','')+'% of paid orders':'No paid orders'))+

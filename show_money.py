@@ -104,7 +104,7 @@ def parse(tx, est=False):
     row["refunds"] = cents(b.get("refund_subtotal_before_discount_amount")) + cents(b.get("seller_discount_refund_amount"))
     row["sales"] = rev - row["refunds"]
     # TikTok's shipping total already holds what the buyer paid, as a plus. Until the parcel is delivered that plus is all
-    # there is: the label is not in it yet. So the label's cost is cust_ship - shipping, and 0 means "not known yet".
+    # there is: the label comes later, in a row of its own. So the label's cost is cust_ship - shipping, and 0 means "not known yet".
     row["shipping"] = cents(tx.get(pre + "shipping_cost_amount"))
     row["cust_ship"] = cents((tx.get("shipping_cost_breakdown") or {}).get("customer_paid_shipping_fee_amount"))
     fees, f = cents(tx.get(pre + "fee_tax_amount")), tx.get("fee_tax_breakdown") or {}
@@ -264,7 +264,8 @@ def tiktok_money(c, label):
     labels = {}
     for r in rows:
         labels[r["order_id"]] = labels.get(r["order_id"], 0) + r["cust_ship"] - r["shipping"]
-    no_label = sum(1 for o in waiting if labels[o] <= 0)      # a settled order without one shared a box with another order
+    # TikTok charges the label in a row of its own, often days after the sale settled, so a settled order can wait for it too
+    no_label = sum(1 for o in done | waiting if labels[o] <= 0)
     label = lines["cust_ship"] - lines["shipping"]
     have = state(c)
     return {"source": "tiktok", "lines": lines, "est_lines": est, "left": sum(r["net"] for r in rows),
@@ -272,7 +273,7 @@ def tiktok_money(c, label):
             "reserve_from": min(back) if back else 0, "reserve_to": max(back) if back else 0,
             "estimate": sum(r["net"] for r in rows if r["est"]),
             "label": {"cents": label, "waiting": no_label,
-                      "known": "all" if _few(no_label, len(done) + len(waiting)) else "some" if label > 0 and no_label < len(waiting) + len(done) else "none"},
+                      "known": "all" if _few(no_label, len(done) + len(waiting)) else "some" if label > 0 and no_label < len(done) + len(waiting) else "none"},
             "partial": not _few(missing, len(sold)),
             "loading": not _few(missing, len(sold)) and any(not have.get("full:" + str(x)) for x in {r["shop"] for r in rows}),
             "orders": {"settled": len(done), "estimated": len(waiting), "missing": missing}}

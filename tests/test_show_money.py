@@ -166,12 +166,13 @@ def test_a_label_tiktok_has_not_charged_yet_is_not_zero(db):
     m = M.tiktok_money(db, "L1")
     assert m["label"] == {"cents": 0, "waiting": 3, "known": "none"} and m["lines"]["cust_ship"] == 1200
     assert M.profit(m, {"cents": 1, "units": 3, "known": 3})["at_most"]
-    tt = TikTok([_st("S1", [_order("O1", ship=-5), _order("O2", ship=4)])], [new("3")])       # 2 went in the box of 1
+    tt = TikTok([_st("S1", [_order("O1", ship=-5), _order("O2", ship=4)])], [new("3")])       # 2 settled, its label is still to come
     M.sync(db, tt, "shop", TS + 6 * M.DAY)
-    assert M.tiktok_money(db, "L1")["label"] == {"cents": 900, "waiting": 1, "known": "some"}
-    tt.statements.append(_st("S2", [_order("O3", ship=-2)])); tt.unsettled = []
+    assert M.tiktok_money(db, "L1")["label"] == {"cents": 900, "waiting": 2, "known": "some"}
+    bare = _order("O2", sale=0, ship=-3, fee=0, aff=0, promo=1, cust=0)
+    tt.statements.append(_st("S2", [_order("O3", ship=-2), bare])); tt.unsettled = []
     M.sync(db, tt, "shop", TS + 7 * M.DAY); m = M.tiktok_money(db, "L1")
-    assert m["label"] == {"cents": 1500, "waiting": 0, "known": "all"} and m["left"] == 30000 - 3600 + 1200 - 1500
+    assert m["label"] == {"cents": 1800, "waiting": 0, "known": "all"} and m["left"] == 30000 - 3600 + 1200 - 1800
 
 
 def test_a_charge_or_refund_alone_does_not_settle_an_order(db):
@@ -602,6 +603,6 @@ def test_a_new_live_says_what_is_not_known_yet(appmod, company):
     try: _chrome("http://localhost:%d/__go?drive=1" % srv.server_port, (1366, 1150), until=lambda: res)
     finally: srv.shutdown()
     t = res[0]["text"]; print(t)
-    assert "Label cost not known yet" in t and "TikTok adds it after delivery" in t and "$159.60" in t
+    assert "Label cost not known yet" in t and "TikTok charges it after delivery" in t and "$159.60" in t
     assert "TikTok\u2019s estimate for all 40 orders" in t and "TikTok commission (3.0%)" in t
     assert "Left before shipping labels" in t and "\u2212$159.60" not in t and "$0.00" not in t.split("Cancellations")[0]
