@@ -32,7 +32,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:#f6f5f2
 .sc .chip.on{background:var(--ink);color:#fff;border-color:var(--ink)}.sc .chip span{opacity:.65;margin-left:5px}
 .sc table{width:100%;border-collapse:collapse}.sc th{font-size:11px;text-transform:uppercase;letter-spacing:.4px;color:var(--t3);text-align:right;padding:12px 10px;font-weight:800}
 .sc td{padding:12px 10px;border-top:1px solid var(--line2);text-align:right;vertical-align:top;font-variant-numeric:tabular-nums}
-.sc th:first-child,.sc td:first-child{text-align:left;padding-left:20px;width:28%}.sc th:last-child,.sc td:last-child{text-align:left;padding-right:20px;width:25%;font-size:12.5px;color:var(--t2)}
+.sc th:first-child,.sc td:first-child{text-align:left;padding-left:20px;width:28%}.sc th:last-child,.sc td:last-child{text-align:left;padding-right:20px;width:25%}.sc td:last-child{font-size:12.5px;color:var(--t2)}
 .sc td .nm{font-weight:700}.sc td .cd{font-size:12px;color:var(--t3);font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere}.sc td .tw{font-size:12px;color:var(--amber)}
 .sc td.calc{font-weight:800;font-size:16px}.sc td .est{color:var(--amber)}.sc td .k{display:none}
 .sc .more{display:block;margin:14px auto}.sc .empty{padding:34px;text-align:center;color:var(--t2)}
@@ -83,7 +83,7 @@ function summary(){
     '<i>=</i><div><div class="l">Calculated</div><div class="v num">'+int(t.calc)+'</div><div class="s">units</div></div></div>';
   h+='<div class="card hist"><h2>'+(t.unknown?t.named_pct+'% of the units that left have a product name':'Every unit that left has a product name')+'</h2><div class="track"><i style="width:'+t.named_pct+'%"></i></div>';
   if(t.unknown){
-    h+='<div class="s"><b class="num">'+int(t.unknown)+'</b> units left and nobody recorded which product they were, so they are still in the calculated number. The real stock is between <b class="num">'+int(t.low)+'</b> and <b class="num">'+int(t.calc)+'</b> units.</div><ul>'+
+    h+='<div class="s"><b class="num">'+int(t.unknown)+'</b> units left and nobody recorded which product they were, so they are still in the calculated number. The real stock is probably between <b class="num">'+int(t.low)+'</b> and <b class="num">'+int(t.calc)+'</b> units.</div><ul>'+
       D.unknown.map(function(u){return '<li><b class="num">'+int(u[1])+'</b> '+UNK[u[0]]+(u[0]==='before'&&t.scans_from?' (from '+day(t.scans_from)+')':'')+'</li>';}).join('')+'</ul>';
   }
   var x=[];if(t.deleted_boxes)x.push('<b>'+int(t.deleted_boxes)+'</b> boxes of deleted shows were recovered from the scan history');

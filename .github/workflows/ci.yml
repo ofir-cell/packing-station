@@ -33,6 +33,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest pytest-timeout
 
+      - name: Together with the two open branches (temporary)
+        run: |
+          git config user.email ci@example.com; git config user.name ci
+          git fetch --unshallow origin || true
+          for b in fix/one-show-per-live feat/show-money; do git fetch origin $b; git merge --no-edit FETCH_HEAD; done
+          ls show_money.py stock_rebuild.py
+
       - name: Tests
         env:
           INV_SHOT_DIR: ${{ runner.temp }}
