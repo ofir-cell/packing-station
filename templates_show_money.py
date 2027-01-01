@@ -25,6 +25,7 @@ SHOW_MONEY_PANEL = r'''<section class="lm" id="lm" aria-live="polite">
 .lm .parts th,.lm .parts td{text-align:right;padding:8px 0 8px 18px;border-top:1px solid var(--line);white-space:nowrap;font-size:13.5px}.lm .parts thead th{border:0;color:var(--t2);font-weight:600;font-size:13px;padding-bottom:4px}
 .lm .parts th:first-child{text-align:left;padding-left:0}
 .lm .where{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:12px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 36px}
+.lm .cost .v{font-size:25px;font-weight:800;letter-spacing:-.02em;line-height:1.2;font-variant-numeric:tabular-nums}.lm .cost .v.none{font-size:15px;letter-spacing:0;color:var(--t2);padding:6px 0 3px}.lm .cost .s{font-size:13px;color:var(--t2)}.lm .cost .bar{margin-top:10px}
 .lm .where h3{font-size:15px;font-weight:800;margin:0 0 4px}
 .lm .strip{display:flex;gap:2px;height:16px;margin:8px 0 8px}.lm .strip i{display:block;border-radius:4px;min-width:3px}
 .lm .k{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:8px;vertical-align:-1px}
@@ -69,7 +70,7 @@ function draw(d){
   else h+=box('Commissions and fees',tt?usd(fees,1):null,tt?sub((O.missing?'Covers '+num(all-O.missing)+' of '+num(all)+' orders':!O.estimated?'Final for all '+plural(all,'order'):O.settled?'Final for '+num(O.settled)+' of '+num(all)+' orders, the rest is TikTok\u2019s estimate':'TikTok\u2019s estimate for all '+plural(all,'order'))+share(fees,L.sales))+f:'');
   var cust=tt?L.cust_ship:S.cust_ship,we=-L.shipping;
   h+='<div class="b"><div class="l">Shipping</div><div class="v'+(!tt||K==='none'?' none">Label cost not known yet':'">'+usd(m.label.cents,1))+'</div>'+
-     (tt&&K!=='all'?sub(K==='none'?'TikTok adds it after delivery':'Labels so far. Still missing for '+plural(m.label.waiting,'order')):'')+
+     (tt&&K!=='all'?sub(K==='none'?'TikTok charges it after delivery':'Labels so far. Still missing for '+plural(m.label.waiting,'order')):'')+
      row('Customers paid',usd(cust))+(K==='all'?we<0?row('Left over for us',usd(-we)):row('We paid',usd(we)):row('We paid','Not known yet'))+'</div>';
   function worth(c,none,n){return none===n?'amount not in the file':usd(c)+(none?', '+num(none)+' without an amount':'');}
   h+=box('Cancellations',num(S.cancelled_orders),sub((S.cancelled_orders?worth(S.cancelled_cents,S.cancelled_no_amount,S.cancelled_orders)+' · ':'')+(S.orders+S.cancelled_orders?(100*S.cancelled_orders/(S.orders+S.cancelled_orders)).toFixed(1).replace('.0','')+'% of paid orders':'No paid orders'))+
@@ -83,6 +84,14 @@ function draw(d){
   h+='<div class="b two"><div class="l">Net working time</div>'+timed('Packing',pa,pa?plural(pa.packers,'packer'):'')+timed('Picking',pk,pk?plural(pk.pickers,'picker'):'')+'</div>';
   if(tt||!wn)h+=box('In TikTok\u2019s reserve',tt&&m.reserve>=0?usd(m.reserve,1):null,tt&&m.reserve>=0?sub(m.reserve>0?(m.reserve_to?'Released '+(day(m.reserve_from)===day(m.reserve_to)?day(m.reserve_to):day(m.reserve_from)+' to '+day(m.reserve_to)):'No release date given')+share(m.reserve,L.sales):m.orders.estimated?'TikTok sets it when orders settle':'Nothing held now'):'');
   h+='</div>';
+  var C=d.cost,X=C.missing,pc=C.units?Math.floor(100*C.known/C.units):0;
+  if(C.units){
+    h+='<div class="where cost"><div><h3>Product cost</h3><div class="v'+(C.known?'">'+usd(C.cents,1):' none">Not known yet')+'</div>'+
+       sub(C.known?(C.known<C.units?'So far':'All units')+(C.sold_cents>0?' · '+Math.round(100*C.cents/C.sold_cents)+'% of what '+(C.known<C.units?'these units':'they')+' sold for':''):'It fills in as the live is picked')+
+       '<div class="bar"><i style="width:'+pc+'%"></i></div>'+sub(num(C.known)+' of '+plural(C.units,'unit')+' have a cost · '+pc+'%')+'</div><div><h3>Units without a cost</h3>'+
+       ([['unpicked','Not picked yet'],['unscanned','Picked without scanning the product'],['photo','Photo taken, product not named yet'],['no_cost','Product has no cost in Inventory'],['wrong','Cost in Inventory is above the retail price']]
+         .map(function(x){return X[x[0]]?row(x[1],num(X[x[0]])):'';}).join('')||'<div class="note">None. Every unit has a cost.</div>')+'</div></div>';
+  }
   if(d.parts.length)h+='<div class="b parts"><div class="l">Parts of this live</div><div class="tw"><table><thead><tr><th>Part</th><th>Sold</th><th>Orders</th><th>Cancelled</th><th>Never paid</th><th>On air</th><th>Length</th></tr></thead><tbody>'+
     d.parts.map(function(p){return '<tr><th scope="row">'+esc(p.name)+'</th><td>'+[usd(p.cents),num(p.orders),num(p.cancelled_orders),num(p.unpaid_orders),p.start?clock(p.start)+' to '+clock(p.end):'\u2013',p.sec?dur(p.sec):'\u2013'].join('</td><td>')+'</td></tr>';}).join('')+'</tbody></table></div></div>';
   if(m){
@@ -91,7 +100,7 @@ function draw(d){
       h+=row('Sales',usd(L.sales))+(L.refunds?row('Refunds',usd(L.refunds)):'')+row('Commissions and fees',usd(-fees))+(L.cust_ship?row('Customers paid for shipping',usd(L.cust_ship)):'')+row('Shipping labels'+(K==='some'?' so far':''),K==='none'?'Not known yet':usd(-m.label.cents))+(L.adjust?row('Other charges and credits',usd(L.adjust)):'');
     }else h+=row('Sales',usd(L.sales))+row('Commission, shipping and giveaways',usd(L.other));
     h+='<div class="r sum"><span>'+(tt&&K!=='all'?'Left before '+(K==='some'?'the other ':'')+'shipping labels':'Left after '+(tt?'TikTok':'Whatnot'))+'</span><b>'+usd(m.left)+'</b></div>';
-    var p=d.profit,C=d.cost;
+    var p=d.profit;
     if(p&&C.known){
       h+=row('Product cost'+(p.missing_units?', for '+num(C.known)+' of '+num(C.units)+' units':''),usd(-C.cents));
       h+='<div class="r sum"><span>'+(p.at_most?'Profit, at most':p.final?'Profit':'Profit so far')+'</span><b>'+usd(p.cents)+'</b></div>';
@@ -121,6 +130,7 @@ function draw(d){
   h+='<details><summary>How this is counted</summary><p>Sold leaves out cancelled orders. An order the buyer never paid for is not a sale and not a cancellation, so it has its own line. TikTok\u2019s fees, shipping and payouts are added up from every order of this live. They are estimates until TikTok settles the order, some days after delivery, and final after that.</p>'+
      '<p>Bank payouts mix several lives. \u201cSent to your bank\u201d is this live\u2019s share of the payouts TikTok marked as paid.</p>'+
      '<p>Net picking and packing time adds up everyone\u2019s working time on this live\u2019s boxes, without breaks longer than 10 minutes. It is the same rule as the Packing Pace screen.</p>'+
+     '<p>Product cost uses the product each sticker was scanned to and its cost from your supplier invoices, averaged when it was bought at different prices. Cancelled units are left out, and a bundle counts all its products. It updates by itself as picking goes on and invoices come in.</p>'+
      '<p>Ads and shop charges that TikTok doesn\u2019t tie to an order belong to no live, so they are not here.</p></details>';
   out.innerHTML=h;
 }

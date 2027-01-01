@@ -52,6 +52,7 @@ from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before v
 import pack_pace
 import live_load
 import live_compare
+import follow   # after loading: stop what TikTok cancels
 import show_money   # one live: sales, fees, reserve, bank, working time (admin only)
 from templates_show_money import SHOW_MONEY_PANEL
 from templates import COMBINE_HTML  # Combine & Labels screen
@@ -21774,7 +21775,8 @@ def _tt_ingest_worker():
             _tt_ingest_pending.discard((org, order_id))
         try:
             if order_id.startswith("R:"): _tt_take_returns(org, shop_id, {"order_ids":[order_id[2:]]})
-            elif _tt_autosync_on() or not _tt_follow_on(org) or _tt_here(org,[order_id]): _tt_ingest_order(org, shop_id, order_id)
+            elif _tt_follow_on(org) and _tt_here(org,[order_id]): _tt_follow_one(org, shop_id, order_id)
+            elif _tt_autosync_on() or not _tt_follow_on(org): _tt_ingest_order(org, shop_id, order_id)
         except Exception as e:
             _tt_log("ingest failed %s: %r"%(order_id, e))
         finally:
@@ -22033,27 +22035,40 @@ def _tt_sweep_once(window_sec=7200):
         except Exception as e:
             _tt_log("sweep failed for %s: %r"%(org,e))
 
-# ── After a live is loaded: follow it at TikTok until it is packed ─────────────────────────────
-# Only orders that are already in a box here are touched. It can't open a show or add an order, and it
-# sends TikTok nothing. Its own switch (TikTok page), apart from TIKTOK_AUTOSYNC; the pause stops it too.
+# ── After a live is loaded: stop what TikTok cancels, until it is packed (see follow.py) ──────
+# Its own switch (TikTok page), apart from TIKTOK_AUTOSYNC; the pause stops it too. It sends TikTok nothing.
 TT_FOLLOW_EVERY=300
 TT_RETURN_VERSIONS=("202309","202602")
 
-def _tt_follow_switch(org, on=None):
+def _tt_follow_ensure(c):
+    c.execute("CREATE TABLE IF NOT EXISTS tiktok_follow(org_id TEXT PRIMARY KEY, on_ INTEGER DEFAULT 0, at INTEGER DEFAULT 0, opened_at INTEGER DEFAULT 0, error TEXT)")
+    have={r[1] for r in c.execute("PRAGMA table_info(tiktok_follow)")}
+    for col,kind in (("only_","TEXT"),("count_asked","INTEGER DEFAULT 0"),("count_tries","INTEGER DEFAULT 0"),("count_state","TEXT"),("count_done","INTEGER DEFAULT 0"),("count_of","INTEGER DEFAULT 0"),("count_at","INTEGER DEFAULT 0"),("count_only","TEXT"),("count_result","TEXT")):
+        if col not in have:
+            try: c.execute("ALTER TABLE tiktok_follow ADD COLUMN %s %s"%(col,kind))
+            except sqlite3.OperationalError as e:
+                if "duplicate" not in str(e).lower(): raise      # another worker added it just now
+
+def _tt_follow_switch(org, on=None, only=None):
+    """only: {"orders": [...]} or {"shows": [...]}, or nothing for every loaded live."""
     c=pdb()
     try:
-        c.execute("CREATE TABLE IF NOT EXISTS tiktok_follow(org_id TEXT PRIMARY KEY, on_ INTEGER DEFAULT 0, at INTEGER DEFAULT 0, opened_at INTEGER DEFAULT 0, error TEXT)")
+        _tt_follow_ensure(c)
         if on is not None:
-            c.execute("INSERT INTO tiktok_follow(org_id,on_) VALUES(?,?) ON CONFLICT(org_id) DO UPDATE SET on_=excluded.on_",(org,1 if on else 0)); c.commit()
-        r=c.execute("SELECT * FROM tiktok_follow WHERE org_id=?",(org,)).fetchone()
-        return dict(r) if r else {"on_":0,"at":0,"opened_at":0,"error":""}
+            c.execute("""INSERT INTO tiktok_follow(org_id,on_,only_) VALUES(?,?,?) ON CONFLICT(org_id) DO UPDATE SET on_=excluded.on_,
+                         only_=CASE WHEN excluded.on_=1 THEN excluded.only_ ELSE only_ END, opened_at=CASE WHEN excluded.on_=1 THEN 0 ELSE opened_at END, error=''""",(org,1 if on else 0,json.dumps(only) if only else ""))
+        c.commit(); r=c.execute("SELECT * FROM tiktok_follow WHERE org_id=?",(org,)).fetchone()
+        d=dict(r) if r else {"on_":0,"at":0,"opened_at":0,"error":""}
+        d["only"]=json.loads(d.pop("only_",None) or "null"); d.pop("count_result",None); return d
     finally: c.close()
 
 def _tt_follow_on(org): return bool(_tt_follow_switch(org)["on_"]) and not _tt_is_paused(org)
 
 def _tt_follow_mark(org, **put):
     c=pdb()
-    try: c.execute("UPDATE tiktok_follow SET %s WHERE org_id=?"%",".join(k+"=?" for k in put),(*put.values(),org)); c.commit()
+    try:
+        _tt_follow_ensure(c); c.execute("INSERT OR IGNORE INTO tiktok_follow(org_id) VALUES(?)",(org,))
+        c.execute("UPDATE tiktok_follow SET %s WHERE org_id=?"%",".join(k+"=?" for k in put),(*put.values(),org)); c.commit()
     finally: c.close()
 
 def _tt_here(org, oids):
@@ -22065,14 +22080,104 @@ def _tt_here(org, oids):
     finally: c.close()
     return out
 
-def _tt_follow_ids(org, shop, oids):
-    """Look these orders up at TikTok and bring their boxes up to date."""
-    n=0
-    for i in range(0,len(oids),50):
-        if not _tt_follow_on(org): break
-        rows=_tt_shop_call(org,shop,"GET",TT_PATH_ORDERS,params={"ids":",".join(oids[i:i+50])}).get("orders") or []
-        n+=_tt_take_page(org,shop,rows)[0]
-    return n
+def _tt_follow_shops(org):
+    c=pdb()
+    try: return [r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1 AND shop_id NOT GLOB '*[^0-9]*'",(org,)).fetchall()]
+    finally: c.close()
+
+def _tt_follow_read(org, shop, oids):
+    """TikTok's answer for exactly these orders. A failed read is an error, never an answer."""
+    for n in range(3):
+        try: rows=_tt_shop_call(org,shop,"GET",TT_PATH_ORDERS,params={"ids":",".join(oids)}).get("orders") or []; break
+        except TTError:
+            if n==2: raise
+            time.sleep(2*(n+1))
+    ask=set(oids); return [o for o in rows if str(o.get("id")) in ask]
+
+class _FollowDo:
+    """What follow.py needs from the app. Everything runs on the connection it is given."""
+    held_by=TT_HOLD
+    @staticmethod
+    def event(c,box,action,text): _oev(c,box,action,text,actor="tiktok-sync")
+    @staticmethod
+    def cancel(c,order,lines,why,show):
+        c.execute("UPDATE shipment_items SET cancelled=1, cancel_reason=? WHERE id IN (%s)"%",".join("?"*len(lines)),[why]+[l["id"] for l in lines])
+        box=c.execute("SELECT shipment_id FROM shipment_items WHERE id=?",(lines[0]["id"],)).fetchone()["shipment_id"]
+        _restore_cancelled_item_stock(c,box)
+        if not c.execute("SELECT 1 FROM shipment_items WHERE shipment_id=? AND COALESCE(cancelled,0)=0 LIMIT 1",(box,)).fetchone():
+            c.execute("UPDATE shipments SET status='cancelled', stock_depleted=0 WHERE shipment_id=? AND status<>'shipped'",(box,))
+        _recompute_shipment_weight(c,box)
+    @staticmethod
+    def hold(c,box,order,empty):
+        b=c.execute("SELECT shipment_id,COALESCE(hold,0) hold,COALESCE(held_by,'') held_by FROM shipments WHERE shipment_id=?",(box,)).fetchone()
+        _tt_hold(c,b,"Order …%s was cancelled at TikTok after packing. "%order[-6:]+("Don't ship this box: take it out and put the items back." if empty else "This box holds other orders too: open it and take that order out."))
+        _oev(c,box,"cancelled_after_pack","Order %s was cancelled at TikTok after the box was packed"%order,actor="tiktok-sync")
+    @staticmethod
+    def reopen(c,box): _unflip_cancelled_shipment(c,box)
+    @staticmethod
+    def stock(c,box): _deplete_stock_for(c,box)
+    @staticmethod
+    def weigh(c,box): _recompute_shipment_weight(c,box)
+
+def _tt_follow_news(c, orders):
+    """A buyer asked to cancel: one line in the history of the box. It stops nothing."""
+    for o in orders:
+        if not o.get("is_buyer_request_cancel") or follow.says(o)=="cancelled": continue
+        for b in c.execute("SELECT DISTINCT shipment_id FROM shipment_items WHERE order_id=?",(str(o.get("id")),)).fetchall():
+            if not c.execute("SELECT 1 FROM order_events WHERE shipment_id=? AND action='cancel_asked' AND detail LIKE ? LIMIT 1",(b["shipment_id"],"%"+str(o["id"])+"%")).fetchone():
+                _oev(c,b["shipment_id"],"cancel_asked","The buyer asked TikTok to cancel order %s"%o["id"],actor="tiktok-sync")
+
+def _tt_follow_act(org, shop, orders, only=None, whole=False):
+    """Stop what TikTok cancelled among these answers. Each one is asked a second time first, and the whole run is
+    written at once or not at all. Returns (done, waiting for an admin)."""
+    c=sdb(org)
+    try:
+        follow.ensure(c); c.commit(); first={p["order"] for p in follow.plan(c,orders,only)}
+        sure=[]
+        for i in range(0,len(first),50): sure+=_tt_follow_read(org,shop,sorted(first)[i:i+50])
+        now=int(time.time()); c.execute("BEGIN IMMEDIATE")
+        try:
+            _tt_follow_news(c,orders)
+            done,wait=follow.apply(c,[p for p in follow.plan(c,sure,only) if p["order"] in first],"%d-%s"%(now,secrets.token_hex(3)),now,_FollowDo,whole)
+            c.commit()
+        except Exception: c.rollback(); raise
+    finally: c.close()
+    if done or wait: _tt_log("follow: %d done, %d wait for an admin"%(len(done),len(wait)))
+    return done,wait
+
+def _tt_follow_look(org, shop, only=None, since=0, whole=False, go_on=None, tell=None):
+    """Read TikTok: what changed since the last look, and (whole) every order that still waits here. Keeps only the
+    answers that would change something. Writes nothing. -> (orders, figures)"""
+    c=sdb(org); keep={}; fig={"open":0,"not_found":0,"left":0,"unknown":0}; go_on=go_on or (lambda: True)
+    try:
+        follow.ensure(c); c.commit()
+        def sift(rows):
+            for o in rows:
+                if follow.plan(c,[o],only) or o.get("is_buyer_request_cancel"): keep[str(o["id"])]=o
+        page=""
+        for _ in range(300 if since and not (only or {}).get("orders") else 0):
+            q={"page_size":100,"sort_field":"update_time","sort_order":"DESC"}
+            if page: q["page_token"]=page
+            d=_tt_shop_call(org,shop,"POST","/order/{v}/orders/search",params=q,body={"update_time_ge":since}); rows=d.get("orders") or []
+            here=_tt_here(org,[o.get("id") for o in rows]); sift([o for o in rows if str(o.get("id")) in here]); page=d.get("next_page_token") or ""
+            if not page: break
+            if not go_on(): raise TTError("switched off in the middle")
+        ids=follow.open_orders(c,only) if whole or (only or {}).get("orders") else []; fig["open"]=len(ids)
+        for i in range(0,len(ids),50):
+            if not go_on(): raise TTError("switched off in the middle")
+            rows=_tt_follow_read(org,shop,ids[i:i+50]); fig["not_found"]+=len(ids[i:i+50])-len(rows)
+            for o in rows:
+                w=follow.says(o); fig["left"]+=w=="left"; fig["unknown"]+=w is None
+            sift(rows)
+            if tell and i%1000==0: tell(i,len(ids))
+    finally: c.close()
+    return list(keep.values()),fig
+
+def _tt_follow_one(org, shop, order_id):
+    """A push from TikTok about one order that is here."""
+    st=_tt_follow_switch(org)
+    if (st["only"] or {}).get("orders") and order_id not in st["only"]["orders"]: return
+    _tt_follow_act(org,shop,_tt_follow_read(org,shop,[order_id]),st["only"])
 
 def _tt_take_returns(org, shop, body):
     """Return and refund requests. Noted in the history of the box; they stop nothing."""
@@ -22106,40 +22211,22 @@ def _tt_take_returns(org, shop, body):
 
 def _tt_follow_once(org):
     """The safety net under TikTok's pushes, every TT_FOLLOW_EVERY seconds: what changed since the last look,
-    and once a day each order that still waits for picking or packing."""
-    st=_tt_follow_switch(org); began=int(time.time()); said=[]
-    c=pdb()
-    try: shops=[r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1 AND shop_id NOT GLOB '*[^0-9]*'",(org,)).fetchall()]
-    finally: c.close()
-    for shop in shops:
-        def some(body, pages):
-            page=""
-            for _ in range(pages):
-                p={"page_size":100,"sort_field":"update_time","sort_order":"DESC"}
-                if page: p["page_token"]=page
-                d=_tt_shop_call(org,shop,"POST","/order/{v}/orders/search",params=p,body=body); rows=d.get("orders") or []
-                here=_tt_here(org,[o.get("id") for o in rows]); _tt_take_page(org,shop,[o for o in rows if str(o.get("id")) in here])
-                page=d.get("next_page_token") or ""
-                if not page or not _tt_follow_on(org): return not page
-            return False
-        whole=some({"update_time_ge":max(began-3*86400,(st["at"] or began-7200)-120)},300)
-        c=sdb(org)
-        try:
-            _tt_rooms_ensure(c)
-            open_=[r["order_id"] for r in c.execute("""SELECT DISTINCT i.order_id FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
-                        WHERE s.platform='tiktok' AND s.status IN ('pending','giveaway','picked','issue') AND COALESCE(i.cancelled,0)=0 AND COALESCE(i.order_id,'')<>''
-                          AND COALESCE(s.tt_status,'') NOT IN ('IN_TRANSIT','DELIVERED','COMPLETED') AND s.imported_at>=datetime('now','-45 days')""")] if began-(st["opened_at"] or 0)>86400 else []
-        finally: c.close()
-        if open_: _tt_follow_ids(org,shop,open_)
-        try: _tt_take_returns(org,shop,{"update_time_ge":max(began-3*86400,(st["at"] or began-86400)-120)})
-        except TTError as e: said.append("returns: "+str(e))
+    and once a day each order that still waits here. What a half-finished look found is not used."""
+    st=_tt_follow_switch(org); began=int(time.time()); said=[]; whole=began-(st["opened_at"] or 0)>86400
+    for shop in _tt_follow_shops(org):
+        since=max(began-3*86400,(st["at"] or began-7200)-120)
+        found,_fig=_tt_follow_look(org,shop,st["only"],since,whole,lambda: _tt_follow_on(org))
         if not _tt_follow_on(org): return
-        _tt_follow_mark(org,error="; ".join(said)[:300],**(dict(at=began) if whole else {}),**(dict(opened_at=began) if open_ or not st["opened_at"] else {}))
+        _tt_follow_act(org,shop,found,st["only"],whole and not st["only"])
+        if not st["only"]:
+            try: _tt_take_returns(org,shop,{"update_time_ge":max(began-3*86400,(st["at"] or began-86400)-120)})
+            except TTError as e: said.append("returns: "+str(e))
+    _tt_follow_mark(org,at=began,error="; ".join(said)[:300],**(dict(opened_at=began) if whole else {}))
 
 def _tt_follow_all():
     c=pdb()
     try:
-        c.execute("CREATE TABLE IF NOT EXISTS tiktok_follow(org_id TEXT PRIMARY KEY, on_ INTEGER DEFAULT 0, at INTEGER DEFAULT 0, opened_at INTEGER DEFAULT 0, error TEXT)")
+        _tt_follow_ensure(c); c.commit()
         orgs=[r["org_id"] for r in c.execute("SELECT org_id FROM tiktok_follow WHERE on_=1").fetchall()]
     finally: c.close()
     for org in orgs:
@@ -22148,18 +22235,108 @@ def _tt_follow_all():
         except Exception as e:
             _tt_log("follow failed for %s: %r"%(org,e)); _tt_follow_mark(org,error=str(e)[:300])
 
+def _tt_follow_counts():
+    """Counts that an admin asked for. Reads TikTok and our own tables, and changes nothing. Run by the one worker
+    that has the loops; a count that a restart cut off is tried once more."""
+    c=pdb()
+    try:
+        _tt_follow_ensure(c); c.commit()
+        jobs=[dict(r) for r in c.execute("SELECT org_id,count_tries,count_only FROM tiktok_follow WHERE count_asked=1").fetchall()]
+    finally: c.close()
+    for j in jobs:
+        org=j["org_id"]; only=json.loads(j["count_only"] or "null"); _tt_follow_mark(org,count_tries=(j["count_tries"] or 0)+1,count_state="running")
+        try:
+            if (j["count_tries"] or 0)>=2: raise TTError("it was cut off twice")
+            out={"lives":[],"open":0,"not_found":0,"left":0,"unknown":0}; shops=_tt_follow_shops(org)
+            if not shops: raise TTError("no connected shop")
+            for shop in shops:
+                found,fig=_tt_follow_look(org,shop,only,int(time.time())-7200,True,None,lambda a,b: _tt_follow_mark(org,count_done=a,count_of=b))
+                sure=[]; ids=[str(o["id"]) for o in found]
+                for i in range(0,len(ids),50): sure+=_tt_follow_read(org,shop,ids[i:i+50])
+                s=sdb(org)
+                try: plans=follow.plan(s,sure,only)
+                finally: s.close()
+                out["lives"]+=follow.count(plans)
+                for k in fig: out[k]+=fig[k]
+            n=sum(v["orders"] for v in out["lives"]); out.update(orders=n,live_limit=follow.LIVE_LIMIT,run_limit=follow.RUN_LIMIT,over=n>follow.RUN_LIMIT)
+            _tt_follow_mark(org,count_asked=0,count_state="done",count_at=int(time.time()),count_result=json.dumps(out))
+            _tt_log("follow count: "+json.dumps({k:v for k,v in out.items() if k!="lives"}))
+            for v in out["lives"][:60]: _tt_log("follow count live: "+json.dumps({k:x for k,x in v.items() if k!="examples"}))
+        except Exception as e:
+            _tt_log("follow count failed: %r"%e); _tt_follow_mark(org,count_asked=0,count_state="failed",count_at=int(time.time()),count_result=json.dumps({"error":str(e)[:200]}))
+
 def _tt_follow_push(org, shop_id, kind, order_id, status):
     """A push from TikTok about one order. Queued, so TikTok gets its answer at once."""
     if kind==12: _tt_enqueue_ingest(org, shop_id, "R:"+order_id)
     elif kind in (1,11) and status.upper() not in TT_LEFT: _tt_enqueue_ingest(org, shop_id, order_id)
 
-@app.route("/api/tiktok/follow", methods=["POST"])
+def _tt_follow_scope(d):
+    """What a person chose: some orders, some lives, or nothing for all. ValueError when it can't be read."""
+    ids=[x for x in re.split(r"[\s,;]+",str(d.get("orders") or "")) if x]; shows=[str(x) for x in (d.get("shows") or []) if str(x).strip()]
+    if any(not re.fullmatch(r"[A-Za-z0-9_\-]{4,40}",x) for x in ids): raise ValueError("One of the order numbers can't be read")
+    if len(ids)>50: raise ValueError("Up to 50 orders at a time")
+    return {"orders":sorted(set(ids))} if ids else {"shows":sorted(set(shows))} if shows else None
+
+@app.route("/api/tiktok/follow", methods=["GET","POST"])
 @_admin_role_only
 def api_tiktok_follow():
-    """Switch following loaded lives on or off."""
-    org=current_org() or DEFAULT_ORG; on=bool((request.get_json(silent=True) or {}).get("on"))
-    _tt_follow_switch(org,on); alog("tiktok.follow","on" if on else "off")
-    return jsonify({"ok":True,"on":on})
+    """GET: the switch, the last count, what was stopped and what waits. POST: switch on (for all, or only for some) or off."""
+    org=current_org() or DEFAULT_ORG
+    if request.method=="POST":
+        d=request.get_json(silent=True) or {}; on=bool(d.get("on"))
+        try: only=_tt_follow_scope(d)
+        except ValueError as e: return jsonify({"ok":False,"error":str(e)}),400
+        _tt_follow_switch(org,on,only); alog("tiktok.follow",("on "+(json.dumps(only) if only else "for all lives")) if on else "off")
+        return jsonify({"ok":True,"on":on,"only":only})
+    st=_tt_follow_switch(org); p=pdb()
+    try: r=p.execute("SELECT count_result FROM tiktok_follow WHERE org_id=?",(org,)).fetchone()
+    finally: p.close()
+    c=sdb(org)
+    try:
+        follow.ensure(c); c.commit()
+        log=[dict(r) for r in c.execute("SELECT id,run,at,order_id,box,show,kind,why,units,undone_at,undone_by FROM follow_log ORDER BY id DESC LIMIT 200")]
+        wait=[dict(r) for r in c.execute("SELECT show, COUNT(*) n, SUM(COALESCE(ok_by,'')<>'') ok, GROUP_CONCAT(order_id) orders FROM follow_wait GROUP BY show ORDER BY 2 DESC")]
+        shows=[r["l"] for r in c.execute("SELECT import_label l FROM shipments WHERE platform='tiktok' AND status IN ('pending','picked','issue') AND COALESCE(import_label,'')<>'' GROUP BY 1 ORDER BY MAX(imported_at) DESC LIMIT 60")]
+    finally: c.close()
+    return jsonify({"ok":True,"follow":st,"paused":_tt_is_paused(org),"count":json.loads((r["count_result"] if r else "") or "null"),"log":log,"wait":wait,"shows":shows,"limits":[follow.LIVE_LIMIT,follow.RUN_LIMIT]})
+
+@app.route("/api/tiktok/follow-count", methods=["POST"])
+@_admin_role_only
+def api_tiktok_follow_count():
+    """Ask for a count: what would it stop? It runs in the background and changes nothing."""
+    org=current_org() or DEFAULT_ORG
+    try: only=_tt_follow_scope(request.get_json(silent=True) or {})
+    except ValueError as e: return jsonify({"ok":False,"error":str(e)}),400
+    if not _tt_follow_switch(org).get("count_asked"):
+        _tt_follow_mark(org,count_asked=1,count_tries=0,count_state="waiting",count_done=0,count_of=0,count_only=json.dumps(only),count_result="")
+    return jsonify({"ok":True})
+
+@app.route("/api/tiktok/follow-undo", methods=["POST"])
+@_admin_role_only
+def api_tiktok_follow_undo():
+    """Put back one stopped order (id) or everything one run stopped (run)."""
+    d=request.get_json(silent=True) or {}; org=current_org() or DEFAULT_ORG; who=(session.get("name") or session.get("user") or "admin")[:60]; c=sdb(org); back=[]; bad=[]
+    try:
+        follow.ensure(c); c.commit(); c.execute("BEGIN IMMEDIATE")
+        ids=[r["id"] for r in c.execute("SELECT id FROM follow_log WHERE run=? AND undone_at IS NULL AND kind IN ('cancel','packed') ORDER BY id DESC",(str(d["run"]),))] if d.get("run") else [int(d.get("id") or 0)]
+        for i in ids:
+            r=follow.undo(c,i,who,int(time.time()),_FollowDo); (back if r["ok"] else bad).append(r)
+        c.commit()
+    except Exception: c.rollback(); raise
+    finally: c.close()
+    alog("tiktok.follow.undo","%d put back, %d not"%(len(back),len(bad)))
+    return jsonify({"ok":bool(back) or not bad,"back":len(back),"stock_differs":sum(r["stock_differs"] for r in back),"error":bad[0]["error"] if bad else ""})
+
+@app.route("/api/tiktok/follow-approve", methods=["POST"])
+@_admin_role_only
+def api_tiktok_follow_approve():
+    """An admin says that the orders of one live that were over the limit may be stopped. TikTok is asked again first."""
+    org=current_org() or DEFAULT_ORG; show=str((request.get_json(silent=True) or {}).get("show") or ""); c=sdb(org)
+    try:
+        follow.ensure(c); n=c.execute("UPDATE follow_wait SET ok_by=? WHERE show=?",((session.get("name") or "admin")[:60],show)).rowcount; c.commit()
+    finally: c.close()
+    _tt_follow_mark(org,opened_at=0); alog("tiktok.follow.approve","%s: %d orders"%(show,n))
+    return jsonify({"ok":True,"n":n})
 
 def _tt_sweep_loop():
     # One gunicorn worker wins the file lock and runs the sweep; the rest skip.
@@ -22178,6 +22355,8 @@ def _tt_sweep_loop():
             last_follow=now
             try: _tt_follow_all()
             except Exception as e: _tt_log("follow loop error: %r"%e)
+        try: _tt_follow_counts()
+        except Exception as e: _tt_log("follow count error: %r"%e)
         active = (now - _tt_last_live_event()) < 420   # a sale came in within the last 7 minutes (any worker)
         try:
             if now - last_wide >= 300:
@@ -24305,14 +24484,25 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
 </div>
 
 <div class="card">
+  <h2>Stop orders that TikTok cancelled</h2>
+  <div class="row"><span class="lbl">Status</span><span id="folState" class="pill">…</span><button id="folOff" class="btn g" style="display:none;margin-left:4px">Switch off</button></div>
+  <div class="mut" style="margin-top:6px">For lives that are already here, until they are packed. An order stops only when TikTok says twice that it is cancelled. A buyer's request, a missing answer or an error stops nothing. Above <span id="folLim">10 orders in one live or 30 in all</span> in a day, nothing is stopped until you approve it. It never opens a live, adds an order or answers a buyer.</div>
+  <div class="mut" id="folErr" style="margin-top:6px;color:#b91c1c"></div>
+  <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><span class="lbl">For</span>
+    <select id="folFor" aria-label="Which orders" style="padding:8px 10px;border:1px solid #d1d5db;border-radius:9px;max-width:100%"><option value="orders">Only these orders</option><option value="all">Every loaded live</option></select>
+    <input id="folIds" aria-label="Order numbers" placeholder="Order numbers, with spaces" style="flex:1;min-width:220px;padding:8px 10px;border:1px solid #d1d5db;border-radius:9px">
+    <button id="cntBtn" class="btn g">Count first (changes nothing)</button><button id="folOn" class="btn g" style="background:#dcfce7;color:#166534">Switch on for these</button></div>
+  <div id="cntOut" style="display:none;margin-top:10px;padding:12px 14px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;font-size:14px;overflow-x:auto"></div>
+  <div id="folWait" style="margin-top:10px"></div><div id="folLog" style="margin-top:10px;overflow-x:auto"></div>
+</div>
+
+<div class="card">
   <h2>Live ingestion</h2>
   <div class="row">
     <span class="lbl">Status</span>
     <span id="ingState" class="pill ok">checking…</span>
     <button id="pauseBtn" class="btn g" style="margin-left:4px">…</button>
   </div>
-  <div style="margin-top:10px"><b>After a live is loaded:</b> <span id="folState" class="pill">…</span> <button id="folBtn" class="btn g" style="margin-left:4px">…</button></div>
-  <div class="mut" id="folMsg" style="margin-top:6px">When on, orders of lives that are already here follow TikTok until they are packed: an order that TikTok cancelled stops at picking and packing. A request to cancel stops nothing. It never opens a live, adds an order or answers a buyer.</div>
   <div class="mut" id="pauseMsg" style="margin-top:6px">When paused, nothing is taken from TikTok. After you resume, the last 14 days are caught up by themselves. Nothing opens a show: that is what the CSV does.</div>
   <div class="mut" id="waitMsg" style="margin-top:6px"></div>
   <div class="row" style="margin-top:14px;border-top:1px solid #f0f1f4;padding-top:14px">
@@ -24409,7 +24599,7 @@ fetch('/api/tiktok/status').then(function(r){return r.json();}).then(function(d)
   document.getElementById('redir').textContent=d.redirect_url||'';
   document.getElementById('hook').textContent=d.webhook_url||'';
   document.getElementById('evc').textContent=d.event_count?('· '+d.event_count+' webhook events'):'';
-  _auto=!!d.autosync;applyPause(!!d.paused);applyFollow(d.follow);
+  _auto=!!d.autosync;applyPause(!!d.paused);folLoad();
   var w=d.waiting||{};document.getElementById('waitMsg').textContent=w.orders?(w.orders+' order(s) from '+w.parts+' part(s) wait for a CSV, since '+w.since_text+(w.late?'. '+w.late+' of them came after the CSV of their live.':'.')):'No orders are waiting for a CSV.';
   applyCutover(d.cutover||0);
   var sh=document.getElementById('shops');
@@ -24441,12 +24631,33 @@ fetch('/api/tiktok/part-shows').then(function(r){return r.ok?r.json():null}).the
 function applyPause(p){_paused=p;var st=document.getElementById('ingState');var b=document.getElementById('pauseBtn');
   if(p){st.className='pill off';st.textContent='⏸ Paused here'+(_auto?'':' · automatic updates are also switched off on the server');b.textContent='▶ Resume ingestion';b.style.background='#dcfce7';b.style.color='#166534';}
   else{st.className=_auto?'pill ok':'pill off';st.textContent=_auto?'● On — orders wait, hidden, for their CSV':'○ Not running — not paused here, but automatic updates are switched off on the server';b.textContent='⏸ Pause ingestion';b.style.background='#fef3c7';b.style.color='#92400e';}}
-function applyFollow(f){f=f||{};var on=!!f.on_,st=document.getElementById('folState'),b=document.getElementById('folBtn');b._on=on;
-  st.className='pill '+(on&&!_paused?'ok':'off');st.textContent=on?(_paused?'⏸ On, but everything is paused':'● Following'+(f.at?' · last look '+new Date(f.at*1000).toLocaleTimeString():'')):'○ Off — cancellations after loading are not seen';
-  b.textContent=on?'Switch off':'Switch on';b.disabled=false;
-  if(f.error)document.getElementById('folMsg').textContent='The last look at TikTok had a problem: '+f.error;}
-document.getElementById('folBtn').onclick=function(){var b=this;b.disabled=true;
-  fetch('/api/tiktok/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:!b._on})}).then(function(r){return r.json();}).then(function(d){applyFollow({on_:d.on});}).catch(function(){b.disabled=false;});};
+var FOL=null,folT=0,$f=function(i){return document.getElementById(i);};
+function folScope(){var v=$f('folFor').value;return v==='all'?{}:v==='orders'?{orders:$f('folIds').value}:{shows:[v.slice(5)]};}
+function folPost(u,b,then){fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json();}).then(function(d){if(d&&d.ok===false)$f('folErr').textContent=d.error||'That did not work';else $f('folErr').textContent='';if(then)then(d);folLoad();}).catch(function(){$f('folErr').textContent='Network error';});}
+function folReady(){var o=$f('folFor').value==='orders';$f('folIds').style.display=o?'':'none';var no=o&&!$f('folIds').value.trim();$f('cntBtn').disabled=no||(FOL&&!!FOL.follow.count_asked);$f('folOn').disabled=no;$f('folOn').textContent=o?'Switch on for these':$f('folFor').value==='all'?'Switch on for every live':'Switch on for this live';}
+function folLoad(){clearTimeout(folT);fetch('/api/tiktok/follow').then(function(r){return r.json();}).then(folDraw).catch(function(){folT=setTimeout(folLoad,15000);});}
+function folCell(v,right){return '<td style="padding:4px 10px 4px 0;'+(right?'text-align:right':'')+'">'+v+'</td>';}
+function folDraw(d){FOL=d;var f=d.follow,on=!!f.on_,o=f.only,st=$f('folState'),busy=!!f.count_asked,who=!o?'every loaded live':o.orders?o.orders.length+' chosen order(s)':o.shows.join(', ');
+  st.className='pill '+(on&&!d.paused?'ok':'off');st.textContent=on?(d.paused?'⏸ On, but everything is paused':'● On for '+who+(f.at?' · last look '+new Date(f.at*1000).toLocaleTimeString():'')):'○ Off. Cancellations after loading stop nothing';
+  $f('folOff').style.display=on?'':'none';$f('folLim').textContent=d.limits[0]+' orders in one live or '+d.limits[1]+' in all';if(f.error)$f('folErr').textContent='The last look at TikTok had a problem, and nothing was changed: '+f.error;
+  var s=$f('folFor'),v=s.value;s.innerHTML='<option value="orders">Only these orders</option>'+d.shows.map(function(x){return '<option value="show:'+esc(x).replace(/"/g,'&quot;')+'">'+esc(x)+'</option>';}).join('')+'<option value="all">Every loaded live</option>';s.value=v;if(!s.value)s.value='orders';
+  var c=$f('cntOut'),r=d.count;c.style.display=f.count_state?'block':'none';
+  if(busy)c.textContent='Counting. Nothing is changed. '+(f.count_of?f.count_done+' of '+f.count_of+' orders checked.':'It starts in a few seconds.');
+  else if(r&&r.error)c.textContent='⚠️ The count did not finish: '+r.error+'. Nothing was changed.';
+  else if(r)c.innerHTML='<b>'+r.orders+' order(s) would stop</b> <span class="mut">counted '+new Date(f.count_at*1000).toLocaleString()+'. Nothing was changed.</span><div style="margin:6px 0">'+r.open+' orders checked · '+r.left+' already left the warehouse, by TikTok'+(r.not_found?' · '+r.not_found+' not found at TikTok':'')+(r.unknown?' · '+r.unknown+' with a status we do not know':'')+'</div>'+
+    (r.lives.length?'<table style="border-collapse:collapse;font-size:13px"><tr><th style="text-align:left;padding:4px 10px 4px 0">Live</th><th style="padding:4px 10px 4px 0">Orders</th><th style="padding:4px 10px 4px 0">Already picked</th><th style="padding:4px 10px 4px 0">Packed boxes held</th><th style="padding:4px 10px 4px 0">Units back to stock</th></tr>'+
+    r.lives.map(function(x){return '<tr style="border-top:1px solid #e5e7eb">'+folCell(esc(x.show)+(x.over?' <span class="pill off">needs your approval</span>':''))+[x.orders,x.picked,x.held,x.units].map(function(n){return folCell(+n,1);}).join('')+'</tr>';}).join('')+'</table>'+
+    r.lives.filter(function(x){return x.examples.length;}).map(function(x){return '<details style="margin-top:8px"><summary>'+esc(x.show)+': order numbers to look up at TikTok</summary><div class="mut" style="max-height:140px;overflow:auto">'+x.examples.map(function(e){return esc(e.order)+' ('+esc(e.stage)+')';}).join(', ')+'</div></details>';}).join(''):'');
+  $f('folWait').innerHTML=d.wait.map(function(w,i){return '<div style="margin-top:6px;padding:10px 12px;border:1px solid #f59e0b;border-radius:10px"><b>'+esc(w.show)+'</b>: TikTok says that '+w.n+' orders are cancelled. That is over the limit, so nothing was stopped.<div class="mut" style="max-height:70px;overflow:auto">'+esc(w.orders).replace(/,/g,', ')+'</div>'+(w.ok>=w.n?'<span class="mut">Approved. They stop at the next look.</span>':'<button class="btn g" data-ok="'+i+'" style="margin-top:6px">Stop these '+w.n+' orders</button>')+'</div>';}).join('');
+  var K={cancel:'Stopped',packed:'Packed box held',gone:'Already left, only noted'};
+  $f('folLog').innerHTML=d.log.length?'<b>What was stopped</b><table style="border-collapse:collapse;font-size:13px;margin-top:4px">'+d.log.slice(0,50).map(function(x){return '<tr style="border-top:1px solid #e5e7eb">'+folCell(new Date(x.at*1000).toLocaleString())+folCell(esc(x.order_id))+folCell(esc(x.show))+folCell(K[x.kind]||esc(x.kind))+folCell(x.undone_at?'Put back by '+esc(x.undone_by):x.kind==='gone'?'':'<button class="btn g" data-back="'+(+x.id)+'">Put back</button>')+'</tr>';}).join('')+'</table>':'';
+  folReady();folT=setTimeout(folLoad,busy?4000:on?60000:300000);}
+$f('folFor').onchange=$f('folIds').oninput=folReady;
+$f('cntBtn').onclick=function(){this.disabled=true;folPost('/api/tiktok/follow-count',folScope());};
+$f('folOn').onclick=function(){var v=$f('folFor').value;if(v!=='orders'&&!confirm('Switch on for '+(v==='all'?'EVERY loaded live':v.slice(5))+'? Orders that TikTok cancelled will stop at picking and packing.'))return;folPost('/api/tiktok/follow',Object.assign({on:true},folScope()));};
+$f('folOff').onclick=function(){folPost('/api/tiktok/follow',{on:false});};
+$f('folWait').onclick=function(e){var i=e.target.getAttribute('data-ok');if(i===null)return;e.target.disabled=true;folPost('/api/tiktok/follow-approve',{show:FOL.wait[+i].show});};
+$f('folLog').onclick=function(e){var i=e.target.getAttribute('data-back');if(i===null)return;e.target.disabled=true;folPost('/api/tiktok/follow-undo',{id:+i});};
 document.getElementById('pauseBtn').onclick=function(){var b=this;b.disabled=true;
   fetch('/api/tiktok/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:!_paused})})
    .then(function(r){return r.json();}).then(function(d){b.disabled=false;if(d&&d.ok)applyPause(!!d.paused);})

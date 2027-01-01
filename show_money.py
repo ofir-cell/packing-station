@@ -104,7 +104,7 @@ def parse(tx, est=False):
     row["refunds"] = cents(b.get("refund_subtotal_before_discount_amount")) + cents(b.get("seller_discount_refund_amount"))
     row["sales"] = rev - row["refunds"]
     # TikTok's shipping total already holds what the buyer paid, as a plus. Until the parcel is delivered that plus is all
-    # there is: the label is not in it yet. So the label's cost is cust_ship - shipping, and 0 means "not known yet".
+    # there is: the label comes later, in a row of its own. So the label's cost is cust_ship - shipping, and 0 means "not known yet".
     row["shipping"] = cents(tx.get(pre + "shipping_cost_amount"))
     row["cust_ship"] = cents((tx.get("shipping_cost_breakdown") or {}).get("customer_paid_shipping_fee_amount"))
     fees, f = cents(tx.get(pre + "fee_tax_amount")), tx.get("fee_tax_breakdown") or {}
@@ -264,7 +264,8 @@ def tiktok_money(c, label):
     labels = {}
     for r in rows:
         labels[r["order_id"]] = labels.get(r["order_id"], 0) + r["cust_ship"] - r["shipping"]
-    no_label = sum(1 for o in waiting if labels[o] <= 0)      # a settled order without one shared a box with another order
+    # TikTok charges the label in a row of its own, often days after the sale settled, so a settled order can wait for it too
+    no_label = sum(1 for o in done | waiting if labels[o] <= 0)
     label = lines["cust_ship"] - lines["shipping"]
     have = state(c)
     return {"source": "tiktok", "lines": lines, "est_lines": est, "left": sum(r["net"] for r in rows),
@@ -272,7 +273,7 @@ def tiktok_money(c, label):
             "reserve_from": min(back) if back else 0, "reserve_to": max(back) if back else 0,
             "estimate": sum(r["net"] for r in rows if r["est"]),
             "label": {"cents": label, "waiting": no_label,
-                      "known": "all" if _few(no_label, len(done) + len(waiting)) else "some" if label > 0 and no_label < len(waiting) + len(done) else "none"},
+                      "known": "all" if _few(no_label, len(done) + len(waiting)) else "some" if label > 0 and no_label < len(done) + len(waiting) else "none"},
             "partial": not _few(missing, len(sold)),
             "loading": not _few(missing, len(sold)) and any(not have.get("full:" + str(x)) for x in {r["shop"] for r in rows}),
             "orders": {"settled": len(done), "estimated": len(waiting), "missing": missing}}
@@ -290,28 +291,62 @@ def whatnot_money(c, label):
     return out
 
 
+def _unit_costs(c, label):
+    """What one unit of each product of this show costs us: {sku: dollars, 0 = no cost yet, None = it can't be right}.
+    The product's own cost is the average over its supplier invoices. One above the retail price comes from an old
+    fault in that average, so then the invoices themselves are asked."""
+    mine = ("SELECT product_sku FROM show_product_map WHERE import_label=? UNION SELECT component_sku FROM show_kit WHERE import_label=?")
+    paid = {r["sku"]: r["paid"] for r in c.execute(
+        "SELECT m.sku, SUM(m.qty*m.unit_cost)/SUM(m.qty) paid FROM stock_moves m JOIN products p ON p.sku=m.sku "
+        "WHERE m.qty>0 AND m.unit_cost>0 AND m.unit_cost<=p.retail_price AND m.sku IN (" + mine + ") GROUP BY m.sku", (label, label))}
+    out = {}
+    for p in c.execute("SELECT sku, COALESCE(avg_cost,0) cost, COALESCE(retail_price,0) retail FROM products WHERE sku IN (" + mine + ")", (label, label)):
+        wrong = p["retail"] > 0 and p["cost"] > p["retail"]
+        out[p["sku"]] = paid.get(p["sku"]) if wrong else p["cost"]
+    return out
+
+
 def product_cost(c, label, part_num):
-    """Cost of what was sold in the show (not cancelled; giveaways count, they cost money too).
-    A unit is `known` when its sticker is matched to a product that has a cost."""
-    binds, loose = {}, {}
-    for m in c.execute("SELECT sticker_sku,part,product_sku FROM show_product_map WHERE import_label=?", (label,)).fetchall():
-        s = (m["sticker_sku"] or "").strip()
-        binds[(s, m["part"])] = m["product_sku"]
-        if m["product_sku"]:
-            loose.setdefault(s, set()).add(m["product_sku"])
-    costs = {p["sku"]: p["avg_cost"] or 0 for p in c.execute(
-        "SELECT sku,avg_cost FROM products WHERE sku IN (SELECT product_sku FROM show_product_map WHERE import_label=?)", (label,)).fetchall()}
-    total = units = known = 0
-    for r in c.execute("SELECT i.sku,i.product_name,i.quantity FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id "
-                       "WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0 AND COALESCE(s.status,'')<>'cancelled'", (label,)).fetchall():
-        s, q = (r["sku"] or "").strip(), r["quantity"] or 0
-        one = loose.get(s) or ()
-        p = binds.get((s, part_num(r["product_name"] or ""))) or (next(iter(one)) if len(one) == 1 else None)
-        units += q
-        if p and costs.get(p, 0) > 0:
-            known += q
-            total += q * costs[p]
-    return {"cents": int(round(total * 100)), "units": units, "known": known}
+    """Cost of what was sold in the show (not cancelled; giveaways count, they cost money too), from the product each
+    sticker was scanned to. Every unit is either in `cents` and `known`, or counted in `missing` under the reason it isn't."""
+    c.execute("CREATE TABLE IF NOT EXISTS show_kit(import_label TEXT, sticker_sku TEXT, part INTEGER DEFAULT 0, component_sku TEXT, qty INTEGER DEFAULT 1, "
+              "added_by TEXT, added_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(import_label, sticker_sku, part, component_sku))")
+    maps, kits = {}, {}
+    for m in c.execute("SELECT sticker_sku,part,product_sku,photo_url FROM show_product_map WHERE import_label=?", (label,)):
+        maps.setdefault((m["sticker_sku"] or "").strip(), {})[int(m["part"] or 0)] = ((m["product_sku"] or "").strip(), bool(m["photo_url"]))
+    for k in c.execute("SELECT sticker_sku,part,component_sku,qty FROM show_kit WHERE import_label=?", (label,)):
+        kits.setdefault(((k["sticker_sku"] or "").strip(), int(k["part"] or 0)), {})[k["component_sku"]] = int(k["qty"] or 1)
+    typed = {((r["sticker_sku"] or "").strip(), int(r["part"] or 0)): r["unit_cost"] or 0 for r in c.execute(
+        "SELECT sticker_sku,part,unit_cost FROM live_sales WHERE import_label=? AND product_sku LIKE 'NOBC-%'", (label,))}
+    costs = _unit_costs(c, label)
+    out = {"cents": 0, "units": 0, "known": 0, "sold_cents": 0, "missing": dict.fromkeys(("unpicked", "unscanned", "photo", "no_cost", "wrong"), 0)}
+    for r in c.execute("SELECT i.sku,i.product_name,i.quantity,i.revenue,COALESCE(s.status,'') status FROM shipment_items i JOIN shipments s "
+                       "ON s.shipment_id=i.shipment_id WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0 AND COALESCE(s.status,'')<>'cancelled'", (label,)).fetchall():
+        st, q, part = (r["sku"] or "").strip(), r["quantity"] or 0, int(part_num(r["product_name"] or "") or 0)
+        here = maps.get(st) or {}
+        # Sticker numbers start over in every part, so another part's product is another product. Only when the line
+        # or the scan doesn't say which part it is may the one product of that number stand in.
+        if part not in here:
+            named = {p for p, v in here.items() if v[0]}
+            part = next(iter(named)) if len(named) == 1 and (part == 0 or 0 in named) else part
+        sku, photo = here.get(part) or ("", False)
+        out["units"] += q
+        if sku.startswith("NOBC-"):
+            each = [typed.get((st, part), 0)]
+        elif sku:
+            each = [None if costs.get(k, 0) is None else costs.get(k, 0) * n for k, n in {sku: 1, **(kits.get((st, part)) or {})}.items()]
+        else:
+            why = "photo" if photo else "unscanned" if r["status"] in ("picked", "packed", "shipped") else "unpicked"
+            out["missing"][why] += q
+            continue
+        if None in each or min(each) <= 0:
+            out["missing"]["wrong" if None in each else "no_cost"] += q
+            continue
+        out["known"] += q
+        out["cents"] += q * sum(each) * 100
+        out["sold_cents"] += cents(r["revenue"])
+    out["cents"] = int(round(out["cents"]))
+    return out
 
 
 def counts(c, label):

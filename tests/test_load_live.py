@@ -21,6 +21,7 @@ def load(appmod, shop, admin, monkeypatch):
 
 @pytest.fixture
 def follow(appmod, admin):
+    c = appmod.sdb(appmod.DEFAULT_ORG); appmod.follow.ensure(c); c.execute("DELETE FROM follow_log"); c.execute("DELETE FROM follow_wait"); c.commit(); c.close()      # the limits count a whole day
     admin.post("/api/tiktok/follow", json={"on": True}, headers=admin.csrf)
     yield lambda: appmod._tt_follow_once(appmod.DEFAULT_ORG)
     admin.post("/api/tiktok/follow", json={"on": False}, headers=admin.csrf)
@@ -162,6 +163,106 @@ def test_paused_or_off_asks_nothing(appmod, shop, load, follow, monkeypatch):
     A = appmod; _loaded(A, shop, load); shop.orders["b" + shop.t]["status"] = "CANCELLED"
     monkeypatch.setattr(A, "_tt_is_paused", lambda org: True); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0
     monkeypatch.setattr(A, "_tt_is_paused", lambda org: False); A._tt_follow_switch(A.DEFAULT_ORG, False); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0
+
+
+# ── what keeps a mistake from stopping half a live ────────────────────────────
+def _floor(A, shop):
+    """Everything about this shop's boxes that a worker meets, and the shelf."""
+    return (_q(A, "SELECT i.id, i.order_id, i.cancelled, i.cancel_reason, i.picked, i.depleted_qty, s.shipment_id, s.status, COALESCE(s.hold,0) hold FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.order_id LIKE ? ORDER BY i.id", "%" + shop.t),
+            _q(A, "SELECT sku, on_hand FROM products ORDER BY sku"))
+
+
+def _row(shop, n, status="AWAITING_COLLECTION"): return [shop.sell("z%02d" % i, 1, room="R" + shop.t, status=status) for i in range(n)]
+
+
+def _picked(A, shop, o, status="picked"):
+    """This box is picked (and packed), and its item came off the shelf."""
+    b = _box(A, shop, o)["b"]; c = A.sdb(A.DEFAULT_ORG); it = c.execute("SELECT id,sku FROM shipment_items WHERE order_id=?", (o + shop.t,)).fetchone(); show = c.execute("SELECT import_label l FROM shipments WHERE shipment_id=?", (b,)).fetchone()["l"]
+    c.execute("INSERT INTO products(sku,name,on_hand) VALUES(?,?,10)", ("K" + shop.t, "K")); c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,1,?)", (show, it["sku"], "K" + shop.t))
+    c.execute("UPDATE shipment_items SET picked=1 WHERE id=?", (it["id"],)); c.execute("UPDATE shipments SET status=?, packed_at=CASE WHEN ?='packed' THEN CURRENT_TIMESTAMP END WHERE shipment_id=?", (status, status, b)); A._deplete_stock_for(c, b); c.commit(); c.close()
+    return lambda: _q(A, "SELECT on_hand n FROM products WHERE sku=?", "K" + shop.t)[0]["n"]
+
+
+def _state(admin): return admin.get("/api/tiktok/follow").get_json()
+
+
+@pytest.mark.parametrize("trouble", ["error", "empty", "only once", "unknown status", "webhook word"])
+def test_only_a_clear_answer_given_twice_stops_an_order(appmod, shop, load, follow, monkeypatch, trouble):
+    A = appmod; _loaded(A, shop, load); before = _floor(A, shop); o = shop.orders["b" + shop.t]; real = shop.request; n = []; monkeypatch.setattr(A.time, "sleep", lambda s: None)
+    o["status"] = {"unknown status": "SOMETHING_NEW", "webhook word": "CANCEL"}.get(trouble, "CANCELLED")
+    def odd(method, url, params=None, body=None, **kw):
+        if (params or {}).get("ids"):
+            n.append(1)
+            if trouble == "error" and len(n) > 1: return {"code": 1, "message": "down"}
+            if trouble == "empty": return {"code": 0, "data": {}}
+            if trouble == "only once" and len(n) > 1: o["status"] = "AWAITING_COLLECTION"
+        return real(method, url, params=params, body=body, **kw)
+    monkeypatch.setattr(A, "_tt_request", odd); A._tt_follow_all()
+    assert _floor(A, shop) == before and not _q(A, "SELECT 1 FROM follow_log") and bool(A._tt_follow_switch(A.DEFAULT_ORG)["error"]) == (trouble == "error")
+
+
+def test_half_a_live_waits_for_an_admin_and_can_be_put_back(appmod, shop, load, follow, admin):
+    A = appmod; _row(shop, 20); _loaded(A, shop, load); before = _floor(A, shop); show = _where(A, shop)["z00"][0][1]
+    for i in range(12): shop.orders["z%02d" % i + shop.t]["status"] = "CANCELLED"
+    follow(); follow(); w = _state(admin)["wait"]
+    assert _floor(A, shop) == before and [(x["show"], x["n"], x["ok"]) for x in w] == [(show, 12, 0)]
+    shop.orders["z11" + shop.t]["status"] = "AWAITING_COLLECTION"                                     # meanwhile TikTok took one back
+    assert admin.post("/api/tiktok/follow-approve", json={"show": show}, headers=admin.csrf).get_json()["n"] == 12; follow()
+    assert sum(v[0][3] for k, v in _where(A, shop).items() if k[0] == "z") == 11 and not _state(admin)["wait"]
+    run = _q(A, "SELECT DISTINCT run FROM follow_log"); assert len(run) == 1
+    d = admin.post("/api/tiktok/follow-undo", json={"run": run[0]["run"]}, headers=admin.csrf).get_json()
+    assert d["ok"] and d["back"] == 11 and _floor(A, shop) == before; follow(); assert _floor(A, shop) == before      # and it stays so
+
+
+def test_many_small_ones_wait_too(appmod, shop, load, follow, monkeypatch):
+    A = appmod; monkeypatch.setattr(A.follow, "RUN_LIMIT", 3); _row(shop, 6); _loaded(A, shop, load)
+    for i in range(6):
+        shop.orders["z%02d" % i + shop.t]["status"] = "CANCELLED"; follow()
+    assert sum(v[0][3] for k, v in _where(A, shop).items() if k[0] == "z") == 3                       # a day's limit, also one at a time
+
+
+@pytest.mark.parametrize("stage,after", [("picked", "cancelled"), ("packed", "cancelled")])
+def test_stock_comes_back_once_and_put_back_takes_it_again(appmod, shop, load, follow, admin, stage, after):
+    A = appmod; _loaded(A, shop, load); shelf = _picked(A, shop, "b", stage); assert shelf() == 9; before = _floor(A, shop); shop.orders["b" + shop.t]["status"] = "CANCELLED"
+    for _ in range(3): follow(); assert shelf() == 10 and _box(A, shop, "b")["st"] == after
+    assert _box(A, shop, "b")["hold"] == (stage == "packed")
+    g = _state(admin)["log"][0]; assert admin.post("/api/tiktok/follow-undo", json={"id": g["id"]}, headers=admin.csrf).get_json()["ok"]
+    assert shelf() == 9 and _floor(A, shop) == before
+    assert not admin.post("/api/tiktok/follow-undo", json={"id": g["id"]}, headers=admin.csrf).get_json()["ok"] and shelf() == 9; follow(); assert shelf() == 9
+
+
+def test_tiktok_takes_a_cancellation_back(appmod, shop, load, follow):
+    A = appmod; _loaded(A, shop, load); before = _floor(A, shop); o = shop.orders["b" + shop.t]; o["status"] = "CANCELLED"; follow(); assert _where(A, shop)["b"][0][3] == 1
+    o["status"] = "AWAITING_COLLECTION"; follow(); assert _floor(A, shop) == before; o["status"] = "CANCELLED"; follow(); assert _where(A, shop)["b"][0][3] == 1
+
+
+def test_a_shipped_box_is_only_noted(appmod, shop, load, follow):
+    A = appmod; _loaded(A, shop, load); shelf = _picked(A, shop, "b", "shipped"); shop.orders["b" + shop.t]["status"] = "CANCELLED"; A._tt_follow_one(A.DEFAULT_ORG, shop.id, "b" + shop.t); A._tt_follow_one(A.DEFAULT_ORG, shop.id, "b" + shop.t)
+    assert shelf() == 9 and _where(A, shop)["b"][0][2:] == ("shipped", 0) and [r["kind"] for r in _q(A, "SELECT kind FROM follow_log")] == ["gone"]
+
+
+def test_a_trial_on_chosen_orders_touches_no_other(appmod, shop, load, follow, admin):
+    A = appmod; _loaded(A, shop, load); show = _where(A, shop)["b"][0][1]
+    for o in ("a1", "b"): shop.orders[o + shop.t]["status"] = "CANCELLED"
+    assert admin.post("/api/tiktok/follow", json={"on": True, "orders": "b" + shop.t}, headers=admin.csrf).get_json()["only"] == {"orders": ["b" + shop.t]}
+    A._tt_follow_one(A.DEFAULT_ORG, shop.id, "a1" + shop.t); follow(); w = _where(A, shop); assert w["b"][0][3] == 1 and w["a1"][0][3] == 0
+    admin.post("/api/tiktok/follow", json={"on": True, "shows": ["Another live"]}, headers=admin.csrf); follow(); A._tt_follow_one(A.DEFAULT_ORG, shop.id, "a1" + shop.t); assert _where(A, shop)["a1"][0][3] == 0
+    admin.post("/api/tiktok/follow", json={"on": True, "shows": [show]}, headers=admin.csrf); follow(); assert _where(A, shop)["a1"][0][3] == 1
+    assert admin.post("/api/tiktok/follow", json={"on": True, "orders": "b' OR 1"}, headers=admin.csrf).status_code == 400
+
+
+def test_the_count_changes_nothing_and_is_what_then_happens(appmod, shop, load, follow, admin, client):
+    A = appmod; _loaded(A, shop, load); admin.post("/api/tiktok/follow", json={"on": False}, headers=admin.csrf); _picked(A, shop, "b")
+    for o in ("a1", "b"): shop.orders[o + shop.t]["status"] = "CANCELLED"
+    before = _everything(A); assert admin.post("/api/tiktok/follow-count", json={}, headers=admin.csrf).get_json()["ok"]; A._tt_follow_counts(); assert _everything(A) == before
+    d = _state(admin)["count"]; assert d["orders"] == 2 and not d["over"] and [(x["orders"], x["items"], x["picked"], x["units"], x["closed"]) for x in d["lives"]] == [(2, 2, 1, 1, 1)]
+    assert {e["order"] for e in d["lives"][0]["examples"]} == {"a1" + shop.t, "b" + shop.t}
+    admin.post("/api/tiktok/follow", json={"on": True}, headers=admin.csrf); follow(); assert {r["order_id"] for r in _q(A, "SELECT order_id FROM follow_log")} == {"a1" + shop.t, "b" + shop.t}
+    shop.fail = True; admin.post("/api/tiktok/follow-count", json={}, headers=admin.csrf); A.time.sleep, keep = (lambda s: None), A.time.sleep
+    try: A._tt_follow_counts()
+    finally: A.time.sleep = keep
+    assert _state(admin)["count"]["error"]; _as(A, client, "manager")
+    for u in ("follow-count", "follow-undo", "follow-approve", "follow"): assert client.post("/api/tiktok/" + u, json={}, headers={"X-CSRF-Token": "tok"}).status_code in (302, 403)
 
 
 def _everything(A):
