@@ -22331,7 +22331,8 @@ def _tt_pull_core(org, days=30, room_id=None, open_new=True):
     if tok.get("shop_cipher"): base_params["shop_cipher"]=tok["shop_cipher"]
     # Paginate through ALL orders in the window (a live can have hundreds).
     orders=[]; total=None; page_token=""; pages=0
-    while pages<50:
+    gap=0
+    while pages<(400 if room_id else 50):   # newest first: a live of some days ago is many pages down
         p=dict(base_params)
         if page_token: p["page_token"]=page_token
         try:
@@ -22344,7 +22345,12 @@ def _tt_pull_core(org, days=30, room_id=None, open_new=True):
             if orders: break
             return {"ok":False,"error":(res.get("message") or ("code "+str(res.get("code")))),"code":res.get("code")}
         data=res.get("data") or {}
-        orders.extend(data.get("orders") or [])
+        got=data.get("orders") or []
+        if room_id:
+            got=[o for o in got if _tt_room_id(o)==str(room_id)]
+            gap=0 if got else gap+1
+            if orders and gap>=5: break       # past the start of this live
+        orders.extend(got)
         total=data.get("total_count")
         page_token=data.get("next_page_token") or ""
         pages+=1

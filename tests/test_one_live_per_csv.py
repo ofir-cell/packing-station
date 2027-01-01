@@ -62,8 +62,8 @@ class Shop:
         """The seller's export of these orders. change: {order: {column: value}}"""
         out = io.StringIO(); w = csv.DictWriter(out, HEAD); w.writeheader()
         for oid in (oids if oids is not None else list(self.orders)):
-            o = self.orders[oid]; li = o["line_items"][0]
-            row = {"Order ID": oid + "\t", "Order Status": "To ship", "Package ID": o["packages"][0]["id"] + "\t", "Tracking ID": "94" + o["packages"][0]["id"],
+            o = self.orders[oid]; li = o["line_items"][0]; pkg = (o["packages"] or [{"id": ""}])[0]["id"]
+            row = {"Order ID": oid + "\t", "Order Status": "To ship", "Package ID": pkg + "\t", "Tracking ID": "94" + pkg,
                    "Seller SKU": li["seller_sku"], "Product Name": li["product_name"], "Quantity": len(o["line_items"]),
                    "SKU Subtotal After Discount": float(li["sale_price"]) * len(o["line_items"]), "Buyer Username": o["buyer_nickname"], "Recipient": "N",
                    "Address Line 1": o["buyer_nickname"] + " street", "City": "Davie", "State": "FL", "Zipcode": "33314", "Created Time": "01/01/2027 01:00:00 AM"}
@@ -469,3 +469,24 @@ def test_moving_the_start_point_does_not_end_a_pause(appmod, admin, monkeypatch)
         assert admin.post("/api/tiktok/cutover", json={"now": True}, headers=admin.csrf).get_json()["paused"] is True
         assert appmod._tt_is_paused(appmod.DEFAULT_ORG)
     finally: appmod._tt_set_paused(appmod.DEFAULT_ORG, False)
+
+
+def test_loading_a_live_again_after_tiktok_combined_its_packages_makes_no_copies(appmod, shop, admin):
+    """The Load button on "Choose a live": it used to add the new packages and keep the old boxes too."""
+    _real_live(appmod, shop); show = _where(appmod, shop)["a0"][0][1]
+    d = admin.post("/api/tiktok/pull-live", json={"room_id": "R" + shop.t, "days": 45}, headers=admin.csrf).get_json()
+    assert d["ok"]; w = _where(appmod, shop)
+    assert all(len(v) == 1 for v in w.values()) and {v[0][1] for v in w.values()} == {show} and "new" in w
+    assert w["a0"][0][0] == w["a1"][0][0] == w["a2"][0][0] == "ALL"
+
+
+def test_loading_a_live_reaches_it_however_many_orders_came_after(appmod, shop, admin, monkeypatch):
+    shop.live(parts=1, each=3); [shop.sell("z%d" % n, 1, room="RZ" + shop.t, at=shop.start + 90000 + n) for n in range(170)]
+    real = shop.request
+    def newest_first(method, url, params=None, body=None, **kw):
+        if not url.endswith("/orders/search"): return real(method, url, params, body, **kw)
+        rows = sorted(shop.orders.values(), key=lambda o: -o["create_time"]); i = int((params or {}).get("page_token") or 0)
+        return {"code": 0, "data": {"orders": rows[i:i + 2], "next_page_token": str(i + 2) if i + 2 < len(rows) else ""}}
+    monkeypatch.setattr(appmod, "_tt_request", newest_first)
+    d = admin.post("/api/tiktok/pull-live", json={"room_id": "R1" + shop.t, "days": 45}, headers=admin.csrf).get_json()
+    assert d["ok"] and d["fetched"] == 3 and len(_where(appmod, shop)) == 3
