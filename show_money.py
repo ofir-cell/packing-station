@@ -141,14 +141,10 @@ def _insert(c, shop, statement_id, rows):
                   [tuple({"shop": shop, "statement_id": statement_id, **r}[k] for k in cols) for r in rows])
 
 
-def sync(c, get, shop, now):
-    """Bring one shop's figures up to date. Every write is a whole statement or the whole estimate
-    list, committed at once, so the screen never adds up half of one."""
-    ensure(c)
-    first = not c.execute("SELECT 1 FROM money_statements WHERE shop=? LIMIT 1", (shop,)).fetchone()
-    days = FIRST_DAYS if first else RECHECK_DAYS
+def _statements(c, get, shop, since, now):
+    """Load TikTok's daily statements from `since` on. One that is already here and unchanged is not downloaded again."""
     sts, _ = _pages(get, STATEMENTS, {"page_size": 100, "sort_field": "statement_time", "sort_order": "DESC",
-                                      "statement_time_ge": now - days * DAY, "statement_time_lt": now + DAY}, "statements", 20)
+                                      "statement_time_ge": since, "statement_time_lt": now + DAY}, "statements", 20)
     for s in sts:
         sid = str(s.get("id") or "")
         if not sid:
@@ -171,12 +167,47 @@ def sync(c, get, shop, now):
                      ON CONFLICT(statement_id) DO UPDATE SET ts=excluded.ts,settlement=excluded.settlement,status=excluded.status,
                        paid_ts=excluded.paid_ts,loaded=1,off=excluded.off""", (sid, shop) + vals + (off,))
         c.commit()
+
+
+def _estimates(c, get, shop, since, until, everything=False):
+    """Replace TikTok's estimates of the orders placed in this window (or all of the shop's), in one write. The list is
+    read first, so the database is never locked while TikTok answers."""
     uns, _ = _pages(get, UNSETTLED, {"page_size": 100, "sort_field": "order_create_time", "sort_order": "DESC",
-                                     "search_time_ge": now - FIRST_DAYS * DAY, "search_time_lt": now + DAY}, "transactions", 1000)
-    c.execute("DELETE FROM money_tx WHERE shop=? AND est=1", (shop,))
-    _insert(c, shop, "", [parse(t, est=True) for t in uns])
-    c.execute("DELETE FROM money_tx WHERE statement_id IN (SELECT statement_id FROM money_statements WHERE ts<?)", (now - KEEP_DAYS * DAY,))
+                                     "search_time_ge": since, "search_time_lt": until}, "transactions", 1000)
+    rows = [parse(t, est=True) for t in uns]
+    if everything:
+        c.execute("DELETE FROM money_tx WHERE shop=? AND est=1", (shop,))
+    c.execute("DELETE FROM money_tx WHERE shop=? AND est=1 AND ts>=? AND ts<?", (shop, since, until))
+    c.executemany("DELETE FROM money_tx WHERE shop=? AND est=1 AND order_id=?", [(shop, r["order_id"]) for r in rows if r["order_id"]])
+    _insert(c, shop, "", rows)
     c.commit()
+
+
+def sync(c, get, shop, now):
+    """Bring one shop's figures up to date. Every write is a whole statement or a whole list of estimates,
+    committed at once, so the screen never adds up half of one."""
+    ensure(c)
+    days = RECHECK_DAYS if state(c).get("full:" + shop) else FIRST_DAYS      # loading one live is not the first full load
+    _statements(c, get, shop, now - days * DAY, now)
+    _estimates(c, get, shop, now - FIRST_DAYS * DAY, now + DAY, everything=True)
+    c.execute("DELETE FROM money_tx WHERE statement_id IN (SELECT statement_id FROM money_statements WHERE ts<?)", (now - KEEP_DAYS * DAY,))
+    state(c, **{"full:" + shop: now})
+    c.commit()
+
+
+def live_span(c, label, parse_time):
+    """First and last paid order of a show as epoch seconds, a day wider on both sides, or None."""
+    ls = sale_lines(c, label, parse_time)
+    at = [l["at"] for l in ls if l["at"] and l["cents"] > 0] or [l["at"] for l in ls if l["at"]]
+    return (int(min(at).timestamp()) - DAY, int(max(at).timestamp()) + DAY) if at else None
+
+
+def sync_live(c, get, shop, span, now):
+    """The same for one live only: the estimates of its days first (a new live has nothing else), then the statements
+    since it started. Can run again at any time; what it can't finish, the regular sync does."""
+    ensure(c)
+    _estimates(c, get, shop, span[0], min(span[1], now + DAY))
+    _statements(c, get, shop, max(span[0], now - FIRST_DAYS * DAY), now)
 
 
 def store_whatnot(c, show_id, d, now):

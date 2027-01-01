@@ -13463,24 +13463,74 @@ def _money_sync_org(org):
     if _tt_is_paused(org): return False
     c=pdb(); shops=[dict(r) for r in c.execute("SELECT shop_id,granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
     if any("shop_analytics" in (s["granted_scopes"] or "") for s in shops): _tt_pull_live_sessions(org,days=30)
-    for sh in shops:
-        if show_money.SCOPE not in (sh["granted_scopes"] or ""): continue
-        tok=_tt_valid_token(org,sh["shop_id"])
-        if not tok or not tok.get("access_token"): continue
-        tok=_tt_ensure_cipher(org,sh["shop_id"],tok)
-        def get(path,params):
-            if _tt_is_paused(org): raise show_money.Refused("paused")
-            if tok.get("shop_cipher"): params=dict(params,shop_cipher=tok["shop_cipher"])
-            return _tt_request("GET",TIKTOK_API_BASE+path,params=params,signed=True,access_token=tok["access_token"])
+    for shop,get in _money_shops(org,shops):
         c=sdb(org)
         try:
             show_money.ensure(c)
-            try: show_money.sync(c,get,str(sh["shop_id"]),int(time.time())); err=""
+            try: show_money.sync(c,get,shop,int(time.time())); err=""
             except Exception as e: c.rollback(); err=str(e)[:200]; _tt_log("money sync failed for %s: %s"%(org,err))
             if err=="paused": return False
             show_money.state(c,error=err,**({} if err else {"synced":int(time.time())})); c.commit()
         finally: c.close()
     return True
+
+def _money_shops(org, shops, until=None):
+    """(shop_id, get) for each shop that granted finance. `get` only reads; it stops on a pause and, if given, at `until`."""
+    for sh in shops:
+        if show_money.SCOPE not in (sh["granted_scopes"] or ""): continue
+        tok=_tt_valid_token(org,sh["shop_id"])
+        if not tok or not tok.get("access_token"): continue
+        tok=_tt_ensure_cipher(org,sh["shop_id"],tok)
+        def get(path,params,tok=tok):
+            if _tt_is_paused(org): raise show_money.Refused("paused")
+            left=until-time.time() if until else 30
+            if left<1: raise show_money.Refused("time is up")
+            if tok.get("shop_cipher"): params=dict(params,shop_cipher=tok["shop_cipher"])
+            return _tt_request("GET",TIKTOK_API_BASE+path,params=params,signed=True,access_token=tok["access_token"],timeout=min(30,left))
+        yield str(sh["shop_id"]),get
+
+MONEY_LIVE_TEXT={"done":"Fees, payouts and reserve loaded.","estimate":"Fees and payouts loaded. They are TikTok's estimates until the orders settle.",
+    "waiting":"TikTok has no fees for this live's orders yet. They are added on their own when it does.",
+    "later":"Fees and payouts are still loading and will be added on their own.","paused":"The TikTok connection is paused, so fees and payouts were not loaded.",
+    "no_permission":"TikTok has not granted finance, so fees and payouts were not loaded.","no_orders":"This live has no orders with a time, so there was nothing to load.",
+    "failed":"Fees and payouts could not be loaded now. They are tried again every 3 hours."}
+
+def _money_for_live(org, label, budget=90):
+    """The money step of loading one live. Call it after the live's rows are committed. It reads from TikTok (or Whatnot),
+    writes only the money tables, can run again at any time, stops after about `budget` seconds and NEVER raises, so it can
+    never keep a live from loading. -> {"state": a key of MONEY_LIVE_TEXT, "text": ..., "with_figures": n, "orders": n}"""
+    out={"state":"failed","with_figures":0,"orders":0}; c=None
+    try:
+        c=sdb(org); show_money.ensure(c); c.commit()
+        kind=c.execute("SELECT MAX(platform) FROM shipments WHERE import_label=?",(label,)).fetchone()[0]
+        if kind=="whatnot":
+            _whatnot_stats_refresh(c,label); m=show_money.whatnot_money(c,label)
+            out["state"]="estimate" if m and m["left"] is not None else "waiting"
+        else: out=_money_for_tiktok_live(org,c,label,time.time()+budget)
+    except Exception as e: _tt_log("money of one live failed for %s: %s"%(org,str(e)[:200]))
+    finally:
+        try: c and c.close()
+        except Exception: pass
+    out["text"]=MONEY_LIVE_TEXT[out["state"]]
+    return out
+
+def _money_for_tiktok_live(org, c, label, until):
+    out={"state":"no_orders","with_figures":0,"orders":0}
+    span=show_money.live_span(c,label,_parse_sale_dt)
+    if not span: return out
+    if _tt_is_paused(org): return dict(out,state="paused")
+    p=pdb(); shops=[dict(r) for r in p.execute("SELECT shop_id,granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; p.close()
+    if not any(show_money.SCOPE in (s["granted_scopes"] or "") for s in shops): return dict(out,state="no_permission")
+    err="" ; asked=False
+    for shop,get in _money_shops(org,shops,until):
+        asked=True
+        try: show_money.sync_live(c,get,shop,span,int(time.time()))
+        except Exception as e: c.rollback(); err=str(e)[:200]; _tt_log("money of one live: %s"%err)
+    m=show_money.tiktok_money(c,label)
+    if m: o=m["orders"]; out.update(with_figures=o["settled"]+o["estimated"],orders=o["settled"]+o["estimated"]+o["missing"])
+    if err or not asked: state={"paused":"paused","time is up":"later"}.get(err,"failed")
+    else: state="waiting" if not m else "done" if not o["estimated"] and not o["missing"] else "estimate"
+    return dict(out,state=state)
 
 def _money_sync_loop():
     # One gunicorn worker wins the file lock and runs it; the rest skip (same as the TikTok sweep).

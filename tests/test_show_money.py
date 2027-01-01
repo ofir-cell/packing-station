@@ -55,7 +55,7 @@ class TikTok:
         self.statements, self.unsettled, self.calls, self.fail = statements, list(unsettled), [], None
 
     def __call__(self, path, params):
-        self.calls.append(path)
+        self.calls.append(path); self.asked = getattr(self, "asked", []) + [(path, params)]
         if self.fail and self.fail in path:
             return {"code": 105005, "message": "no permission"}
         if path == M.STATEMENTS:
@@ -129,6 +129,32 @@ def test_a_refused_call_keeps_the_old_estimates(db):
         M.sync(db, tt, "shop", TS)
     db.rollback()
     assert M.tiktok_money(db, "L1")["estimate"] == 8300
+
+
+def test_the_money_of_one_live_alone(db):
+    _ship(db, "1", rev=100); _ship(db, "2", rev=100); _ship(db, "x", label="L2", rev=100, at=T0 - timedelta(days=5))
+    old = _order("Ox", est=True, order_create_time=TS - 5 * M.DAY)
+    M.sync_live(db, TikTok([], [old]), "shop", M.live_span(db, "L2", datetime.fromisoformat), TS)
+    tt = TikTok([], [_order("O1", est=True), _order("O2", est=True)])
+    span = M.live_span(db, "L1", datetime.fromisoformat); assert span == (TS - M.DAY, TS + M.DAY)
+    for _ in range(3):                                                # pressing Load again changes nothing
+        M.sync_live(db, tt, "shop", span, TS + 3600)
+    assert M.tiktok_money(db, "L1")["estimate"] == 2 * 8300 and M.tiktok_money(db, "L2")["estimate"] == 8300
+    asked = [p for path, p in tt.asked if path == M.UNSETTLED]; assert {p["search_time_ge"] for p in asked} == {span[0]}
+    tt.unsettled.pop(0); tt.statements.append(_st("S1", [_order("O1"), _hold("O1", -20)]))      # the first order settled
+    M.sync_live(db, tt, "shop", span, TS + 6 * M.DAY); m = M.tiktok_money(db, "L1")
+    assert m["orders"] == {"settled": 1, "estimated": 1, "missing": 0} and m["reserve"] == 2000 and m["left"] == 2 * 8300
+    tt.asked.clear(); M.sync(db, tt, "shop", TS + 6 * M.DAY)          # loading one live is not the shop's first full load
+    first = [p for path, p in tt.asked if path == M.STATEMENTS][0]; assert first["statement_time_ge"] == TS + (6 - M.FIRST_DAYS) * M.DAY
+    assert M.live_span(db, "nope", datetime.fromisoformat) is None
+
+
+def test_the_database_is_not_locked_while_tiktok_answers(db):
+    _ship(db, "1", rev=100); db.commit(); tt = TikTok([_st("S1", [_order("O1")])], [_order("O1", est=True)]); inside = []
+    def get(path, params):
+        inside.append(db.in_transaction); return tt(path, params)
+    M.sync(db, get, "shop", TS); M.sync_live(db, get, "shop", (TS - M.DAY, TS + M.DAY), TS)
+    assert inside and not any(inside)
 
 
 def test_profit_is_only_called_profit_when_every_unit_has_a_cost(db):
@@ -375,6 +401,29 @@ def test_sync_asks_tiktok_only_with_permission_and_only_reads(appmod, monkeypatc
     assert rows() == before                                                     # no show was created, renamed or changed
     tt.fail = "statements"; appmod._money_sync_org(org)
     c = appmod.sdb(org); assert "105005" in M.state(c)["error"]; c.close()
+    c = appmod.pdb(); c.execute("DELETE FROM tiktok_shops WHERE org_id=?", (org,)); c.commit(); c.close()
+
+
+def test_loading_a_live_brings_its_money_and_never_fails(appmod, monkeypatch):
+    org = "sm" + uuid.uuid4().hex[:8]; os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
+    c = appmod.sdb(org); _real(c, "Live A"); c.commit(); c.close()
+    go = lambda label="Live A", **k: appmod._money_for_live(org, label, **k); tt = TikTok([], [_order("OLive A%d" % i, est=True) for i in range(2)])
+    def fake(method, url, params=None, signed=False, access_token=None, timeout=30, **k):
+        assert method == "GET" and timeout <= 30
+        return tt(url[len(appmod.TIKTOK_API_BASE):], params)
+    monkeypatch.setattr(appmod, "_tt_request", fake)
+    before = [tuple(x) for x in appmod.sdb(org).execute("SELECT * FROM shipments ORDER BY 1")]
+    _shop(appmod, org, "seller.order.info"); assert go()["state"] == "no_permission" and not tt.calls
+    _shop(appmod, org, "seller.order.info,seller.finance.info")
+    r = go(); assert (r["state"], r["with_figures"], r["orders"]) == ("estimate", 2, 3) and "estimate" in r["text"] and go() == r
+    assert go("no such live")["state"] == "no_orders" and go(budget=0)["state"] == "later"
+    tt.fail = "unsettled"; assert go()["state"] == "failed"
+    c = appmod.sdb(org); assert M.tiktok_money(c, "Live A")["estimate"] == 16600; c.close()      # a refusal keeps what was there
+    monkeypatch.setattr(appmod, "_tt_request", lambda *a, **k: 1 / 0); assert go()["state"] == "failed"
+    monkeypatch.setattr(appmod, "_tt_valid_token", lambda *a: 1 / 0); assert go()["state"] == "failed"
+    appmod._tt_set_paused(org, True); assert go()["state"] == "paused"; appmod._tt_set_paused(org, False)
+    monkeypatch.setattr(appmod, "sdb", lambda *a: 1 / 0); assert go()["state"] == "failed"; monkeypatch.undo()
+    assert [tuple(x) for x in appmod.sdb(org).execute("SELECT * FROM shipments ORDER BY 1")] == before
     c = appmod.pdb(); c.execute("DELETE FROM tiktok_shops WHERE org_id=?", (org,)); c.commit(); c.close()
 
 
