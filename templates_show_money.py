@@ -6,8 +6,9 @@ SHOW_MONEY_PANEL = r'''<section class="lm" id="lm" aria-live="polite">
 <style>
 .lm{--ink:#1f2430;--t2:#5b616e;--line:#e4e7ec;--bank:#5b4be0;--way:#00a888;--res:#f47230;color:var(--ink);margin-bottom:28px;font-size:14px;line-height:1.45}
 .lm *{box-sizing:border-box}
-.lm .hd{display:flex;align-items:baseline;gap:6px 14px;flex-wrap:wrap;margin-bottom:12px}
+.lm .hd{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin-bottom:12px}
 .lm h2{font-size:22px;font-weight:800;letter-spacing:-.02em;margin:0;overflow-wrap:anywhere}.lm .hd span{color:var(--t2)}
+.lm .hd a{margin-left:auto;border:1px solid var(--line);border-radius:10px;padding:11px 16px;font-weight:700;color:var(--ink);text-decoration:none}.lm .hd a:focus-visible{outline:3px solid #d9d4ff}
 .lm .tag{font-size:12px;font-weight:700;border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--t2)}
 .lm .g{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:12px}
 .lm .b{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-width:0}
@@ -56,7 +57,7 @@ function draw(d){
   var m=d.money,tt=m&&m.source==='tiktok',L=m?m.lines:{},S=d.sold,B=d.boxes,lv=d.live,h='';
   var fees=tt?-(L.commission+L.creators+L.promos+L.ads+L.other):null,est=tt&&m.estimate!==0||m&&!tt;
   h+='<div class="hd"><h2>'+esc(d.show)+'</h2><span class="tag">'+esc(d.platform==='tiktok'?'TikTok':d.platform==='whatnot'?'Whatnot':d.platform||'')+'</span>'+
-     (lv&&lv.start?'<span>'+day(lv.start)+', '+clock(lv.start)+' to '+clock(lv.end)+'</span>':'')+'</div>';
+     (lv&&lv.start?'<span>'+day(lv.start)+', '+clock(lv.start)+' to '+clock(lv.end)+'</span>':'')+'<a href="#stats">Shipments of this live</a></div>';
   if(d.notice)h+='<div class="msg">'+esc(d.notice)+'</div>';
   h+='<div class="g top">'+box('Sold',usd(S.cents,1),sub(plural(S.orders,'order')));
   var f='';
@@ -73,7 +74,7 @@ function draw(d){
   h+='<div class="b two"><div class="l">Picking and packing now</div>'+prog('Picked',B.pct_picked,B.picked)+prog('Packed',B.pct_packed,B.packed)+'</div>';
   h+=box('Live length',lv?dur(lv.sec):null,lv?sub(lv.source==='sales'?'First to last sale':lv.source==='tiktok'?'From TikTok':'From Whatnot'):'');
   h+='<div class="b two"><div class="l">Net working time</div>'+timed('Packing',pa,pa?plural(pa.packers,'packer'):'')+timed('Picking',pk,pk?plural(pk.pickers,'picker'):'')+'</div>';
-  if(tt||!wn)h+=box('In TikTok\u2019s reserve',tt?usd(m.reserve,1):null,tt?sub(m.reserve>0?(m.reserve_to?'Released '+(day(m.reserve_from)===day(m.reserve_to)?day(m.reserve_to):day(m.reserve_from)+' to '+day(m.reserve_to)):'No release date given')+share(m.reserve,L.sales):'Nothing held now'):'');
+  if(tt||!wn)h+=box('In TikTok\u2019s reserve',tt?usd(m.reserve,1):null,tt?sub(m.reserve>0?(m.reserve_to?'Released '+(day(m.reserve_from)===day(m.reserve_to)?day(m.reserve_to):day(m.reserve_from)+' to '+day(m.reserve_to)):'No release date given')+share(m.reserve,L.sales):m.orders.estimated?'TikTok sets it when orders settle':'Nothing held now'):'');
   h+='</div>';
   if(m){
     h+='<div class="where"><div><h3>What is left</h3>';

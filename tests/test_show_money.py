@@ -318,7 +318,7 @@ DRIVER = """<script>(async function(){
   out.text=(document.getElementById('lmOut')||{}).innerText;out.rows=document.querySelectorAll('#listWrap tr.row').length;
   out.wide=document.documentElement.scrollWidth-innerWidth;
   var q=function(s){return [].slice.call(document.querySelectorAll(s))},R=function(e){return e.getBoundingClientRect()};
-  out.cols=q('.lm .g:first-of-type>.b').filter(function(e,i,a){return R(e).top===R(a[0]).top}).length;
+  out.cols=q('.lm .g')[0].children;out.cols=[].slice.call(out.cols).filter(function(e,i,a){return R(e).top===R(a[0]).top}).length;
   out.tall=Math.round(R(document.getElementById('lm')).height);out.heights=q('.lm .g>.b').map(function(e){return Math.round(R(e).height)});
   out.seg=q('.lm .strip i').map(function(e){return Math.round(R(e).width)});
   out.hit=q('.lm .b .r').filter(function(e){var a=R(e.children[0]),b=R(e.children[1]);return a.right>b.left+1&&a.top<b.bottom-2&&b.top<a.bottom-2}).map(function(e){return e.innerText});
