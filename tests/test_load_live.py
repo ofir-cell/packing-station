@@ -165,10 +165,10 @@ def test_paused_or_off_asks_nothing(appmod, shop, load, follow, monkeypatch):
 
 
 def _everything(A):
-    """Every row of every table of the company. tiktok_asked only notes that somebody pressed Load."""
+    """Every row of every table of the company. tiktok_asked and audit_log only note that somebody pressed Load."""
     c = A.sdb(A.DEFAULT_ORG)
     try:
-        names = [r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'tiktok_asked'")]
+        names = [r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('tiktok_asked','audit_log')")]
         return {t: sorted(repr(tuple(r)) for r in c.execute("SELECT * FROM " + t)) for t in names}
     finally: c.close()
 
