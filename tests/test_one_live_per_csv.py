@@ -79,6 +79,15 @@ def shop(appmod, monkeypatch):
     c.commit(); c.close()
 
 
+def _as(A, client, role):
+    """Signed in as a user that exists (an unknown one is signed out before any screen is reached)."""
+    users = A.ldj(A.USERS_FILE) if A.os.path.exists(A.USERS_FILE) else {}
+    users["t-" + role] = {"role": role, "name": role, "org": A.DEFAULT_ORG, "password": "x"}
+    A.svj(A.USERS_FILE, users)
+    with client.session_transaction() as s:
+        s.clear(); s.update(user="t-" + role, name=role, role=role, roles=[role], org=A.DEFAULT_ORG)
+
+
 @pytest.fixture
 def up(admin, shop):
     def go(data, label=None, **form):
@@ -146,8 +155,7 @@ def test_waiting_orders_are_kept_without_buyer_details(appmod, shop):
 def test_hidden_orders_are_for_the_admin_only(appmod, shop, client):
     shop.live(); shop.sweep()
     for role in ("cs", "worker", "manager"):
-        with client.session_transaction() as s:
-            s.clear(); s.update(user=role + "1", name=role + "1", role=role, roles=[role], org=appmod.DEFAULT_ORG)
+        _as(appmod, client, role)
         for path in ("waiting", "status", "rooms", "delivery-overview", "export-orders", "routing", "live-detail"):
             assert client.get("/api/tiktok/" + path).status_code in (302, 401, 403), (role, path)
         for path in ("/api/shows", "/api/shipments", "/api/shows/recent", "/api/pick/shows", "/api/search/o10" + shop.t):
@@ -235,8 +243,7 @@ def test_admin_can_open_it_anyway_and_the_rest_keeps_waiting(appmod, shop, up):
 
 def test_only_the_admin_may_accept_differences(appmod, shop, up, client):
     ids = shop.live(); shop.sweep(); data = shop.csv(ids[1:]); key = up(data)["check"]["key"]
-    with client.session_transaction() as s:
-        s.clear(); s.update(user="cs1", name="cs1", role="cs", roles=["cs"], org=appmod.DEFAULT_ORG)
+    _as(appmod, client, "cs")
     d = up(data, accept=key)
     assert d["ok"] is False and d["can_accept"] is False and ids[0] not in str(d)
     assert _where(appmod, shop) == {}
@@ -314,6 +321,21 @@ def test_order_in_two_boxes_ends_up_in_one_and_a_packed_box_is_never_opened(appm
     w = _where(appmod, shop)
     assert w["a"] == [("NEW", "Live " + shop.t, "pending", 0)] and w["b"] == [("NEW", "Live " + shop.t, "pending", 0)]
     assert w["k"] == [("K1", "Live " + shop.t, "packed", 0)]
+
+
+def test_stock_the_live_scans_took_is_not_taken_again_after_the_join(appmod, shop, up):
+    A = appmod; shop.live(parts=2); _old_part_shows(A, shop)
+    sku = "PR" + shop.t; old = _where(A, shop)["o10"][0][1]
+    c = A.sdb(A.DEFAULT_ORG)
+    c.execute("INSERT INTO products(sku,name,on_hand) VALUES(?,?,9)", (sku, sku))      # 10, one scanned on air
+    c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,1,?)", (old, "o10", sku))
+    c.execute("INSERT INTO live_sales(import_label,sticker_sku,part,product_sku,qty,source) VALUES(?,?,1,?,1,'live')", (old, "o10", sku)); c.commit(); c.close()
+    assert up(shop.csv())["ok"]
+    c = A.sdb(A.DEFAULT_ORG); box = "Po10" + shop.t
+    c.execute("UPDATE shipments SET status='packed' WHERE shipment_id=?", (box,)); A._deplete_stock_for(c, box); c.commit(); c.close()
+    up(shop.csv())
+    assert _q(A, "SELECT on_hand FROM products WHERE sku=?", sku) == [{"on_hand": 9}]
+    assert _q(A, "SELECT import_label l FROM live_sales WHERE product_sku=?", sku) == [{"l": "Live " + shop.t}]
 
 
 def test_regroup_leaves_waiting_orders_and_confirmed_lives_alone(appmod, shop, up, admin):

@@ -1,7 +1,7 @@
 """Cycle-82: BUNDLE during picking — one sold sticker that is physically several products.
 /api/pick/item/<id>/kit-add resolves (show,sticker,part) from the item; the FIRST scan becomes the
 sticker's primary product (show_product_map) and marks it picked like a normal scan; EXTRA scans are
-stored in show_kit so stock comes off every component at pack time. Re-scanning a known one is a no-op."""
+stored in show_kit, and each comes off stock as it is scanned. Re-scanning a known one is a no-op."""
 import uuid
 
 
@@ -48,8 +48,9 @@ def test_first_scan_is_primary_and_picks_extra_goes_to_kit(appmod, client):
     kit = c.execute("SELECT component_sku FROM show_kit WHERE import_label=? AND sticker_sku='638' AND part=1",
                     (label,)).fetchall()
     assert [k["component_sku"] for k in kit] == ["K-B"]          # extra is a kit component
-    # picking never moves stock for THIS item (that happens at pack)
-    assert c.execute("SELECT COUNT(*) n FROM item_kit_depletions WHERE item_id=?", (iid,)).fetchone()["n"] == 0
+    # both products left the shelf with the scans: the first on the line, the extra one beside it
+    assert c.execute("SELECT depleted_sku FROM shipment_items WHERE id=?", (iid,)).fetchone()["depleted_sku"] == "K-A"
+    assert [r["sku"] for r in c.execute("SELECT sku FROM item_kit_depletions WHERE item_id=?", (iid,))] == ["K-B"]
     c.close()
 
 

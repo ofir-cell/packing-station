@@ -303,6 +303,14 @@ def bind(c, csv, show, now, emptied=()):
     for old in emptied:            # a part's own show that has no box left
         if not c.execute("SELECT 1 FROM shipments WHERE import_label=?", (old,)).fetchone():
             c.execute("UPDATE tiktok_rooms SET label=?, custom_name=? WHERE label=?", (show, show, old))
+            # Its stock book-keeping goes along, or the same product would be taken off stock twice.
+            c.execute("UPDATE live_sales SET import_label=? WHERE import_label=?", (show, old))
+            c.execute("""INSERT INTO live_reconcile(import_label,product_sku,applied_extra,items_out)
+                         SELECT ?,product_sku,applied_extra,items_out FROM live_reconcile WHERE import_label=?
+                         ON CONFLICT(import_label,product_sku) DO UPDATE SET applied_extra=COALESCE(applied_extra,0)+COALESCE(excluded.applied_extra,0),
+                           items_out=items_out+excluded.items_out""", (show, old))
+            c.execute("DELETE FROM live_reconcile WHERE import_label=?", (old,))
+            c.execute("UPDATE OR IGNORE cleanup_state SET import_label=? WHERE import_label=?", (show, old))
 
 
 def elsewhere(c, csv):
@@ -338,14 +346,16 @@ def _carry_stickers(c, box, old, new):
     clash = 0
     for it in c.execute("SELECT DISTINCT sku, product_name FROM shipment_items WHERE shipment_id=? AND COALESCE(sku,'')<>''", (box,)).fetchall():
         part = _part(it["product_name"])
+        used = any(_part(r["product_name"]) == part for r in c.execute(
+            "SELECT i.product_name FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=? AND i.sku=? AND i.shipment_id<>?", (old, it["sku"], box)))
+        if not used:       # what the live scans already took off stock for this sticker goes with it
+            c.execute("UPDATE live_sales SET import_label=? WHERE import_label=? AND sticker_sku=? AND COALESCE(part,0)=?", (new, old, it["sku"], part))
         m = c.execute("SELECT * FROM show_product_map WHERE import_label=? AND sticker_sku=? AND part=?", (old, it["sku"], part)).fetchone()
         if not m: continue
         t = c.execute("SELECT product_sku FROM show_product_map WHERE import_label=? AND sticker_sku=? AND part=?", (new, it["sku"], part)).fetchone()
         if t:
             clash += (t["product_sku"] or "") != (m["product_sku"] or "")
             continue
-        used = any(_part(r["product_name"]) == part for r in c.execute(
-            "SELECT i.product_name FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=? AND i.sku=? AND i.shipment_id<>?", (old, it["sku"], box)))
         if used:
             c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_by,photo_url) VALUES(?,?,?,?,0,?,?)",
                       (new, it["sku"], part, m["product_sku"], m["mapped_by"], m["photo_url"]))
