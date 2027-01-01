@@ -110,24 +110,29 @@ def test_a_cancelled_order_stops_and_the_rest_of_the_box_goes_on(appmod, shop, l
     assert "stray" not in w and _q(A, "SELECT COUNT(*) n FROM shipments")[0]["n"] == n and not _q(A, "SELECT 1 FROM tiktok_seen WHERE order_id=?", stray)
 
 
-def test_a_request_to_cancel_holds_the_box_until_there_is_an_answer(appmod, shop, load, follow, client):
-    A = appmod; _loaded(A, shop, load); o = shop.orders["a1" + shop.t]; o["is_buyer_request_cancel"] = True; follow()
-    b = _box(A, shop, "a0"); assert b["hold"] == 1 and "asked to cancel" in b["why"]
+def test_a_request_to_cancel_stops_nothing_until_tiktok_cancels(appmod, shop, load, follow, client):
+    A = appmod; _real_live(A, shop); shop.orders["b" + shop.t]["is_buyer_request_cancel"] = True      # asked before Load
+    d = load(); assert d["ok"] and any("asked to cancel" in n["text"] for n in d["notes"]) and _box(A, shop, "b")["hold"] == 0
+    o = shop.orders["a1" + shop.t]; o["is_buyer_request_cancel"] = True                               # asked after it
+    shop.returns.append({"return_id": "RQ" + shop.t, "order_id": "a1" + shop.t, "return_type": "REFUND", "return_status": "RETURN_OR_REFUND_REQUEST_PENDING", "update_time": 5}); follow()
+    b = _box(A, shop, "a1"); assert b["hold"] == 0 and b["st"] == "pending"
+    item = _q(A, "SELECT id FROM shipment_items WHERE order_id=?", "a1" + shop.t)[0]["id"]; _as(A, client, "picker"); h = {"X-CSRF-Token": "tok"}
+    assert not client.get("/api/shipment/" + b["t"]).get_json().get("held")
+    assert client.post("/api/pick/item/%d/toggle" % item, headers=h, json={}).get_json()["ok"] is True
+    assert {r["action"] for r in _q(A, "SELECT action FROM order_events WHERE shipment_id=?", b["b"])} >= {"cancel_asked", "return_request"}
+    o["is_buyer_request_cancel"] = False; follow(); assert _where(A, shop)["a1"][0][3] == 0           # refused
+    o["status"] = "CANCELLED"; follow(); assert _where(A, shop)["a1"][0][3] == 1                      # cancelled for real
+    assert client.post("/api/pick/item/%d/toggle" % _q(A, "SELECT id FROM shipment_items WHERE order_id=?", "a2" + shop.t)[0]["id"], headers=h, json={}).get_json()["ok"] is True
+
+
+def test_a_hold_that_a_person_set_still_stops_the_box(appmod, shop, load, follow, client, admin):
+    A = appmod; _loaded(A, shop, load); b = _box(A, shop, "a0")
+    admin.post("/api/control/hold", json={"shipment_id": b["b"], "scope": "both", "reason": "mine"}, headers=admin.csrf)
+    shop.orders["a1" + shop.t]["status"] = "CANCELLED"; follow(); assert _box(A, shop, "a0")["why"] == "mine"
     item = _q(A, "SELECT id FROM shipment_items WHERE order_id=?", "a0" + shop.t)[0]["id"]; _as(A, client, "picker"); h = {"X-CSRF-Token": "tok"}
     assert client.get("/api/shipment/" + b["t"]).get_json()["held"] is True
-    r = client.post("/api/pick/item/%d/toggle" % item, headers=h, json={}); assert r.status_code == 200 and r.get_json()["held"] is True
+    assert client.post("/api/pick/item/%d/toggle" % item, headers=h, json={}).get_json()["held"] is True
     assert client.post("/api/pick/complete/" + b["b"], headers=h, json={}).get_json()["held"] is True
-    follow(); assert _box(A, shop, "a0")["hold"] == 1
-    o["is_buyer_request_cancel"] = False; follow(); assert _box(A, shop, "a0")["hold"] == 0              # refused
-    o["is_buyer_request_cancel"] = True; follow(); o.update(is_buyer_request_cancel=False, status="CANCELLED"); follow()     # accepted
-    assert _box(A, shop, "a0")["hold"] == 0 and _where(A, shop)["a1"][0][3] == 1
-
-
-def test_a_hold_that_a_person_set_stays(appmod, shop, load, follow, admin):
-    A = appmod; _loaded(A, shop, load); b = _box(A, shop, "a0")
-    admin.post("/api/control/hold", json={"shipment_id": b["b"], "scope": "pack", "reason": "mine"}, headers=admin.csrf); o = shop.orders["a1" + shop.t]
-    o["is_buyer_request_cancel"] = True; follow(); assert _box(A, shop, "a0")["why"] == "mine"
-    o["is_buyer_request_cancel"] = False; follow(); assert _box(A, shop, "a0")["hold"] == 1
 
 
 @pytest.mark.parametrize("o,text", [("b", "Don't ship"), ("a1", "other orders too")])

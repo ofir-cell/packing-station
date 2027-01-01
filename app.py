@@ -21265,23 +21265,23 @@ def _tt_refresh_csv_order(c, order, was=None):
         c.execute("UPDATE shipments SET tracking_code=? WHERE shipment_id=? AND COALESCE(tracking_code,'')=''",(trk,sid))
 
 TT_LEFT=("IN_TRANSIT","DELIVERED","COMPLETED")
-TT_HOLD,TT_HOLD_OUT="TikTok","TikTok (take out)"      # held_by: ends by itself / a person has to look
+TT_HOLD="TikTok"      # held_by
 
 def _tt_asked(c, oid):
     """Did the buyer ask TikTok to cancel this order, as far as we knew until now?"""
     r=c.execute("SELECT news FROM tiktok_seen WHERE order_id=?",(str(oid),)).fetchone()
     return bool(r and '"ask": true' in (r["news"] or ""))
 
-def _tt_hold(c, box, reason, by=TT_HOLD):
+def _tt_hold(c, box, reason):
     """Stop a box for picking and packing. A hold that a person set stays as it is."""
-    if box["hold"] and box["held_by"] not in (TT_HOLD,TT_HOLD_OUT): return
-    c.execute("UPDATE shipments SET hold=1,hold_scope='both',hold_reason=?,held_by=?,held_at=CURRENT_TIMESTAMP WHERE shipment_id=?",(reason[:200],by,box["shipment_id"]))
+    if box["hold"] and box["held_by"] !=TT_HOLD: return
+    c.execute("UPDATE shipments SET hold=1,hold_scope='both',hold_reason=?,held_by=?,held_at=CURRENT_TIMESTAMP WHERE shipment_id=?",(reason[:200],TT_HOLD,box["shipment_id"]))
 
 def _tt_floor_news(c, order, asked=False, was=None):
     """What a change at TikTok means for the people at the tables. Runs right after the order itself was brought
     up to date (a cancelled line is off the box by then).
-      request to cancel waiting -> the whole box is held, for picking and packing, until TikTok has an answer
-      refused or taken back     -> that hold ends by itself
+      request to cancel         -> only written in the order's history. It stops nothing: the seller refuses these,
+                                   so only a real cancellation at TikTok counts
       cancelled, box not packed -> nothing more to do: the line is off, an empty box is cancelled
       cancelled, box packed     -> held for a manager: the box must not leave, or something has to come out
       already on its way        -> only written in the order's history"""
@@ -21295,16 +21295,8 @@ def _tt_floor_news(c, order, asked=False, was=None):
         if ask and not asked: _oev(c,sid,"cancel_asked","The buyer asked TikTok to cancel order %s"%oid+(" (the box already left)" if gone else ""),actor="tiktok-sync")
         if asked and not ask and st!="CANCELLED": _oev(c,sid,"cancel_ask_ended","The request to cancel order %s was refused or taken back"%oid,actor="tiktok-sync")
         if st=="CANCELLED" and was!="CANCELLED" and packed and not gone:
-            _tt_hold(c,b,"Order %s was cancelled at TikTok after packing. "%short+("This box holds other orders too: open it and take that order out." if b["left_here"] else "Don't ship this box: take it out and put the items back."),TT_HOLD_OUT)
-            _oev(c,sid,"cancelled_after_pack","Order %s was cancelled at TikTok after the box was packed"%oid,actor="tiktok-sync"); continue
-        if gone:
-            if b["hold"] and b["held_by"]==TT_HOLD: c.execute("UPDATE shipments SET hold=0 WHERE shipment_id=?",(sid,))
-            continue
-        if ask and not asked:
-            _tt_hold(c,b,"The buyer asked to cancel order %s. Put this box aside until TikTok has an answer."%short); continue
-        if b["hold"] and b["held_by"]==TT_HOLD and not c.execute("""SELECT 1 FROM shipment_items i JOIN tiktok_seen t ON t.order_id=i.order_id
-                WHERE i.shipment_id=? AND COALESCE(i.cancelled,0)=0 AND t.status<>'CANCELLED' AND t.news LIKE '%"ask": true%' LIMIT 1""",(sid,)).fetchone():
-            c.execute("UPDATE shipments SET hold=0 WHERE shipment_id=?",(sid,)); _oev(c,sid,"hold_release","No request to cancel is open any more",actor="tiktok-sync")
+            _tt_hold(c,b,"Order %s was cancelled at TikTok after packing. "%short+("This box holds other orders too: open it and take that order out." if b["left_here"] else "Don't ship this box: take it out and put the items back."))
+            _oev(c,sid,"cancelled_after_pack","Order %s was cancelled at TikTok after the box was packed"%oid,actor="tiktok-sync")
 
 def _tt_take(c, order, shop_id="", sku_map=None, overhead=None):
     """What every automatic path (sweep, webhook) does with an order: keep it hidden in tiktok_seen,
@@ -21941,7 +21933,7 @@ def _tt_load_live(org, room_id, first=0, last=0, name="", who="", days=45):
     def note(text,rows=()): notes.append({"text":text,"rows":[str(x) for x in rows][:100]})
     if nolabel: note("%d order(s) have no label at TikTok yet. Their boxes can still change: press Load again after the labels are printed"%len(nolabel))
     asks=[o for o in paid if o.get("is_buyer_request_cancel") and live_load.status(o) in live_load.TO_SHIP+("ON_HOLD",)]
-    if asks: note("%d buyer(s) asked to cancel. Their boxes are held until TikTok has an answer"%len(asks),[o["id"] for o in asks])
+    if asks: note("%d buyer(s) asked to cancel. Nothing is stopped unless TikTok really cancels"%len(asks),[o["id"] for o in asks])
     if unpaid: note("%d order(s) are not paid yet, so they are not in the live"%len(unpaid),[o["id"] for o in unpaid])
     shelf=live_load.parts(orders,_tt_order_rows)
     for p in shelf:
@@ -22072,7 +22064,7 @@ def _tt_follow_ids(org, shop, oids):
     return n
 
 def _tt_take_returns(org, shop, body):
-    """Return and refund requests. Noted in the history of the box; a box that is still here is held."""
+    """Return and refund requests. Noted in the history of the box; they stop nothing."""
     got=None; page=""
     for v in TT_RETURN_VERSIONS:
         try: got=_tt_shop_call(org,shop,"POST","/return_refund/%s/returns/search"%v,params={"page_size":50,"sort_field":"update_time","sort_order":"ASC"},body=body); break
@@ -22090,12 +22082,10 @@ def _tt_take_returns(org, shop, body):
                 if not rid or (old and old["status"]==st): continue
                 c.execute("INSERT INTO tiktok_returns VALUES(?,?,?,?,?,?) ON CONFLICT(return_id) DO UPDATE SET status=excluded.status,type=excluded.type,updated=excluded.updated",
                           (rid,oid,kind,st,(r.get("return_reason_text") or r.get("return_reason") or "")[:200],int(r.get("update_time") or 0)))
-                over=st.endswith(("_REJECT","_CANCEL")); n+=1
+                n+=1
                 for b in c.execute("""SELECT shipment_id,status,COALESCE(tt_status,'') tt_status,COALESCE(hold,0) hold,COALESCE(held_by,'') held_by FROM shipments
                                       WHERE shipment_id IN (SELECT shipment_id FROM shipment_items WHERE order_id=?)""",(oid,)).fetchall():
                     _oev(c,b["shipment_id"],"return_request","%s at TikTok for order %s: %s"%(kind.replace("_"," ").capitalize() or "Return",oid,st.replace("_"," ").lower()),actor="tiktok-sync")
-                    if not over and b["status"] not in ("shipped","cancelled") and b["tt_status"] not in TT_LEFT:
-                        _tt_hold(c,b,"The buyer asked for a refund of order …%s before it left. Ask a manager."%oid[-6:],TT_HOLD_OUT)
             c.commit()
         finally: c.close()
         page=got.get("next_page_token") or ""
@@ -22104,8 +22094,8 @@ def _tt_take_returns(org, shop, body):
     return n
 
 def _tt_follow_once(org):
-    """The safety net under TikTok's pushes, every TT_FOLLOW_EVERY seconds: what changed since the last look, every
-    open request to cancel, and once a day each order that still waits for picking or packing."""
+    """The safety net under TikTok's pushes, every TT_FOLLOW_EVERY seconds: what changed since the last look,
+    and once a day each order that still waits for picking or packing."""
     st=_tt_follow_switch(org); began=int(time.time()); said=[]
     c=pdb()
     try: shops=[r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1 AND shop_id NOT GLOB '*[^0-9]*'",(org,)).fetchall()]
@@ -22122,17 +22112,13 @@ def _tt_follow_once(org):
                 if not page or not _tt_follow_on(org): return not page
             return False
         whole=some({"update_time_ge":max(began-3*86400,(st["at"] or began-7200)-120)},300)
-        some({"is_buyer_request_cancel":True},20)
         c=sdb(org)
         try:
             _tt_rooms_ensure(c)
-            asks=[r["order_id"] for r in c.execute("""SELECT DISTINCT t.order_id FROM tiktok_seen t JOIN shipment_items i ON i.order_id=t.order_id JOIN shipments s ON s.shipment_id=i.shipment_id
-                                                     WHERE t.news LIKE '%"ask": true%' AND t.status<>'CANCELLED' AND s.status<>'shipped'""")]
             open_=[r["order_id"] for r in c.execute("""SELECT DISTINCT i.order_id FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
                         WHERE s.platform='tiktok' AND s.status IN ('pending','giveaway','picked','issue') AND COALESCE(i.cancelled,0)=0 AND COALESCE(i.order_id,'')<>''
                           AND COALESCE(s.tt_status,'') NOT IN ('IN_TRANSIT','DELIVERED','COMPLETED') AND s.imported_at>=datetime('now','-45 days')""")] if began-(st["opened_at"] or 0)>86400 else []
         finally: c.close()
-        _tt_follow_ids(org,shop,asks)
         if open_: _tt_follow_ids(org,shop,open_)
         try: _tt_take_returns(org,shop,{"update_time_ge":max(began-3*86400,(st["at"] or began-86400)-120)})
         except TTError as e: said.append("returns: "+str(e))
@@ -24315,7 +24301,7 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
     <button id="pauseBtn" class="btn g" style="margin-left:4px">…</button>
   </div>
   <div style="margin-top:10px"><b>After a live is loaded:</b> <span id="folState" class="pill">…</span> <button id="folBtn" class="btn g" style="margin-left:4px">…</button></div>
-  <div class="mut" id="folMsg" style="margin-top:6px">When on, orders of lives that are already here follow TikTok until they are packed: a cancelled order stops at picking and packing, a request to cancel holds the box until TikTok has an answer. It never opens a live, adds an order or answers a buyer.</div>
+  <div class="mut" id="folMsg" style="margin-top:6px">When on, orders of lives that are already here follow TikTok until they are packed: an order that TikTok cancelled stops at picking and packing. A request to cancel stops nothing. It never opens a live, adds an order or answers a buyer.</div>
   <div class="mut" id="pauseMsg" style="margin-top:6px">When paused, nothing is taken from TikTok. After you resume, the last 14 days are caught up by themselves. Nothing opens a show: that is what the CSV does.</div>
   <div class="mut" id="waitMsg" style="margin-top:6px"></div>
   <div class="row" style="margin-top:14px;border-top:1px solid #f0f1f4;padding-top:14px">
