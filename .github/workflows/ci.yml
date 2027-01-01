@@ -34,7 +34,16 @@ jobs:
           pip install -r requirements.txt pytest pytest-timeout
 
       - name: Tests
+        env:
+          SHOW_SHOT_DIR: ${{ runner.temp }}
         run: python -m pytest -q --timeout=600 tests
+
+      - name: Pictures (temporary)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: show-pictures
+          path: ${{ runner.temp }}/*.png
 
       - name: Inline JS syntax check
         run: python check_js.py
