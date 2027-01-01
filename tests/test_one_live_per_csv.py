@@ -329,7 +329,7 @@ def test_part_shows_of_the_past_are_joined_by_the_file(appmod, shop, up, admin):
     c.execute("UPDATE shipment_items SET depleted_qty=1, depleted_sku='S' WHERE shipment_id=?", ("Po10" + shop.t,)); c.commit(); c.close()
     assert sorted(s["worked"] for s in mine()) == [0, 0, 0, 1]
     d = up(shop.csv()); assert d["ok"], d
-    assert [n["kind"] for n in d["joined"]["notes"]] == ["joined"] and mine() == []
+    assert [n["kind"] for n in d["joined"]["notes"]] == ["not_fresh", "joined"] and mine() == []
     w = _where(appmod, shop)
     assert {v[0][1] for v in w.values()} == {"Live " + shop.t} and all(len(v) == 1 for v in w.values()) and w["o10"][0][2] == "packed"
     assert _q(appmod, "SELECT depleted_qty FROM shipment_items WHERE order_id=?", "o10" + shop.t) == [{"depleted_qty": 1}]

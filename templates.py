@@ -4469,7 +4469,7 @@ function runImport(force,accept){
           '<b>'+(d.unique_skus||0)+'</b> unique products · <b>'+(d.skus_missing_weight||0)+'</b> still need weights set';
         if(d.joined){
           var j=d.joined;
-          res.innerHTML+='<br><br><b>'+(j.accepted?'⚠️ Opened with the differences you accepted':'✓ The file matches TikTok')+'</b><br>'+
+          res.innerHTML+='<br><br><b>'+(j.accepted?'⚠️ Opened with the differences you accepted':j.fresh?'✓ The file matches TikTok':'✓ Opened by the file, without the full check against TikTok')+'</b><br>'+
             '<b>'+j.matched+'</b> of '+j.orders+' orders matched by order number · one live, '+j.parts.length+' part(s)'+checkParts(j)+
             (j.notes||[]).map(checkRows).join('');
         }

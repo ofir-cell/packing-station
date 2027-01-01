@@ -290,7 +290,7 @@ def check(c, csv, plan, fresh=True):
     if plan["surplus"]: note("surplus", "In this show, but not in this file: they stay", [{"order": x["order"], "status": x["status"]} for x in plan["surplus"]])
     if plan["split_buyers"]: note("split_buyers", "Buyers with more than one box in this live", [{"buyer": b["buyer"], "boxes": len(b["boxes"])} for b in plan["split_buyers"]])
     key = hashlib.sha1(json.dumps([plan["key"], issues], sort_keys=True).encode()).hexdigest()[:16]
-    return {"orders": len(live), "matched": len(live) - len(lost), "parts": parts, "issues": issues, "notes": notes, "key": key}
+    return {"orders": len(live), "matched": len(live) - len(lost), "parts": parts, "issues": issues, "notes": notes, "fresh": fresh, "key": key}
 
 
 def bind(c, csv, show, now, emptied=()):
