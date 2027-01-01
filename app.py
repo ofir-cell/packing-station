@@ -20685,7 +20685,8 @@ def _tt_order_news(order):
     """The part of an order worth keeping while it waits: nothing about the buyer."""
     return json.dumps({"id":str(order.get("id") or ""),"status":(order.get("status") or order.get("order_status") or "").upper(),
         "cancel_reason":order.get("cancel_reason") or "","delivery_time":order.get("delivery_time") or 0,
-        "shipping_due_time":order.get("shipping_due_time") or 0,"tracking_number":(order.get("tracking_number") or "").strip(),
+        "shipping_due_time":order.get("shipping_due_time") or 0,"update_time":order.get("update_time") or 0,
+        "packages":[{"id":p["id"]} for p in (order.get("packages") or []) if p.get("id")],"tracking_number":(order.get("tracking_number") or "").strip(),
         "line_items":[{k:li.get(k) for k in ("seller_sku","product_name","quantity","display_status","cancel_reason") if li.get(k)}
                       for li in (order.get("line_items") or [])]},sort_keys=True)
 

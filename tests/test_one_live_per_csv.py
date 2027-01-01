@@ -147,11 +147,13 @@ def test_hidden_orders_are_for_the_admin_only(appmod, shop, client):
     shop.live(); shop.sweep()
     for role in ("cs", "worker", "manager"):
         with client.session_transaction() as s:
-            s.clear(); s.update(user=role, role=role, roles=[role], org=appmod.DEFAULT_ORG)
+            s.clear(); s.update(user=role + "1", name=role + "1", role=role, roles=[role], org=appmod.DEFAULT_ORG)
         for path in ("waiting", "status", "rooms", "delivery-overview", "export-orders", "routing", "live-detail"):
             assert client.get("/api/tiktok/" + path).status_code in (302, 401, 403), (role, path)
-        for path in ("/api/shows", "/api/shipments", "/api/shows/recent"):
-            assert shop.t not in client.get(path).get_data(as_text=True), (role, path)
+        for path in ("/api/shows", "/api/shipments", "/api/shows/recent", "/api/pick/shows", "/api/search/o10" + shop.t):
+            r = client.get(path); print(role, path, r.status_code)
+            assert shop.t not in r.get_data(as_text=True).replace("o10" + shop.t, ""), (role, path)
+        assert role == "worker" or client.get("/api/shows").status_code == 200
 
 
 def test_sweep_goes_back_to_where_the_last_whole_one_began(appmod, shop):
@@ -234,7 +236,7 @@ def test_admin_can_open_it_anyway_and_the_rest_keeps_waiting(appmod, shop, up):
 def test_only_the_admin_may_accept_differences(appmod, shop, up, client):
     ids = shop.live(); shop.sweep(); data = shop.csv(ids[1:]); key = up(data)["check"]["key"]
     with client.session_transaction() as s:
-        s.clear(); s.update(user="cs", role="cs", roles=["cs"], org=appmod.DEFAULT_ORG)
+        s.clear(); s.update(user="cs1", name="cs1", role="cs", roles=["cs"], org=appmod.DEFAULT_ORG)
     d = up(data, accept=key)
     assert d["ok"] is False and d["can_accept"] is False and ids[0] not in str(d)
     assert _where(appmod, shop) == {}
