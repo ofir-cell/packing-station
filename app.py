@@ -49,6 +49,7 @@ from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new r
 from templates_purchasing2 import PURCHASING2_HTML  # redesigned purchasing screen (new route, opt-in)
 from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before vs after a change (admin only)
 import pack_pace
+import live_compare
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -1683,6 +1684,10 @@ def sdb_init(org):
         done_by TEXT,
         show_start TEXT
     )""")
+    # csv_at: when a CSV was joined with TikTok's own orders for this show. From then on the CSV
+    # decides what is in the show, and TikTok only reports cancellations and delivery.
+    try: c.execute("ALTER TABLE show_state ADD COLUMN csv_at TEXT")
+    except Exception: pass
     # Key/value settings: manager PIN hash, permissions config, etc.
     c.execute("""CREATE TABLE IF NOT EXISTS settings(
         key TEXT PRIMARY KEY,
@@ -6956,6 +6961,39 @@ def api_shipments_import():
     _cfgrow = c.execute("SELECT packaging_overhead_g FROM weight_config WHERE id=1").fetchone()
     _overhead = _cfgrow["packaging_overhead_g"] if _cfgrow else 30
 
+    # ── Join with the orders TikTok sent ─────────────────────────────────
+    # Orders are matched by order number. If anything differs, nothing is written: the person sees
+    # exactly what, and decides (accept = the key of the differences they saw).
+    joined = None; elsewhere = {}
+    if platform == "tiktok":
+        _tt_rooms_ensure(c); c.commit()
+        c.execute("BEGIN IMMEDIATE")   # nobody changes a box between the check and the join
+        try:
+            _csv = live_compare.read_csv(norm)
+            if live_compare.known(c, _csv):
+                plan = live_compare.compare(c, _csv, label)
+                chk = live_compare.check(c, _csv, plan)
+                _boss = "admin" in session_roles()   # only the admin may open a live that doesn't match
+                if not _boss:                        # others see what kind of difference, not the hidden orders
+                    for _i in chk["issues"] + chk["notes"]: _i["rows"] = []
+                if chk["issues"] and not (_boss and (request.form.get("accept") or "") == chk["key"]):
+                    c.rollback(); c.close()
+                    return jsonify({"ok": False, "check": chk, "label": label, "can_accept": _boss,
+                                    "error": "The file and TikTok don't show the same orders. Nothing was imported."})
+                fixed = live_compare.apply(c, plan, session.get("name", "")[:60], datetime.now().isoformat(timespec="seconds"),
+                                           weigh=lambda _c, b: _recompute_shipment_weight(_c, b, overhead=_overhead), event=_oev)
+                live_compare.bind(c, _csv, label, datetime.now().isoformat(timespec="seconds"), fixed["from_shows"])
+                elsewhere = live_compare.elsewhere(c, _csv)
+                joined = dict(chk, accepted=bool(chk["issues"]), fixed=fixed)
+            c.commit()
+        except Exception:
+            c.rollback(); c.close()
+            raise
+    # An order whose box was already worked on stays where it is: never a second copy of it.
+    for _pid in list(by_pkg) if elsewhere else []:
+        by_pkg[_pid] = [n for n in by_pkg[_pid] if n["order_id"] not in elsewhere]
+        if not by_pkg[_pid]: del by_pkg[_pid]
+
     # ── Show-window attribution ──────────────────────────────────────────
     # Determine when this show started. If the user didn't type it, default to the
     # earliest sale time in the file (≈ when the show began). Store it, then build the
@@ -7085,7 +7123,11 @@ def api_shipments_import():
                 # pack double-deduct inventory (or break un-depletion). Carry it forward.
                 if (pr["dq"] or 0) > 0 or pr["depleted_sku"]:
                     prev_depleted[_k] = (pr["dq"] or 0, pr["depleted_sku"])
-            c.execute("DELETE FROM shipment_items WHERE shipment_id=?", (pkg_id,))
+            if joined:   # an order in this box that the file doesn't list stays in it
+                _ids = sorted({n["order_id"] for n in group})
+                c.execute("DELETE FROM shipment_items WHERE shipment_id=? AND (COALESCE(order_id,'')='' OR order_id IN (%s))" % ",".join("?" * len(_ids)), [pkg_id] + _ids)
+            else:
+                c.execute("DELETE FROM shipment_items WHERE shipment_id=?", (pkg_id,))
             # cycle-88: a sold sticker is one physical item. Some exports list the SAME sticker twice
             # (same sku AND same product name) — that created a duplicate pick line (e.g. #955 showing
             # twice). Collapse exact duplicates into one line, keeping the larger quantity. Different
@@ -7132,6 +7174,8 @@ def api_shipments_import():
         # cancellation flipped it to 'cancelled', put it back so the packer can pack it.
         for _pid in by_pkg:
             _unflip_cancelled_shipment(c, _pid)
+        if joined:   # what TikTok knows since the file was made: cancelled, delivered, ship-by
+            for _order in live_compare.news(c, _csv): _tt_refresh_csv_order(c, _order)
         c.commit()
     finally:
         c.close()
@@ -7165,7 +7209,8 @@ def api_shipments_import():
         _c.commit(); _c.close()
     except Exception as e:
         print("import_files record error:", e, flush=True)
-    alog("shipments.import","%s '%s': %d new, %d updated"%(platform,label,inserted,updated))
+    alog("shipments.import","%s '%s': %d new, %d updated%s"%(platform,label,inserted,updated,
+         "" if not joined else (", matched with TikTok" if not joined["accepted"] else ", opened with differences: "+", ".join("%s %d"%(i["kind"],i["count"]) for i in joined["issues"]))))
     # A winner who was waiting for an order may now have one in this import — attach it.
     gv_attached=_autoattach_giveaways()
     # If this show was run in Live Mode, true-up the live depletions against the CSV truth.
@@ -7199,6 +7244,7 @@ def api_shipments_import():
         "skus_missing_weight": len(sku_missing),
         "missing_sku_list": sku_missing[:50],
         "live_reconciled": live_reconciled,
+        "joined": joined,
     })
 
 
@@ -20373,11 +20419,12 @@ def api_reprint():
         return [r for r in rr if int(_sticker_part(r["product_name"]) or 0)==part]
     rows=_resolve()
     pulled=False
-    if not rows and _tiktok_ready() and not _tt_is_paused(org):
-        # Not in the system yet — pull this org's recent orders straight from TikTok, then
-        # look again. This makes reprint self-sufficient: no manual CSV/Sync needed first.
+    if not rows and _tiktok_ready() and not _tt_is_paused(org) and not _tt_autosync_on():
+        # Bring the orders that are already here up to date (an order may have been cancelled and
+        # taken back), then look again. It used to open a show for every other live of the last two
+        # weeks too, each time a sticker wasn't found. With auto-sync on everything is up to date.
         try:
-            _tt_pull_core(org, days=REPRINT_PULL_DAYS); pulled=True
+            _tt_pull_core(org, days=REPRINT_PULL_DAYS, open_new=False); pulled=True
         except Exception as e:
             _tt_log("reprint pull failed for %s: %r"%(org,e))
         rows=_resolve()
@@ -20488,13 +20535,12 @@ def _tt_ingest_order(org, shop_id, order_id):
     c.execute("""INSERT INTO tiktok_orders(order_id,org_id,shop_id,status,line_items,create_time,raw,updated_at)
          VALUES(?,?,?,?,?,?,?,?)
          ON CONFLICT(org_id,order_id) DO UPDATE SET status=excluded.status,line_items=excluded.line_items,
-           create_time=excluded.create_time,updated_at=excluded.updated_at""",
+           create_time=excluded.create_time,raw=excluded.raw,updated_at=excluded.updated_at""",
       (str(order_id), org, str(shop_id), str(o.get("order_status") or o.get("status") or ""),
        json.dumps(items), int(o.get("create_time") or 0), json.dumps(o)[:40000], _nl))
     c.commit(); c.close()
-    # Phase 1: also materialize the order as a shipment in the tenant's DB so it flows
-    # into the live show automatically (same tables the CSV uses). Skipped while paused —
-    # the order stays parked in tiktok_orders above and a later Sync/Pull brings it in.
+    # Keep the order hidden until the CSV of its live arrives, or bring it up to date if it is
+    # already in the system (_tt_take). Skipped while paused: the sweep catches up afterwards.
     if _tt_is_paused(org):
         _tt_log("ingest paused — parked %s without materializing for %s"%(order_id,org))
         return
@@ -20503,7 +20549,9 @@ def _tt_ingest_order(org, shop_id, order_id):
         _tt_log("ingest before cutover — parked %s without materializing for %s"%(order_id,org))
         return
     try:
-        sc=sdb(org); _tt_apply_order(sc, o); sc.commit(); sc.close()
+        sc=sdb(org)
+        try: _tt_rooms_ensure(sc); _tt_take(sc, o, shop_id); sc.commit()
+        finally: sc.close()
     except Exception as e:
         _tt_log("apply-to-shipment failed %s: %r"%(order_id,e))
     _tt_log("ingested order %s (%d line groups) for %s"%(order_id,len(items),org))
@@ -20620,6 +20668,118 @@ def _tt_rooms_ensure(c):
         if _name not in cols:
             try: c.execute("ALTER TABLE tiktok_rooms ADD COLUMN "+_ddl)
             except Exception: pass
+    # Every order TikTok sent us, one short row each: no buyer, no address. An order that is here and
+    # in no shipment is WAITING: no list, queue, search or count of the warehouse shows it until the
+    # CSV of its live is uploaded. room_id = ONE PART of a live (TikTok opens a new room per part).
+    # news = what TikTok knows that the CSV doesn't (status, cancelled lines, delivery, ship-by).
+    c.execute("""CREATE TABLE IF NOT EXISTS tiktok_seen(
+        order_id TEXT PRIMARY KEY, room_id TEXT, shop_id TEXT, create_time INTEGER, status TEXT,
+        part TEXT, units INTEGER, dead_units INTEGER, cents INTEGER, news TEXT)""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_tt_seen_room ON tiktok_seen(room_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_tt_seen_ct ON tiktok_seen(create_time)")
+
+TT_TO_SHIP=("AWAITING_SHIPMENT","PARTIALLY_SHIPPING","AWAITING_COLLECTION","ON_HOLD")
+TT_SEEN_KEEP_DAYS=180
+
+def _tt_order_news(order):
+    """The part of an order worth keeping while it waits: nothing about the buyer."""
+    return json.dumps({"id":str(order.get("id") or ""),"status":(order.get("status") or order.get("order_status") or "").upper(),
+        "cancel_reason":order.get("cancel_reason") or "","delivery_time":order.get("delivery_time") or 0,
+        "shipping_due_time":order.get("shipping_due_time") or 0,"tracking_number":(order.get("tracking_number") or "").strip(),
+        "line_items":[{k:li.get(k) for k in ("seller_sku","product_name","quantity","display_status","cancel_reason") if li.get(k)}
+                      for li in (order.get("line_items") or [])]},sort_keys=True)
+
+def _tt_stage(c, order, shop_id=""):
+    """Note one order from TikTok in tiktok_seen. Opens nothing. Returns (changed, status before)."""
+    oid=str(order.get("id") or "")
+    if not oid: return False, None
+    old=c.execute("SELECT status,news FROM tiktok_seen WHERE order_id=?",(oid,)).fetchone()
+    news=_tt_order_news(order)
+    if old and old["news"]==news: return False, old["status"]
+    try: ct=int(order.get("create_time") or 0)
+    except Exception: ct=0
+    units=dead=cents=0; name=""
+    for r in _tt_order_rows(order):
+        x=min(r["quantity"],r.get("cancelled_units",0)); q=r["quantity"]-x
+        units+=q; dead+=x; cents+=int(round(r["revenue"]*100*q/max(1,r["quantity"])))
+        name=name or r["product_name"]
+    c.execute("""INSERT INTO tiktok_seen(order_id,room_id,shop_id,create_time,status,part,units,dead_units,cents,news) VALUES(?,?,?,?,?,?,?,?,?,?)
+                 ON CONFLICT(order_id) DO UPDATE SET room_id=COALESCE(NULLIF(excluded.room_id,''),room_id),
+                   shop_id=COALESCE(NULLIF(excluded.shop_id,''),shop_id), status=excluded.status, part=excluded.part,
+                   units=excluded.units, dead_units=excluded.dead_units, cents=excluded.cents, news=excluded.news""",
+              (oid,_tt_room_id(order),str(shop_id or ""),ct,(order.get("status") or order.get("order_status") or "").upper(),
+               name[:120],units,dead,cents,news))
+    return True, (old["status"] if old else None)
+
+def _tt_own_show(c, oid):
+    """The show this order is already in, or None."""
+    r=c.execute("""SELECT s.import_label lbl FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                   WHERE i.order_id=? AND COALESCE(s.import_label,'')<>'' LIMIT 1""",(str(oid or ""),)).fetchone()
+    return r["lbl"] if r else None
+
+def _tt_from_csv(c, oid):
+    """True when this order is in a show that a CSV opened. There the CSV decides (see _tt_refresh_csv_order)."""
+    return bool(c.execute("""SELECT 1 FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+        LEFT JOIN show_state st ON st.import_label=s.import_label
+        WHERE i.order_id=? AND (COALESCE(s.import_batch,'')<>'tiktok-api' OR COALESCE(st.csv_at,'')<>'') LIMIT 1""",(str(oid or ""),)).fetchone())
+
+def _tt_refresh_csv_order(c, order, was=None):
+    """News from TikTok about an order that came in with a CSV. The CSV decides which live and which
+    box it is in, who bought it and for how much. TikTok decides what happened since: cancelled,
+    delivered, ship-by, a tracking number for a box that has none. Picking and packing are left alone,
+    except that a cancelled product must not go out."""
+    oid=str(order.get("id") or "")
+    lines=[dict(r) for r in c.execute("""SELECT i.id, i.shipment_id, i.sku, i.product_name, COALESCE(i.cancelled,0) cancelled, s.import_label, s.status box_status
+        FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.order_id=?""",(oid,)).fetchall()]
+    if not lines: return
+    st=(order.get("status") or order.get("order_status") or "").upper(); label=lines[0]["import_label"]; sid=lines[0]["shipment_id"]
+    why=order.get("cancel_reason") or "cancelled on TikTok"
+    norm=lambda a,b:((a or "").strip()," ".join((b or "").split()).lower())
+    if st=="CANCELLED":
+        if any(not l["cancelled"] for l in lines):
+            _apply_cancel_rows(c,[{"order_id":oid,"sku":"","product_name":"","cancel_reason":why}],"tiktok",label,"tiktok-api")
+            _oev(c,sid,"cancelled","Order %s was cancelled on TikTok"%oid,actor="tiktok-sync")
+    else:
+        dead={norm(r["sku"],r["product_name"]) for r in _tt_order_rows(order) if r["cancelled_units"]>=r["quantity"]}
+        hit=[l for l in lines if not l["cancelled"] and norm(l["sku"],l["product_name"]) in dead]
+        if hit:
+            _apply_cancel_rows(c,[{"order_id":oid,"sku":l["sku"],"product_name":l["product_name"],"cancel_reason":why} for l in hit],"tiktok",label,"tiktok-api")
+            _oev(c,sid,"cancelled","%d product(s) of order %s were cancelled on TikTok"%(len(hit),oid),actor="tiktok-sync")
+        elif was=="CANCELLED" and st and not dead and all(l["cancelled"] for l in lines):
+            # TikTok took back its own cancellation (a cancellation made here is never undone)
+            c.execute("UPDATE shipment_items SET cancelled=0, cancel_reason=NULL WHERE order_id=?",(oid,))
+            for x in sorted({l["shipment_id"] for l in lines}):
+                if _unflip_cancelled_shipment(c,x): _oev(c,x,"uncancelled","TikTok reports order %s active again"%oid,actor="tiktok-sync")
+    dvs,dvd,dva=_tt_delivery(order)
+    try: due=int(order.get("shipping_due_time") or 0)
+    except Exception: due=0
+    c.execute("""UPDATE shipments SET
+                   delivery_status=CASE WHEN COALESCE(delivery_status,'') IN ('DELIVERED','RETURNED') THEN delivery_status ELSE COALESCE(?,delivery_status) END,
+                   delivery_detail=CASE WHEN COALESCE(delivery_status,'') IN ('DELIVERED','RETURNED') THEN delivery_detail ELSE COALESCE(?,delivery_detail) END,
+                   delivered_at=COALESCE(delivered_at,?), ship_by=CASE WHEN ?>0 THEN ? ELSE ship_by END,
+                   tt_status=COALESCE(NULLIF(?,''),tt_status) WHERE shipment_id=?""",(dvs,dvd,dva,due,due,st,sid))
+    trk=(order.get("tracking_number") or "").strip()
+    if trk and not c.execute("SELECT 1 FROM shipments WHERE tracking_code=?",(trk,)).fetchone():
+        c.execute("UPDATE shipments SET tracking_code=? WHERE shipment_id=? AND COALESCE(tracking_code,'')=''",(trk,sid))
+
+def _tt_take(c, order, shop_id="", sku_map=None, overhead=None):
+    """What every automatic path (sweep, webhook) does with an order: keep it hidden in tiktok_seen,
+    and, only if it is already in the system, bring that up to date. It can never open a show."""
+    changed,was=_tt_stage(c, order, shop_id)
+    if changed: _tt_apply_order(c, order, sku_map=sku_map, overhead=overhead, open_new=False, was=was)
+    return changed
+
+def _tt_waiting(org):
+    """Orders TikTok sent that still have to ship and are in no show, and since when. Numbers only."""
+    c=sdb(org)
+    try:
+        _tt_rooms_ensure(c)
+        q=""" FROM tiktok_seen t %s WHERE t.status IN (%s) AND NOT EXISTS(SELECT 1 FROM shipment_items i WHERE i.order_id=t.order_id)"""
+        ph=",".join("?"*len(TT_TO_SHIP))
+        r=c.execute("SELECT COUNT(*) n, MIN(NULLIF(t.create_time,0)) since, COUNT(DISTINCT NULLIF(t.room_id,'')) parts"+q%("",ph),TT_TO_SHIP).fetchone()
+        late=c.execute("SELECT COUNT(*) n"+q%("JOIN tiktok_rooms r ON r.room_id=t.room_id JOIN show_state st ON st.import_label=r.label AND COALESCE(st.csv_at,'')<>''",ph),TT_TO_SHIP).fetchone()["n"]
+    finally: c.close()
+    return {"orders":r["n"] or 0,"parts":r["parts"] or 0,"since":r["since"] or 0,"since_text":_tt_daytime(r["since"]) if r["since"] else "","late":late or 0}
 
 def _tt_room_customs(c):
     """{room_id: custom_name} — names the user set by hand (sticky across regroup)."""
@@ -20717,8 +20877,10 @@ def _tt_room_label(c, order, room_id):
         return row["label"]
     if base: lbl="%s · %s"%(base[:70], _tt_daytime(ct)); named=1
     else: lbl="Live · "+_tt_daytime(ct); named=0
-    c.execute("INSERT OR REPLACE INTO tiktok_rooms(room_id,label,start_ts,named) VALUES(?,?,?,?)",(room_id,lbl,ct,named))
-    return lbl
+    c.execute("""INSERT INTO tiktok_rooms(room_id,label,start_ts,named) VALUES(?,?,?,?)
+                 ON CONFLICT(room_id) DO UPDATE SET label=excluded.label,start_ts=excluded.start_ts,named=excluded.named
+                 WHERE COALESCE(label,'')=''""",(room_id,lbl,ct,named))
+    return c.execute("SELECT label FROM tiktok_rooms WHERE room_id=?",(room_id,)).fetchone()["label"]
 
 def _tt_label_for_order(c, order):
     """Pick the show (import_label) for an order. PRIMARY: TikTok's real live room id — every
@@ -20809,13 +20971,30 @@ def _tt_order_in_nonapi(c, oid, tracking=None, pkg=None):
 
 _TT_KEEP_LOCAL_STATUS=("picked","issue","packed","shipped","cancelled")
 
-def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None):
+_TT_DLV={"IN_TRANSIT":("IN_TRANSIT","In transit · per TikTok"),
+         "AWAITING_COLLECTION":("AWAITING_COLLECTION","Label made · awaiting carrier pickup"),
+         "DELIVERED":("DELIVERED","Delivered · per TikTok"),
+         "COMPLETED":("DELIVERED","Delivered · per TikTok")}
+
+def _tt_delivery(order):
+    """(status, detail, delivered_at) straight from TikTok's OWN order status (USPS is not relied on,
+    they charge per scan). AWAITING_COLLECTION = label made but not collected yet, NOT in transit."""
+    if order.get("delivery_time"):
+        try: at=datetime.fromtimestamp(int(order["delivery_time"])).isoformat(timespec="seconds")
+        except Exception: at=None
+        return "DELIVERED","Delivered · per TikTok",at
+    a,b=_TT_DLV.get((order.get("status") or "").upper(),(None,None))
+    return a,b,None
+
+def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=True, was=None):
     """Create/update a shipment (+items) from a TikTok API order, in the SAME shipments/
     shipment_items tables the CSV importer uses, so every existing screen works unchanged.
-    Idempotent: safe to call repeatedly as the order's status changes. Returns the label."""
+    Idempotent: safe to call repeatedly as the order's status changes. Returns the label.
+    open_new=False: only orders that are already in the system are touched (every automatic path).
+    open_new="known": same, but those orders may get a new show name (regroup).
+    was: the status TikTok gave last time, for an order that came with a CSV."""
     oid=str(order.get("id") or "")
     if not oid: return None
-    if label is None: label=_tt_label_for_order(c, order)
     if sku_map is None:
         sku_map={r["sku"]: r["weight_g"] for r in c.execute("SELECT sku, weight_g FROM sku_weights").fetchall()}
     if overhead is None:
@@ -20842,18 +21021,29 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None):
     # is never imported twice (once from CSV, once from the API).
     _trk=(order.get("tracking_number") or "").strip() or None
     if _tt_order_in_nonapi(c, oid, _trk, pkg):
-        return None   # order already in the system (e.g. CSV) — skip, no duplicate
+        _tt_refresh_csv_order(c, order, was)
+        return None   # order already in the system (e.g. CSV) — no duplicate
+    if _tt_from_csv(c, oid):   # an API box that a CSV took over
+        _tt_refresh_csv_order(c, order, was)
+        return None
+    exo=c.execute("""SELECT i.shipment_id, s.status, s.hold FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                     WHERE i.order_id=? AND COALESCE(s.import_batch,'')='tiktok-api' LIMIT 1""",(oid,)).fetchone()
+    if not exo and open_new is not True: return None
+    if label is None: label=(_tt_own_show(c, oid) if exo else None) or _tt_label_for_order(c, order)
     # Migration: once a real package id appears, drop OUR earlier synthetic placeholder
     # (API-owned only) so the order isn't counted twice (pending TT-<id> → shipped PKG<id>).
     if pkg and ("TT-"+oid)!=ship_id:
         c.execute("DELETE FROM shipment_items WHERE shipment_id=?", ("TT-"+oid,))
         c.execute("DELETE FROM shipments WHERE shipment_id=? AND COALESCE(import_batch,'')='tiktok-api'", ("TT-"+oid,))
     # Reuse our own earlier shipment for this order if it exists under a different key.
-    exo=c.execute("""SELECT i.shipment_id FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
-                     WHERE i.order_id=? AND COALESCE(s.import_batch,'')='tiktok-api' LIMIT 1""",(oid,)).fetchone()
-    if exo and exo["shipment_id"] and exo["shipment_id"]!=ship_id:
-        if ship_id.startswith("TT-") or not pkg:
+    if exo and exo["shipment_id"]!=ship_id and not (pkg and exo["shipment_id"]=="TT-"+oid):
+        _to=c.execute("SELECT status FROM shipments WHERE shipment_id=?",(ship_id,)).fetchone()
+        if ship_id.startswith("TT-") or exo["status"] not in ("pending","picked") or exo["hold"] or (_to and _to["status"] in ("packed","shipped")):
             ship_id=exo["shipment_id"]
+        else:
+            # TikTok put the order in another package (combined). Move it, or it would be in two boxes.
+            live_compare._rebox(c, {"order":oid,"box":exo["shipment_id"],"to":ship_id,"tracking":""}, _tt_own_show(c, oid) or label)
+            _recompute_shipment_weight(c, exo["shipment_id"], overhead=overhead)
     # Final guard: if the target shipment_id exists but isn't API-owned, abort (protect it).
     _own=c.execute("SELECT COALESCE(import_batch,'') ib FROM shipments WHERE shipment_id=?",(ship_id,)).fetchone()
     if _own and _own["ib"]!="tiktok-api":
@@ -20871,20 +21061,7 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None):
     except Exception: ship_fee=0.0
     try: ship_by=int(order.get("shipping_due_time") or 0)   # 'must ship by' deadline (epoch)
     except Exception: ship_by=0
-    # Delivery status straight from TikTok's OWN order status (USPS is not relied on — they
-    # charge per scan). AWAITING_COLLECTION = label made but carrier hasn't collected (NOT in
-    # transit). We never let this DOWNGRADE a terminal DELIVERED/RETURNED (see the UPDATE).
-    _TT_DLV={"IN_TRANSIT":("IN_TRANSIT","In transit · per TikTok"),
-             "AWAITING_COLLECTION":("AWAITING_COLLECTION","Label made · awaiting carrier pickup"),
-             "DELIVERED":("DELIVERED","Delivered · per TikTok"),
-             "COMPLETED":("DELIVERED","Delivered · per TikTok")}
-    dvs=dvd=dva=None
-    if order.get("delivery_time"):
-        dvs,dvd="DELIVERED","Delivered · per TikTok"
-        try: dva=datetime.fromtimestamp(int(order["delivery_time"])).isoformat(timespec="seconds")
-        except Exception: dva=None
-    elif status_api in _TT_DLV:
-        dvs,dvd=_TT_DLV[status_api]
+    dvs,dvd,dva=_tt_delivery(order)   # never downgrades a DELIVERED/RETURNED box (see the UPDATE)
     # all-gift order → giveaway; else cancelled → cancelled; else keep local packed/shipped
     all_gift = rows and all(r["is_gift"] for r in rows)
     ex=c.execute("SELECT shipment_id, status FROM shipments WHERE shipment_id=?",(ship_id,)).fetchone()
@@ -21059,10 +21236,48 @@ def _tt_enqueue_ingest(org, shop_id, order_id):
         _tt_ingest_pending.add(key)
     return True
 
+TT_CATCHUP_DAYS=14
+
+def _tt_swept_at(org, shop_id, ts=None):
+    """When the last complete sweep of this shop began (epoch). With ts: remember it."""
+    c=pdb()
+    try:
+        _tt_shops_ensure(c)
+        if ts: c.execute("UPDATE tiktok_shops SET swept_at=? WHERE org_id=? AND shop_id=?",(int(ts),org,str(shop_id))); c.commit(); return ts
+        r=c.execute("SELECT swept_at FROM tiktok_shops WHERE org_id=? AND shop_id=?",(org,str(shop_id))).fetchone()
+        return int((r["swept_at"] if r else 0) or 0)
+    finally: c.close()
+
+def _tt_take_page(org, shop_id, orders):
+    """Take in one page of orders. Returns (new or changed, left for the next sweep)."""
+    if not orders: return 0,0
+    sc=sdb(org); n=0; bad=0
+    try:
+        try: sc.execute("PRAGMA busy_timeout=60000")   # wait, don't abort, under concurrent writes
+        except Exception: pass
+        _tt_rooms_ensure(sc)
+        skus={r["sku"]: r["weight_g"] for r in sc.execute("SELECT sku, weight_g FROM sku_weights").fetchall()}
+        _cfg=sc.execute("SELECT packaging_overhead_g FROM weight_config WHERE id=1").fetchone()
+        ovh=_cfg["packaging_overhead_g"] if _cfg else 30
+        for o in orders:
+            # Commit PER ORDER: one short write transaction each, so the sweep never holds the write
+            # lock against a busy floor. An order that failed is taken again by the next sweep.
+            try:
+                if _tt_take(sc, o, shop_id, skus, ovh): n+=1
+                sc.commit()
+            except Exception as e:
+                try: sc.rollback()
+                except Exception: pass
+                if "locked" in str(e).lower(): bad+=1   # count, don't flood the log stream
+                else: _tt_log("sweep apply failed %s: %r"%(o.get("id"),e))
+        sc.execute("DELETE FROM tiktok_seen WHERE create_time>0 AND create_time<?",(int(time.time())-TT_SEEN_KEEP_DAYS*86400,)); sc.commit()
+    finally: sc.close()
+    return n,bad
+
 def _tt_sweep_once(window_sec=7200):
-    """Poll each connected shop for orders updated in the last window_sec and ingest them.
-    Run often with a short window for near-real-time; occasionally wide as a safety net.
-    Fully idempotent — _tt_apply_order never touches non-API shows."""
+    """Poll each connected shop for orders updated since the last sweep (at least window_sec) and keep
+    them in tiktok_seen. Orders already in the system are brought up to date. It never opens a show:
+    a live opens when its CSV is uploaded."""
     if not _tiktok_ready(): return
     if not _tt_autosync_on(): return   # selection-only: no auto-ingest for any org (CS pulls lives)
     c=pdb()
@@ -21077,48 +21292,30 @@ def _tt_sweep_once(window_sec=7200):
             tok=_tt_ensure_cipher(org, shop_id, tok)
             base_params={"page_size":100,"sort_field":"update_time","sort_order":"DESC"}
             if tok.get("shop_cipher"): base_params["shop_cipher"]=tok["shop_cipher"]
-            orders=[]; page_token=""; pages=0
-            while pages<30:
+            # Start where the last complete sweep began, so nothing is missed after a pause, a restart
+            # or an outage. Up to TT_CATCHUP_DAYS back; what it finds stays hidden, so this is no flood.
+            began=int(time.time()); last=_tt_swept_at(org, shop_id)
+            since=max(began-TT_CATCHUP_DAYS*86400, min(began-int(window_sec), (last or 0)-120))
+            page_token=""; pages=0; n=0; busy=0; whole=False; _co=_tt_cutover(org)
+            while pages<300:
                 p=dict(base_params)
                 if page_token: p["page_token"]=page_token
                 res=_tt_request("POST", TIKTOK_API_BASE+"/order/%s/orders/search"%TIKTOK_API_VERSION,
-                                params=p, body={"update_time_ge": int(time.time())-int(window_sec)},
+                                params=p, body={"update_time_ge": since},
                                 signed=True, access_token=tok["access_token"])
-                if res.get("code"): break
+                if res.get("code"):
+                    _tt_log("sweep: TikTok answered %s for %s"%(res.get("code"),org)); break
                 d=res.get("data") or {}
-                orders.extend(d.get("orders") or [])
+                a,b=_tt_take_page(org, shop_id, [o for o in (d.get("orders") or []) if not _co or int(o.get("create_time") or 0)>=_co])
+                n+=a; busy+=b
                 page_token=d.get("next_page_token") or ""
                 pages+=1
-                if not page_token: break
-            if not orders: continue
-            _co=_tt_cutover(org)
-            if _co:
-                orders=[o for o in orders if int(o.get("create_time") or 0) >= _co]  # honour the start-from cutover
-            if not orders: continue
-            sc=sdb(org)
-            try: sc.execute("PRAGMA busy_timeout=60000")   # wait, don't abort, under concurrent writes
-            except Exception: pass
-            skus={r["sku"]: r["weight_g"] for r in sc.execute("SELECT sku, weight_g FROM sku_weights").fetchall()}
-            _cfg=sc.execute("SELECT packaging_overhead_g FROM weight_config WHERE id=1").fetchone()
-            ovh=_cfg["packaging_overhead_g"] if _cfg else 30
-            n=0; busy=0
-            for o in orders:
-                # Commit PER ORDER: one short write transaction each, so the sweep never
-                # holds the write lock across hundreds of orders. The old code committed
-                # only at the very end — one long transaction that, against a busy floor,
-                # could not keep the write lock and failed EVERY order with 'database is
-                # locked'. A locked order is left for the next sweep (eventually consistent).
-                try:
-                    _tt_apply_order(sc, o, sku_map=skus, overhead=ovh)
-                    sc.commit(); n+=1
-                except Exception as e:
-                    try: sc.rollback()
-                    except Exception: pass
-                    if "locked" in str(e).lower(): busy+=1   # count, don't flood the log stream
-                    else: _tt_log("sweep apply failed %s: %r"%(o.get("id"),e))
-            sc.close()
-            if busy: _tt_log("sweep: %d order(s) deferred (database busy) for %s — retrying next sweep"%(busy,org))
-            if n: _tt_log("sweep ingested %d order(s) for %s"%(n,org))
+                if not page_token: whole=True; break
+                if _tt_is_paused(org): break   # paused in the middle: stop at once
+            else: whole=True; _tt_log("sweep: more than %d pages for %s, older changes left out"%(pages,org))
+            if whole and not busy: _tt_swept_at(org, shop_id, began)
+            if busy: _tt_log("sweep: %d order(s) deferred for %s — retrying next sweep"%(busy,org))
+            if n: _tt_log("sweep noted %d new or changed order(s) for %s"%(n,org))
         except Exception as e:
             _tt_log("sweep failed for %s: %r"%(org,e))
 
@@ -21253,6 +21450,8 @@ def _tt_shops_ensure(c):
         cols={r[1] for r in c.execute("PRAGMA table_info(tiktok_shops)").fetchall()}
         if "deauthorized_at" not in cols:
             c.execute("ALTER TABLE tiktok_shops ADD COLUMN deauthorized_at TEXT")
+        if "swept_at" not in cols:
+            c.execute("ALTER TABLE tiktok_shops ADD COLUMN swept_at INTEGER DEFAULT 0")
     except Exception: pass
 
 def _tt_mark_deauthorized(shop_id, org=None):
@@ -21288,6 +21487,7 @@ def _tt_purge_shop_data(org, shop_id, drop_shop=True):
     c.commit(); c.close()
     try:
         sc=sdb(org)
+        _tt_rooms_ensure(sc); sc.execute("DELETE FROM tiktok_seen WHERE shop_id=?",(str(shop_id),))
         out["anonymized"]=sc.execute("""UPDATE shipments SET buyer_username=NULL, buyer_name=NULL,
                            address_full=NULL, postal_code=NULL
                            WHERE COALESCE(import_batch,'')='tiktok-api'
@@ -21391,7 +21591,7 @@ def api_tiktok_webhook():
     return jsonify({"code":0,"message":"success"})
 
 @app.route("/api/tiktok/status")
-@req_role("admin")
+@_admin_role_only
 def api_tiktok_status():
     org=current_org() or DEFAULT_ORG
     c=pdb()
@@ -21403,11 +21603,17 @@ def api_tiktok_status():
         "FROM tiktok_orders WHERE org_id=? ORDER BY updated_at DESC LIMIT 50",(org,)).fetchall()]
     ev=c.execute("SELECT COUNT(*) n FROM tiktok_events WHERE org_id=?",(org,)).fetchone()
     c.close()
-    return jsonify({"ok":True,"configured":_tiktok_ready(),"has_service_id":bool(TIKTOK_SERVICE_ID),
+    return jsonify({"ok":True,"autosync":_tt_autosync_on(),"waiting":_tt_waiting(org),"configured":_tiktok_ready(),"has_service_id":bool(TIKTOK_SERVICE_ID),
                     "redirect_url":"https://www.getwhatnot.com/api/tiktok/callback",
                     "webhook_url":"https://www.getwhatnot.com/api/tiktok/webhook",
                     "paused":_tt_is_paused(org),"cutover":_tt_cutover(org),
                     "shops":shops,"orders":orders,"event_count":(ev["n"] if ev else 0)})
+
+@app.route("/api/tiktok/waiting")
+@_admin_role_only
+def api_tiktok_waiting():
+    """How many orders wait for the CSV of their live, and since when. Numbers only, admin only."""
+    return jsonify(dict(_tt_waiting(current_org() or DEFAULT_ORG), ok=True, autosync=_tt_autosync_on()))
 
 @app.route("/api/tiktok/pause", methods=["POST"])
 @req_role("admin")
@@ -21565,7 +21771,7 @@ def _tt_pull_live_sessions(org, days=30):
             "normalized":[_tt_norm_session(s) for s in sessions[:20]],
             "raw_sample":(sessions[0] if sessions else last)}
 
-def _tt_materialize_orders(org, orders):
+def _tt_materialize_orders(org, orders, open_new=True):
     """Turn a list of raw TikTok order dicts into the tenant's shows (shipments).
     Shared by the live Pull, the offline import, and regroup-from-stored. Returns
     (sorted_show_labels, count_loaded).
@@ -21599,8 +21805,15 @@ def _tt_materialize_orders(org, orders):
         # Authoritative room→label for the whole batch — isolated so one bad order can't abort
         # the entire build (that would silently load 0 shows).
         room_names={}
+        _tt_rooms_ensure(sc)
         try:
-            room_names=_tt_room_names(sc, orders) or {}
+            room_names=(_tt_room_names(sc, orders) or {}) if open_new else {}
+            # A live that already has a show keeps its name. The name is made of the live's oldest order
+            # IN THIS BATCH, and a batch can start in the middle of a live: naming it again used to put
+            # the newer orders in a second show.
+            for r in sc.execute("""SELECT room_id FROM tiktok_rooms t WHERE COALESCE(label,'')<>'' AND COALESCE(custom_name,'')=''
+                                   AND EXISTS(SELECT 1 FROM shipments s WHERE s.import_label=t.label)""").fetchall():
+                room_names.pop(r["room_id"],None)
             if room_names:
                 _tt_rooms_ensure(sc)
                 starts={}
@@ -21622,12 +21835,11 @@ def _tt_materialize_orders(org, orders):
                 trk=(o.get("tracking_number") or "").strip() or None
                 # Dedupe: if this order is already in the system from a non-API source
                 # (a CSV the warehouse is working), never import a second copy.
+                _,was=_tt_stage(sc, o, o.get("shop_id") or "")
                 if _tt_order_in_nonapi(sc, oid, trk):
+                    _tt_refresh_csv_order(sc, o, was)
                     skipped+=1; continue
-                r=_tt_room_id(o)
-                lbl=room_names.get(r) if r else None
-                if not lbl: lbl=_tt_label_for_order(sc, o)
-                lbl=_tt_apply_order(sc, o, label=lbl, sku_map=skus, overhead=ovh)
+                lbl=_tt_apply_order(sc, o, sku_map=skus, overhead=ovh, open_new=open_new, was=was)
                 if lbl: shows.add(lbl); shipped+=1
             except Exception as e:
                 diag["errors"]+=1; diag["last_error"]=repr(e)[:160]
@@ -21711,12 +21923,13 @@ def _tt_store_raw_orders_bulk(org, orders):
         c.close()
     return n
 
-def _tt_pull_core(org, days=30, room_id=None):
+def _tt_pull_core(org, days=30, room_id=None, open_new=True):
     """Pull recent real orders from the connected shop and materialize them into shows.
     Returns a result dict (never raises). Shared by the Sync button and the regroup action.
     When room_id is given, only orders from that one LIVE room are stored/materialized — this
     is the CS 'selection-only' pull: nothing is auto-filled; a person picks one live and we
-    bring in just that live's orders (see /api/tiktok/pull-live)."""
+    bring in just that live's orders (see /api/tiktok/pull-live).
+    open_new: see _tt_apply_order."""
     c=pdb()
     row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
@@ -21773,23 +21986,24 @@ def _tt_pull_core(org, days=30, room_id=None):
         c.commit(); c.close(); stored+=1
         if len(preview)<10: preview.append({"order_id":oid,"status":o.get("order_status"),"items":items})
     # Phase 1: materialize every pulled order into the tenant's shows (shipments).
-    shows_list, shipped, skipped = _tt_materialize_orders(org, orders)
+    for o in orders: o.setdefault("shop_id", str(shop_id))
+    shows_list, shipped, skipped = _tt_materialize_orders(org, orders, open_new)
     return {"ok":True,"shop":row.get("shop_name") or shop_id,"total":total,
             "fetched":len(orders),"stored":stored,"preview":preview,
             "shows":shows_list,"loaded":shipped,"skipped":skipped,"pages":pages,
             "diag":dict(_TT_LAST_MATERIALIZE)}
 
 @app.route("/api/tiktok/pull", methods=["POST"])
-@req_role("admin")
+@_admin_role_only
 def api_tiktok_pull():
     """Pull recent real orders from the connected shop (Sync button)."""
     org=current_org() or DEFAULT_ORG
     try: days=int((request.get_json(silent=True) or {}).get("days") or 30)
     except Exception: days=30
-    return jsonify(_tt_pull_core(org, days))
+    return jsonify(_tt_pull_core(org, days, None, False))   # nothing opens: a live opens with its CSV
 
 @app.route("/api/tiktok/pull-live", methods=["POST"])
-@req_role("admin","cs")
+@_admin_role_only
 def api_tiktok_pull_live():
     """Selection-only pull for one LIVE room. Customer service picks a live from the list and
     we bring in just that live's orders — the API never auto-fills the warehouse on its own.
@@ -21877,7 +22091,7 @@ def _tt_scan_rooms(org, days=45):
     return {"ok":True,"shop":row.get("shop_name") or shop_id,"rooms":out,"window_days":days}
 
 @app.route("/api/tiktok/rooms")
-@req_role("admin","cs")
+@_admin_role_only
 def api_tiktok_rooms():
     """List recent LIVE rooms for the CS selection screen (read-only; no warehouse changes)."""
     org=current_org() or DEFAULT_ORG
@@ -21896,9 +22110,12 @@ def _tt_regroup_begin(org):
     sc=sdb(org)
     try:
         snap={r["shipment_id"]:r["import_label"] for r in sc.execute(
-            "SELECT shipment_id, import_label FROM shipments WHERE import_batch='tiktok-api'").fetchall()}
-        sc.execute("UPDATE shipments SET import_label=NULL WHERE import_batch='tiktok-api'")
-        for t in ("tiktok_sessions","tiktok_rooms","tiktok_lives"):   # same as before
+            "SELECT shipment_id, import_label FROM shipments WHERE import_batch='tiktok-api' AND COALESCE(import_label,'') NOT IN "
+            "(SELECT import_label FROM show_state WHERE COALESCE(csv_at,'')<>'')").fetchall()}
+        for sid in snap: sc.execute("UPDATE shipments SET import_label=NULL WHERE shipment_id=?",(sid,))
+        _tt_rooms_ensure(sc)
+        sc.execute("DELETE FROM tiktok_rooms WHERE COALESCE(label,'') NOT IN (SELECT import_label FROM show_state WHERE COALESCE(csv_at,'')<>'')")
+        for t in ("tiktok_sessions","tiktok_lives"):   # same as before
             try: sc.execute("DELETE FROM "+t)
             except Exception: pass
         sc.commit()
@@ -21937,14 +22154,14 @@ def api_tiktok_regroup():
         _tt_log("regroup prepare failed: %r"%e)
         return jsonify({"ok":False,"error":"Could not prepare regroup: "+str(e)[:200]})
     try:
-        res=_tt_pull_core(org, days)
+        res=_tt_pull_core(org, days, None, "known")
     finally:
         restored=_tt_regroup_finish(org, snap)
     res["regrouped"]=True; res["relabeled"]=len(snap)-restored; res["kept_old_label"]=restored
     return jsonify(res)
 
 @app.route("/api/tiktok/export-orders")
-@req_role("admin")
+@_admin_role_only
 def api_tiktok_export_orders():
     """Download every raw TikTok order this org has pulled, as one JSON file. Use it to
     carry real order content into the staging/test environment (import there) so the
@@ -22011,7 +22228,7 @@ def api_tiktok_regroup_stored():
         return jsonify({"ok":False,"error":"Could not prepare regroup: "+str(e)[:200]})
     try:
         orders=_tt_stored_orders(org)
-        shows_list, shipped, skipped=_tt_materialize_orders(org, orders)
+        shows_list, shipped, skipped=_tt_materialize_orders(org, orders, "known")
     finally:
         restored=_tt_regroup_finish(org, snap)
     return jsonify({"ok":True,"regrouped":True,"relabeled":len(snap)-restored,"kept_old_label":restored,
@@ -22058,7 +22275,7 @@ def _tt_live_room_detail(org, room_id, versions=None):
     return {"ok":False,"error":"No version answered without an error.","attempts":attempts}
 
 @app.route("/api/tiktok/live-detail")
-@req_role("admin")
+@_admin_role_only
 def api_tiktok_live_detail():
     """Diagnostic: pull one live room's core stats by room_id, to confirm the creator Live-Data
     mapping (room_id → live detail/title). Usage: /api/tiktok/live-detail?room_id=...&version=..."""
@@ -22176,9 +22393,12 @@ def api_tiktok_combinable():
         return jsonify({"ok": False, "error": "TikTok isn't configured for this workspace."})
     r = _tt_fetch_combinable(org)
     groups = _tt_enrich_combine_groups(org, r["groups"])
+    # Orders whose live isn't in the system yet stay hidden here too: only how many groups there are.
+    hidden = sum(1 for g in groups if g["missing_in_app"] == len(g["order_ids"]))
+    groups = [g for g in groups if g["missing_in_app"] < len(g["order_ids"])]
     groups.sort(key=lambda g: (g["already_handled"], -len(g["order_ids"])))
     out = {"ok": True, "path": r["path"], "shops": r["shops"], "groups": groups,
-           "count": len(groups), "orders": sum(len(g["order_ids"]) for g in groups),
+           "count": len(groups), "orders": sum(len(g["order_ids"]) for g in groups), "waiting_groups": hidden,
            "write_enabled": TT_FULFILL_WRITE}
     if session.get("role") == "admin" and request.args.get("raw") == "1":
         out["raw_first"] = r["raw_first"]
@@ -23069,7 +23289,7 @@ def _tt_part_label(name):
     return "Part "+m.group(1) if m else ""
 
 @app.route("/api/tiktok/delivery-overview")
-@req_role("admin","cs")
+@_admin_role_only
 def api_tiktok_delivery_overview():
     """Delivery status of ALL your TikTok orders, read straight from the stored TikTok data —
     independent of the warehouse pipeline (so it shows even for orders not materialized into
@@ -23091,7 +23311,7 @@ def api_tiktok_delivery_overview():
     return jsonify(out)
 
 @app.route("/api/tiktok/routing")
-@req_role("admin")
+@_admin_role_only
 def api_tiktok_routing():
     """Diagnostic: for every stored order, show which show it routed to and the fields that
     drove the decision (product, detected base listing, part, time, store-rider?). Grouped
@@ -23180,7 +23400,7 @@ def api_tiktok_store_products():
     return jsonify({"ok":True,"keywords":kws})
 
 @app.route("/api/tiktok/debug")
-@req_role("admin")
+@_admin_role_only
 def api_tiktok_debug():
     """Admin diagnostics: shows what TikTok's Get Authorized Shops returns, so we can see
     why shop_cipher isn't being populated. Tokens are redacted."""
@@ -23231,7 +23451,7 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
 </style></head><body>__NAVBAR__
 <div class="wrap">
 <h1>🎵 TikTok Shop</h1>
-<div class="sub">Connect your TikTok Shop so live orders flow into the system automatically — no CSV.</div>
+<div class="sub">Connect your TikTok Shop. Orders are kept hidden until you upload the CSV of their live; then the live opens once, with all its parts.</div>
 
 <div class="card">
   <h2>Connection</h2>
@@ -23251,14 +23471,15 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
     <span id="ingState" class="pill ok">checking…</span>
     <button id="pauseBtn" class="btn g" style="margin-left:4px">…</button>
   </div>
-  <div class="mut" id="pauseMsg" style="margin-top:6px">When paused, TikTok keeps broadcasting and orders keep arriving — but nothing is loaded into shows until you resume. Nothing is lost; a Sync after resuming brings them in.</div>
+  <div class="mut" id="pauseMsg" style="margin-top:6px">When paused, nothing is taken from TikTok. After you resume, the last 14 days are caught up by themselves. Nothing opens a show: that is what the CSV does.</div>
+  <div class="mut" id="waitMsg" style="margin-top:6px"></div>
   <div class="row" style="margin-top:14px;border-top:1px solid #f0f1f4;padding-top:14px">
     <span class="lbl">Start from</span>
     <span id="cutState" class="mut">—</span>
     <button id="cutBtn" class="btn g" style="background:#dcfce7;color:#166534">▶ Start API ingestion from now</button>
     <button id="cutClear" class="btn g" style="display:none">Clear</button>
   </div>
-  <div class="mut" id="cutMsg" style="margin-top:6px">Sets a cutover point: the API will ONLY build shows for orders created from that moment on. Use it when you switch from CSV to the API, so it never rebuilds all the old history.</div>
+  <div class="mut" id="cutMsg" style="margin-top:6px">Sets a cutover point: only orders created from that moment on are taken from TikTok.</div>
 </div>
 
 <div class="card">
@@ -23279,8 +23500,8 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
 <div class="card">
   <h2>Recent orders received <span id="evc" class="mut"></span></h2>
   <div class="row" style="margin:0 0 12px">
-    <button id="pullBtn" class="btn g">⤓ Pull &amp; load recent orders into shows</button>
-    <span class="mut">Fetches real orders and loads them into shows automatically (by live session). The CSV upload still works as before.</span>
+    <button id="pullBtn" class="btn g">⤓ Pull recent orders</button>
+    <span class="mut">Fetches recent orders and keeps them hidden until the CSV of their live is uploaded. Lives that are already open are brought up to date.</span>
   </div>
   <div class="row" style="margin:0 0 12px">
     <button id="regroupBtn" class="btn g" style="background:#fef3c7;color:#92400e">↻ Fix show grouping (merge parts into one live)</button>
@@ -23292,7 +23513,7 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
   </div>
   <div class="row" style="margin:0 0 12px">
     <a id="chooseLive" class="btn g" href="/tiktok/lives" style="background:#dcfce7;color:#166534">🎯 Choose a live to load (selection)</a>
-    <span class="mut">Selection-only: pick ONE live from a list and load just its orders — nothing fills in by itself. Customer service can use this too, and rename the live.</span>
+    <span class="mut">Selection-only: pick ONE live from a list and load just its orders — without a CSV. Each part of a live is a separate line here, so use it only when there is no CSV. Admin only.</span>
   </div>
   <div id="sessMsg" class="mut" style="margin:0 0 10px"></div>
   <div id="pullMsg" class="mut"></div>
@@ -23339,7 +23560,8 @@ fetch('/api/tiktok/status').then(function(r){return r.json();}).then(function(d)
   document.getElementById('redir').textContent=d.redirect_url||'';
   document.getElementById('hook').textContent=d.webhook_url||'';
   document.getElementById('evc').textContent=d.event_count?('· '+d.event_count+' webhook events'):'';
-  applyPause(!!d.paused);
+  _auto=!!d.autosync;applyPause(!!d.paused);
+  var w=d.waiting||{};document.getElementById('waitMsg').textContent=w.orders?(w.orders+' order(s) from '+w.parts+' part(s) wait for a CSV, since '+w.since_text+(w.late?'. '+w.late+' of them came after the CSV of their live.':'.')):'No orders are waiting for a CSV.';
   applyCutover(d.cutover||0);
   var sh=document.getElementById('shops');
   if(!d.shops||!d.shops.length){sh.innerHTML='<span class="mut">No shops connected yet. Click “Connect / add a shop”.</span>';}
@@ -23354,10 +23576,10 @@ fetch('/api/tiktok/status').then(function(r){return r.json();}).then(function(d)
       h+='<tr><td>'+esc(o.order_id)+'</td><td>'+esc(o.status||'')+'</td><td>'+items+'</td><td class="mut">'+esc((o.updated_at||'').replace('T',' ').slice(0,16))+'</td></tr>';});
     od.innerHTML=h+'</table>';}
 }).catch(function(){document.getElementById('cfg').textContent='error';});
-var _paused=false;
+var _paused=false,_auto=true;
 function applyPause(p){_paused=p;var st=document.getElementById('ingState');var b=document.getElementById('pauseBtn');
   if(p){st.className='pill off';st.textContent='⏸ Paused';b.textContent='▶ Resume ingestion';b.style.background='#dcfce7';b.style.color='#166534';}
-  else{st.className='pill ok';st.textContent='● Live — ingesting';b.textContent='⏸ Pause ingestion';b.style.background='#fef3c7';b.style.color='#92400e';}}
+  else{st.className=_auto?'pill ok':'pill off';st.textContent=_auto?'● On — orders wait, hidden, for their CSV':'Automatic updates are switched off on the server';b.textContent='⏸ Pause ingestion';b.style.background='#fef3c7';b.style.color='#92400e';}}
 document.getElementById('pauseBtn').onclick=function(){var b=this;b.disabled=true;
   fetch('/api/tiktok/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:!_paused})})
    .then(function(r){return r.json();}).then(function(d){b.disabled=false;if(d&&d.ok)applyPause(!!d.paused);})
@@ -23507,7 +23729,7 @@ document.getElementById('dvRefresh').onclick=function(){var b=this;b.disabled=tr
                 .replace("var IS_STAGING=false","var IS_STAGING="+("true" if IS_STAGING else "false")))
 
 @app.route("/tiktok/lives")
-@req_role("admin","cs")
+@_admin_role_only
 def tiktok_lives_page():
     """Selection-only TikTok screen for customer service: list recent LIVE sessions, pick one,
     pull just that live's orders into the warehouse, and (optionally) give the live a name.
@@ -23590,7 +23812,7 @@ load();
     return html.replace("__NAVBAR__",nav).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
 
 @app.route("/admin/tiktok/routing")
-@req_role("admin")
+@_admin_role_only
 def admin_tiktok_routing_page():
     nav=_navbar("tiktok")
     html="""<!doctype html><html><head><meta charset=utf-8>

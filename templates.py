@@ -4112,6 +4112,7 @@ __NAVBAR__
       <div class="page-title">📦 Shipments</div>
       <div class="page-sub">Imported from TikTok and Whatnot · weight verification per package</div>
     </div>
+    <div id="ttWaiting" style="display:none;font-size:13px;font-weight:700;color:#92400e;background:#fef3c7;border-radius:10px;padding:10px 14px"></div>
     <div class="import-btn-group">
       <button class="import-btn" data-kind="tiktok_orders">＋ TikTok Orders</button>
       <button class="import-btn import-btn-warn" data-kind="tiktok_cancel">＋ TikTok Cancellations</button>
@@ -4339,6 +4340,16 @@ function renderTable(){
   });
 }
 
+// Admin only: how many TikTok orders wait for the CSV of their live. The server refuses anyone else.
+function loadWaiting(){
+  fetch('/api/tiktok/waiting').then(function(r){return r.ok?r.json():null}).then(function(w){
+    var el=document.getElementById('ttWaiting');if(!el)return;
+    el.style.display=(w&&w.ok&&w.orders)?'block':'none';
+    if(w&&w.ok&&w.orders)el.textContent=w.orders+' TikTok order(s) wait for a CSV, since '+w.since_text+(w.late?' · '+w.late+' of them came after the CSV of their live':'');
+  }).catch(function(){});
+}
+loadWaiting();
+
 // Import modal — three entry points (TikTok orders / TikTok cancellations / Whatnot)
 // share a single modal but with context-appropriate copy.
 var modal=document.getElementById('modal');
@@ -4399,7 +4410,32 @@ document.getElementById('csvFile').addEventListener('change',function(){
   }).catch(function(){});
 });
 
-function runImport(force){
+// What the file and TikTok disagree on (or what was joined), as lists. Everything is escaped.
+function checkRows(x){
+  var h='<div style="margin-top:8px"><b>'+escapeHtml(x.title)+(x.count?': '+x.count:'')+'</b>';
+  if(x.rows&&x.rows.length){
+    h+='<div style="max-height:150px;overflow:auto;margin-top:3px;font-size:12px;color:#4b5563">';
+    x.rows.forEach(function(r){
+      var t=[];
+      if(r.order)t.push(r.order);if(r.buyer)t.push(r.buyer);if(r.show)t.push(r.show);if(r.part)t.push(r.part);if(r.sold)t.push('sold '+r.sold);
+      if(r.file!==undefined)t.push(r.file+' in the file, '+r.tiktok+' on TikTok');
+      if(r.boxes)t.push(r.boxes+' boxes'+(r.left?', '+r.left+' stay there':''));
+      if(r.box)t.push('box '+r.box);if(r.status)t.push(r.status);if(r.why)t.push(r.why);
+      h+='<div>'+escapeHtml(t.join(' · '))+'</div>';
+    });
+    if(x.count>x.rows.length)h+='<div>… and '+(x.count-x.rows.length)+' more</div>';
+    h+='</div>';
+  }
+  return h+'</div>';
+}
+function checkParts(c){
+  if(!c.parts||!c.parts.length)return '';
+  return '<div style="margin-top:8px;font-size:12px;color:#4b5563">'+c.parts.map(function(p){
+    return '<div>'+(p.missing?'⚠️ ':'✓ ')+escapeHtml(p.part)+' · '+escapeHtml(p.start)+' · '+p.file+' of '+p.tiktok+' orders in the file</div>';
+  }).join('')+'</div>';
+}
+
+function runImport(force,accept){
   var f=document.getElementById('csvFile').files[0];
   var label=document.getElementById('showName').value.trim();
   var res=document.getElementById('modalResult');
@@ -4409,6 +4445,7 @@ function runImport(force){
   var ss=document.getElementById('showStart');if(ss&&ss.value)fd.append('show_start',ss.value);
   var hn=document.getElementById('hostName');if(hn&&hn.value.trim())fd.append('host',hn.value.trim());
   if(force)fd.append('force','1');
+  if(accept)fd.append('accept',accept);
   var btn=document.getElementById('doImport');btn.disabled=true;btn.textContent='Importing…';
   res.className='modal-result show';res.textContent='Importing… large shows can take up to a minute, please wait.';
   fetch('/api/shipments/import',{method:'POST',body:fd}).then(function(r){
@@ -4430,8 +4467,29 @@ function runImport(force){
           '<b>'+(d.shipments_new||0)+'</b> new shipments · <b>'+(d.shipments_updated||0)+'</b> updated<br>'+
           '<b>'+(d.items||0)+'</b> items · <b>'+(d.skipped_rows||0)+'</b> rows skipped (cancelled/failed)<br>'+
           '<b>'+(d.unique_skus||0)+'</b> unique products · <b>'+(d.skus_missing_weight||0)+'</b> still need weights set';
+        if(d.joined){
+          var j=d.joined;
+          res.innerHTML+='<br><br><b>'+(j.accepted?'⚠️ Opened with the differences you accepted':'✓ The file matches TikTok')+'</b><br>'+
+            '<b>'+j.matched+'</b> of '+j.orders+' orders matched by order number · one live, '+j.parts.length+' part(s)'+checkParts(j)+
+            (j.notes||[]).map(checkRows).join('');
+        }
       }
-      loadShipments();
+      loadShipments();loadWaiting();
+      return;
+    }
+    if(d.check){
+      // The file and TikTok differ: show exactly where, and let the admin decide. Nothing was imported.
+      res.className='modal-result err show';
+      res.innerHTML='<b>⚠️ This file does not match what TikTok sent</b><br>Nothing was imported yet.'+checkParts(d.check)+
+        d.check.issues.map(checkRows).join('')+
+        (d.check.notes.length?'<div style="margin-top:12px;opacity:.85">Good to know</div>'+d.check.notes.map(checkRows).join(''):'')+'<br>'+
+        (d.can_accept?'<button id="chkYes" class="btn btn-p" style="padding:8px 16px">Open the live by the file anyway</button> ':'<b>Only the admin can open a live that does not match.</b> ')+
+        '<button id="chkNo" class="btn btn-s" style="padding:8px 16px">Cancel</button>';
+      var yes=document.getElementById('chkYes');
+      if(yes)yes.addEventListener('click',function(){runImport(force,d.check.key)});
+      document.getElementById('chkNo').addEventListener('click',function(){
+        res.className='modal-result';res.innerHTML='';document.getElementById('csvFile').value='';
+      });
       return;
     }
     if(d.duplicate){
