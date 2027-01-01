@@ -52,6 +52,8 @@ from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before v
 import pack_pace
 import live_load
 import live_compare
+import show_money   # one live: sales, fees, reserve, bank, working time (admin only)
+from templates_show_money import SHOW_MONEY_PANEL
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -6705,6 +6707,7 @@ def _norm_tiktok(row):
         "postal":     s("Zipcode"),
         "status":     s("Order Status"),
         "cancel_reason": s("Cancel Reason"),
+        "paid_time":  s("Paid Time") if "Paid Time" in row else None,   # None = the file does not say
         "created_at": s("Created Time")[:10],
         "created_time": s("Created Time") or s("Paid Time"),   # full timestamp
         "state":      s("State"),
@@ -7383,6 +7386,7 @@ def _apply_cancel_rows(c, norm_rows, source, label, import_batch, authoritative=
     for n in norm_rows:
         if not n.get("order_id"): continue
         by_order.setdefault(n["order_id"], []).append(n)
+    show_money.note_cancelled(c, norm_rows)
     key = lambda sku, name: ((sku or "").strip(), (name or "").strip())
     for oid, group in by_order.items():
         first = group[0]
@@ -13755,6 +13759,147 @@ def pack_pace_page():
         since=(datetime.now()-timedelta(days=7)).strftime("%Y-%m-%dT00:00")
     return PACK_PACE_HTML.replace("__DEFSINCE__",since).replace("__NAVBAR__",_navbar("packpace")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
 
+# ── ONE LIVE: money and working time, on top of the show's shipment list (admin only) ──
+def _whatnot_stats_refresh(c, label):
+    """Whatnot's own figures for a show that was loaded from it, asked again at most every 6 hours."""
+    if STAGING_SAFE or not _wn_ready(): return
+    try: ids=[r["show_id"] for r in c.execute("SELECT show_id FROM whatnot_shows WHERE label=?",(label,)).fetchall()]
+    except sqlite3.OperationalError: return      # no Whatnot show was ever loaded here
+    for sid in ids[:3]:
+        r=c.execute("SELECT fetched_ts FROM whatnot_show_stats WHERE show_id=?",(sid,)).fetchone()
+        if r and time.time()-r["fetched_ts"]<6*3600: continue
+        sc,d=_wn_request("GET","/analytics/shows/%s"%sid,timeout=6)
+        if sc==200 and isinstance(d,dict): show_money.store_whatnot(c,sid,d,int(time.time())); c.commit()
+
+def _money_notice(org, platform, money, state):
+    """Why there are no fees on the screen, in one plain sentence ('' when there is nothing to say)."""
+    if platform=="tiktok" and _tt_is_paused(org):
+        if not money: return "The TikTok connection is paused, so fees, shipping cost, payouts and the reserve can't be loaded. Everything else here comes from this system."
+        at=int(state.get("synced") or 0)
+        return "The TikTok connection is paused. Fees, payouts and the reserve are as of "+(datetime.fromtimestamp(at).strftime("%b %-d, %-I:%M %p") if at else "the last update")+"."
+    if money: return "The last update from TikTok failed, so these figures may be old." if state.get("error") and platform=="tiktok" else ""
+    if platform=="whatnot": return "Whatnot has no figures for this show yet. They come for shows loaded with Load a live."
+    c=pdb(); shops=[r["granted_scopes"] or "" for r in c.execute("SELECT granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
+    if not shops: return "No TikTok shop is connected, so fees, shipping cost and the reserve can't be shown."
+    if not any(show_money.SCOPE in s for s in shops):
+        return "TikTok has not given this app permission to read fees, shipping cost, payouts and the reserve yet."
+    if state.get("error"): return "The last update of fees and payouts from TikTok failed. It is tried again every 3 hours."
+    return "TikTok has no fees for this live's orders yet."
+
+@app.route("/api/show-money")
+@_admin_role_only
+def api_show_money():
+    label=(request.args.get("show") or "").strip()
+    if not label: return jsonify({"ok":False,"error":"show required"}),400
+    c=sdb()
+    try:
+        show_money.ensure(c); _whatnot_stats_refresh(c,label)
+        def log():
+            if os.path.exists(log_file()):
+                with open(log_file()) as f: yield from csv.DictReader(f,fieldnames=LOG_FIELDS)
+        d=show_money.build(c,label,log(),_tt_load_sessions(current_org()),_part_num,_parse_sale_dt)
+        state=show_money.state(c)
+    finally: c.close()
+    if not d: return jsonify({"ok":False,"error":"No such show"}),404
+    d["ok"]=True; d["notice"]=_money_notice(current_org(),d["platform"],d["money"],state)
+    return jsonify(d)
+
+def _money_sync_org(org):
+    """Read-only: bring TikTok's statements, estimates and live sessions of one company up to date.
+    Writes only the money tables and the list of lives: it never creates or changes a show. Nothing is asked while
+    the TikTok connection is paused, and a pause in the middle stops it at the next request."""
+    if _tt_is_paused(org): return False
+    c=pdb(); shops=[dict(r) for r in c.execute("SELECT shop_id,granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
+    if any("shop_analytics" in (s["granted_scopes"] or "") for s in shops): _tt_pull_live_sessions(org,days=30)
+    for shop,get in _money_shops(org,shops):
+        c=sdb(org)
+        try:
+            show_money.ensure(c)
+            try: show_money.sync(c,get,shop,int(time.time())); err=""
+            except Exception as e: c.rollback(); err=str(e)[:200]; _tt_log("money sync failed for %s: %s"%(org,err))
+            if err=="paused": return False
+            show_money.state(c,error=err,**({} if err else {"synced":int(time.time())})); c.commit()
+        finally: c.close()
+    return True
+
+def _money_shops(org, shops, until=None):
+    """(shop_id, get) for each shop that granted finance. `get` only reads; it stops on a pause and, if given, at `until`."""
+    for sh in shops:
+        if show_money.SCOPE not in (sh["granted_scopes"] or ""): continue
+        tok=_tt_valid_token(org,sh["shop_id"])
+        if not tok or not tok.get("access_token"): continue
+        tok=_tt_ensure_cipher(org,sh["shop_id"],tok)
+        def get(path,params,tok=tok):
+            if _tt_is_paused(org): raise show_money.Refused("paused")
+            left=until-time.time() if until else 30
+            if left<1: raise show_money.Refused("time is up")
+            if tok.get("shop_cipher"): params=dict(params,shop_cipher=tok["shop_cipher"])
+            return _tt_request("GET",TIKTOK_API_BASE+path,params=params,signed=True,access_token=tok["access_token"],timeout=min(30,left))
+        yield str(sh["shop_id"]),get
+
+MONEY_LIVE_TEXT={"done":"Fees, payouts and reserve loaded.","estimate":"Fees and payouts loaded. They are TikTok's estimates until the orders settle.",
+    "waiting":"TikTok has no fees for this live's orders yet. They are added on their own when it does.",
+    "later":"Fees and payouts are still loading and will be added on their own.","paused":"The TikTok connection is paused, so fees and payouts were not loaded.",
+    "no_permission":"TikTok has not granted finance, so fees and payouts were not loaded.","no_orders":"This live has no orders with a time, so there was nothing to load.",
+    "failed":"Fees and payouts could not be loaded now. They are tried again every 3 hours."}
+
+def _money_for_live(org, label, budget=90):
+    """The money step of loading one live. Call it after the live's rows are committed. It reads from TikTok (or Whatnot),
+    writes only the money tables, can run again at any time, stops after about `budget` seconds and NEVER raises, so it can
+    never keep a live from loading. -> {"state": a key of MONEY_LIVE_TEXT, "text": ..., "with_figures": n, "orders": n}"""
+    out={"state":"failed","with_figures":0,"orders":0}; c=None
+    try:
+        c=sdb(org); show_money.ensure(c); c.commit()
+        kind=c.execute("SELECT MAX(platform) FROM shipments WHERE import_label=?",(label,)).fetchone()[0]
+        if kind=="whatnot":
+            _whatnot_stats_refresh(c,label); m=show_money.whatnot_money(c,label)
+            out["state"]="estimate" if m and m["left"] is not None else "waiting"
+        else: out=_money_for_tiktok_live(org,c,label,time.time()+budget)
+    except Exception as e: _tt_log("money of one live failed for %s: %s"%(org,str(e)[:200]))
+    finally:
+        try: c and c.close()
+        except Exception: pass
+    out["text"]=MONEY_LIVE_TEXT[out["state"]]
+    return out
+
+def _money_for_tiktok_live(org, c, label, until):
+    out={"state":"no_orders","with_figures":0,"orders":0}
+    span=show_money.live_span(c,label,_parse_sale_dt)
+    if not span: return out
+    if _tt_is_paused(org): return dict(out,state="paused")
+    p=pdb(); shops=[dict(r) for r in p.execute("SELECT shop_id,granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; p.close()
+    if not any(show_money.SCOPE in (s["granted_scopes"] or "") for s in shops): return dict(out,state="no_permission")
+    err="" ; asked=False
+    for shop,get in _money_shops(org,shops,until):
+        asked=True
+        try: show_money.sync_live(c,get,shop,span,int(time.time()))
+        except Exception as e: c.rollback(); err=str(e)[:200]; _tt_log("money of one live: %s"%err)
+    m=show_money.tiktok_money(c,label)
+    if m: o=m["orders"]; out.update(with_figures=o["settled"]+o["estimated"],orders=o["settled"]+o["estimated"]+o["missing"])
+    if err or not asked: state={"paused":"paused","time is up":"later"}.get(err,"failed")
+    else: state="waiting" if not m else "done" if not o["estimated"] and not o["missing"] else "estimate"
+    return dict(out,state=state)
+
+def _money_sync_loop():
+    # One gunicorn worker wins the file lock and runs it; the rest skip (same as the TikTok sweep).
+    try:
+        guard=open(os.path.join(DATA_DIR,".ttmoney.guard"),"a+")
+        fcntl.flock(guard.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except OSError: return
+    done={}
+    while True:
+        time.sleep(300)
+        try:
+            c=pdb(); orgs=c.execute("SELECT org_id, GROUP_CONCAT(COALESCE(granted_scopes,'')) sc FROM tiktok_shops WHERE active=1 GROUP BY org_id").fetchall(); c.close()
+            for o in orgs:
+                last=done.get(o["org_id"])      # every 3 hours, or soon after the shop is reconnected
+                if last and last[1]==o["sc"] and time.time()-last[0]<3*3600: continue
+                if _money_sync_org(o["org_id"]): done[o["org_id"]]=(time.time(),o["sc"])   # paused: looked at again in 5 minutes
+        except Exception as e: _tt_log("money loop error: %r"%e)
+
+if not STAGING_SAFE:
+    threading.Thread(target=_money_sync_loop,daemon=True).start()
+
 # Operations hub: (tab_key, tab_label, [ (icon, title, sublabel, url, admin_only), ... ])
 OPS_GROUPS = [
     ("shows", "🎬 Shows", [
@@ -14247,7 +14392,11 @@ def api_hosts_recent():
 @app.route("/admin/shipments")
 @req_role("admin","cs")
 def shipments_admin_page():
-    return (SHIPMENTS_ADMIN_HTML
+    page=SHIPMENTS_ADMIN_HTML
+    # One live is open and the user really is an admin: its money and working time go on top of the list.
+    if (request.args.get("show") or "").strip() and "admin" in session_roles():
+        page=page.replace('<div class="stats" id="stats"></div>',SHOW_MONEY_PANEL+'<div class="stats" id="stats"></div>',1)
+    return (page
         .replace("__ROLE__", session.get("role",""))
         .replace("__NAVBAR__", _navbar("shipments"))
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
@@ -22238,7 +22387,7 @@ def _tt_pull_live_sessions(org, days=30):
             return {"ok":False,"error":(res.get("message") or ("code "+str(res.get("code")))),
                     "code":res.get("code"),"raw":res}
         data=res.get("data") or {}
-        batch=(data.get("lives") or data.get("shop_lives") or data.get("list")
+        batch=(data.get("live_stream_sessions") or data.get("lives") or data.get("shop_lives") or data.get("list")
                or data.get("live_list") or data.get("sessions") or [])
         sessions.extend(batch)
         page_token=data.get("next_page_token") or ""
