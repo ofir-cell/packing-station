@@ -6663,6 +6663,7 @@ def _norm_tiktok(row):
         "postal":     s("Zipcode"),
         "status":     s("Order Status"),
         "cancel_reason": s("Cancel Reason"),
+        "paid_time":  s("Paid Time") if "Paid Time" in row else None,   # None = the file does not say
         "created_at": s("Created Time")[:10],
         "created_time": s("Created Time") or s("Paid Time"),   # full timestamp
         "state":      s("State"),
@@ -7236,6 +7237,7 @@ def _apply_cancel_rows(c, norm_rows, source, label, import_batch, authoritative=
     for n in norm_rows:
         if not n.get("order_id"): continue
         by_order.setdefault(n["order_id"], []).append(n)
+    show_money.note_cancelled(c, norm_rows)
     key = lambda sku, name: ((sku or "").strip(), (name or "").strip())
     for oid, group in by_order.items():
         first = group[0]

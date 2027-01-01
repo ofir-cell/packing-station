@@ -21,6 +21,9 @@ SHOW_MONEY_PANEL = r'''<section class="lm" id="lm" aria-live="polite">
 .lm .b .r:first-of-type{margin-top:6px}
 .lm .two .r b{font-size:19px;font-weight:800;letter-spacing:-.01em}.lm .two .r{align-items:baseline;flex-wrap:wrap;gap:0 10px}
 .lm .bar{height:8px;border-radius:5px;background:#eceef2;overflow:hidden;margin:3px 0 4px}.lm .bar i{display:block;height:100%;background:#047857;border-radius:5px}
+.lm .parts{margin-bottom:12px}.lm .tw{overflow-x:auto}.lm .parts table{width:100%;border-collapse:collapse;margin-top:6px;font-variant-numeric:tabular-nums}
+.lm .parts th,.lm .parts td{text-align:right;padding:8px 0 8px 18px;border-top:1px solid var(--line);white-space:nowrap;font-size:13.5px}.lm .parts thead th{border:0;color:var(--t2);font-weight:600;font-size:13px;padding-bottom:4px}
+.lm .parts th:first-child{text-align:left;padding-left:0}
 .lm .where{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:12px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px 36px}
 .lm .where h3{font-size:15px;font-weight:800;margin:0 0 4px}
 .lm .strip{display:flex;gap:2px;height:16px;margin:8px 0 8px}.lm .strip i{display:block;border-radius:4px;min-width:3px}
@@ -66,16 +69,20 @@ function draw(d){
   else h+=box('Commissions and fees',tt?usd(fees,1):null,tt?sub((est?'Part is an estimate':'Final')+share(fees,L.sales))+f:'');
   var cust=tt&&!m.orders.missing?L.cust_ship:S.cust_ship,we=tt?-L.shipping:null;
   h+=box('Shipping',tt?usd(cust+we,1):null,row('Customers paid',usd(cust))+row('We paid',tt?usd(we):'Not available yet'));
-  h+=box('Cancellations',num(S.cancelled_orders),sub(usd(S.cancelled_cents)+' in sales'+(S.orders+S.cancelled_orders?' · '+Math.round(100*S.cancelled_orders/(S.orders+S.cancelled_orders))+'% of orders':'')))+'</div>';
+  function worth(c,none,n){return none===n?'amount not in the file':usd(c)+(none?', '+num(none)+' without an amount':'');}
+  h+=box('Cancellations',num(S.cancelled_orders),sub((S.cancelled_orders?worth(S.cancelled_cents,S.cancelled_no_amount,S.cancelled_orders)+' · ':'')+(S.orders+S.cancelled_orders?(100*S.cancelled_orders/(S.orders+S.cancelled_orders)).toFixed(1).replace('.0','')+'% of paid orders':'No paid orders'))+
+     (S.unpaid_orders?row('Never paid',num(S.unpaid_orders))+sub(worth(S.unpaid_cents,S.unpaid_no_amount,S.unpaid_orders)+' · not sales, not counted above'):''))+'</div>';
   function prog(l,p,n){return row(l,p==null?'\u2013':p+'%')+'<div class="bar"><i style="width:'+(p||0)+'%"></i></div>'+sub(num(n)+' of '+boxes(B.boxes));}
   var pk=d.pick,pa=d.pack,wn=d.platform==='whatnot';
   function timed(l,x,who){return row(l,x?dur(x.sec):'Not recorded')+(x?sub((x.sec_per_box?each(x.sec_per_box)+' a box · ':'')+who):'');}
   h+='<div class="g">';
   h+='<div class="b two"><div class="l">Picking and packing now</div>'+prog('Picked',B.pct_picked,B.picked)+prog('Packed',B.pct_packed,B.packed)+'</div>';
-  h+=box('Live length',lv?dur(lv.sec):null,lv?sub(lv.source==='sales'?'First to last sale':lv.source==='tiktok'?'From TikTok':'From Whatnot'):'');
+  h+=box('Live length',lv?dur(lv.sec):null,lv?sub(lv.source==='sales'?'First to last sale, without breaks over 45 minutes':lv.source==='tiktok'?'From TikTok':'From Whatnot'):'');
   h+='<div class="b two"><div class="l">Net working time</div>'+timed('Packing',pa,pa?plural(pa.packers,'packer'):'')+timed('Picking',pk,pk?plural(pk.pickers,'picker'):'')+'</div>';
   if(tt||!wn)h+=box('In TikTok\u2019s reserve',tt?usd(m.reserve,1):null,tt?sub(m.reserve>0?(m.reserve_to?'Released '+(day(m.reserve_from)===day(m.reserve_to)?day(m.reserve_to):day(m.reserve_from)+' to '+day(m.reserve_to)):'No release date given')+share(m.reserve,L.sales):m.orders.estimated?'TikTok sets it when orders settle':'Nothing held now'):'');
   h+='</div>';
+  if(d.parts.length)h+='<div class="b parts"><div class="l">Parts of this live</div><div class="tw"><table><thead><tr><th>Part</th><th>Sold</th><th>Orders</th><th>Cancelled</th><th>Never paid</th><th>On air</th><th>Length</th></tr></thead><tbody>'+
+    d.parts.map(function(p){return '<tr><th scope="row">'+esc(p.name)+'</th><td>'+[usd(p.cents),num(p.orders),num(p.cancelled_orders),num(p.unpaid_orders),p.start?clock(p.start)+' to '+clock(p.end):'\u2013',p.sec?dur(p.sec):'\u2013'].join('</td><td>')+'</td></tr>';}).join('')+'</tbody></table></div></div>';
   if(m){
     h+='<div class="where"><div><h3>What is left</h3>';
     if(tt){
@@ -108,7 +115,7 @@ function draw(d){
   if(d.last_box_after!=null)x+=row('From the end of the live to the last box',dur(d.last_box_after));
   x+=row('Returns logged',num(d.returns));
   h+='<details><summary>More about this live</summary><div class="more">'+x+'</div></details>';
-  h+='<details><summary>How this is counted</summary><p>Sold leaves out cancelled orders. TikTok\u2019s fees, shipping and payouts are added up from every order of this live. They are estimates until TikTok settles the order, some days after delivery, and final after that.</p>'+
+  h+='<details><summary>How this is counted</summary><p>Sold leaves out cancelled orders. An order the buyer never paid for is not a sale and not a cancellation, so it has its own line. TikTok\u2019s fees, shipping and payouts are added up from every order of this live. They are estimates until TikTok settles the order, some days after delivery, and final after that.</p>'+
      '<p>Bank payouts mix several lives. \u201cSent to your bank\u201d is this live\u2019s share of the payouts TikTok marked as paid.</p>'+
      '<p>Net picking and packing time adds up everyone\u2019s working time on this live\u2019s boxes, without breaks longer than 10 minutes. It is the same rule as the Packing Pace screen.</p>'+
      '<p>Ads and shop charges that TikTok doesn\u2019t tie to an order belong to no live, so they are not here.</p></details>';

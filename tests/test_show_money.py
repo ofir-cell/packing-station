@@ -1,5 +1,5 @@
 """One live: the arithmetic (show_money.py), what TikTok sends, who may see it, and the real page in a real Chrome."""
-import csv, json, os, shutil, sqlite3, subprocess, tempfile, threading, time, uuid
+import csv, io, json, re, os, shutil, sqlite3, subprocess, tempfile, threading, time, uuid
 from datetime import datetime, timedelta
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 
@@ -16,18 +16,18 @@ def db():
     c = sqlite3.connect(":memory:"); c.row_factory = sqlite3.Row
     c.executescript("""
       CREATE TABLE shipments(shipment_id TEXT PRIMARY KEY, tracking_code, status, import_label, imported_at, platform, shipping_fee);
-      CREATE TABLE shipment_items(id INTEGER PRIMARY KEY, shipment_id, order_id, sku, product_name, quantity, revenue, cancelled, created_time);
+      CREATE TABLE shipment_items(id INTEGER PRIMARY KEY, shipment_id, order_id, sku, product_name, quantity, revenue, cancelled, created_time, cancel_reason);
       CREATE TABLE products(sku, avg_cost); CREATE TABLE show_product_map(import_label, sticker_sku, part, product_sku);
       CREATE TABLE order_events(id INTEGER PRIMARY KEY, shipment_id, at, actor, action);""")
     M.ensure(c)
     return c
 
 
-def _ship(c, sid, label="L1", status="pending", oid=None, rev=10, fee=0, qty=1, sku="1", cancelled=0, at=T0, platform="tiktok"):
+def _ship(c, sid, label="L1", status="pending", oid=None, rev=10, fee=0, qty=1, sku="1", cancelled=0, at=T0, platform="tiktok", name="Thing", why=None):
     c.execute("INSERT OR IGNORE INTO shipments(shipment_id,tracking_code,status,import_label,imported_at,platform,shipping_fee) VALUES(?,?,?,?,?,?,?)",
               (sid, "TRK" + sid, status, label, "2026-05-04 23:00:00", platform, fee))
-    c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time) VALUES(?,?,?,?,?,?,?,?)",
-              (sid, oid or "O" + sid, sku, "Thing", qty, rev, cancelled, at.isoformat() if at else None))
+    c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time,cancel_reason) VALUES(?,?,?,?,?,?,?,?,?)",
+              (sid, oid or "O" + sid, sku, name, qty, rev, cancelled, at if isinstance(at, str) else at.isoformat() if at else None, why))
 
 
 def _order(oid, sale=100, ship=-5, fee=-6, aff=-2, promo=-3, refund=0, net=None, est=False, cust=4, **k):
@@ -153,6 +153,40 @@ def test_sold_cancelled_and_progress(db):
     assert M.counts(db, "nope")["pct_packed"] is None
 
 
+def test_an_order_nobody_paid_for_is_not_a_cancelled_sale(db):
+    _ship(db, "1", rev=100)
+    _ship(db, "2", status="cancelled", rev=0, cancelled=1, at=None, why="Bought by mistake")
+    _ship(db, "3", status="cancelled", rev=0, cancelled=1, at=None, why="Customer overdue to pay")
+    _ship(db, "4", status="cancelled", rev=0, cancelled=1, at=None, why="No reason known")       # the file says it was never paid
+    _ship(db, "5", status="cancelled", rev=30, cancelled=1, why="Cliente atrasado con el pago")  # from the API, in Spanish
+    _ship(db, "6", status="cancelled", rev=0, cancelled=1, at=None, why="Buyer requested cancellation")   # uploaded before amounts were kept
+    _ship(db, "7", rev=50); _ship(db, "7", rev=20, sku="2", cancelled=1, why="payment failed")   # one product of a paid order
+    M.note_cancelled(db, [dict(order_id="O2", revenue=40, paid_time="01/01/2026"), dict(order_id="O3", revenue=25.5, paid_time=""),
+                          dict(order_id="O4", revenue=10, paid_time=""), dict(order_id="O9")])
+    s = M.sold(db, "L1")
+    assert (s["cents"], s["orders"]) == (15000, 2)
+    assert (s["cancelled_orders"], s["cancelled_cents"], s["cancelled_no_amount"]) == (3, 6000, 1)
+    assert (s["unpaid_orders"], s["unpaid_cents"], s["unpaid_no_amount"]) == (3, 6550, 0)
+
+
+def test_the_parts_of_one_live(db):
+    part_num = lambda n: int((re.search(r"part (\d+)", n or "", re.I) or [0, 0])[1])
+    parse = lambda x: datetime.strptime(x, "%m/%d/%Y %I:%M:%S %p") if x else None
+    t = lambda h, m: "05/05/2026 %d:%02d:00 PM" % (h, m)        # TikTok's file: Pacific time
+    for i in range(4):
+        _ship(db, "a%d" % i, rev=10, name="Sample live PART 1", at=t(1, 10 * i))
+    for i in range(3):
+        _ship(db, "b%d" % i, rev=20, name="Sample live PART 2", at=t(4, 10 * i))
+    _ship(db, "c", status="cancelled", rev=0, cancelled=1, at=None, name="Sample live PART 2", why="Bought by mistake")
+    _ship(db, "g", rev=0, name="Free sample", at="05/06/2026 1:00:00 PM")                         # a day later: not the live
+    d = M.build(db, "L1", part_num=part_num, parse_time=parse)
+    assert [(p["name"], p["cents"], p["orders"], p["cancelled_orders"], p["start"][-5:], p["sec"]) for p in d["parts"]] == \
+        [("Part 1", 4000, 4, 0, "16:00", 1800), ("Part 2", 6000, 3, 1, "19:00", 1200)]
+    assert d["sold"]["cents"] == 10000 and d["live"]["sec"] == 3000 and d["live"]["start"][-5:] == "16:00" and d["live"]["end"][-5:] == "19:20"
+    db.execute("UPDATE shipment_items SET product_name='Sample live PART 1' WHERE revenue>0")
+    assert M.build(db, "L1", part_num=part_num, parse_time=parse)["parts"] == []                  # one part is just the live
+
+
 def _ev(c, who, sid, action, minute):
     c.execute("INSERT INTO order_events(shipment_id,at,actor,action) VALUES(?,?,?,?)",
               (sid, (datetime(2026, 5, 5, 14) + timedelta(minutes=minute)).strftime("%Y-%m-%d %H:%M:%S"), who, action))
@@ -188,12 +222,12 @@ def test_net_packing_time_adds_up_packers_and_days():
 
 
 def test_live_length_prefers_tiktok_then_whatnot_then_sales():
-    sales = [T0 + timedelta(minutes=m) for m in (10, 60, 170)]
+    sales = [T0 + timedelta(minutes=m) for m in (10, 50, 170)]
     s = lambda i, a, b: {"id": i, "start": TS + a * 60, "end": TS + b * 60}
     assert M.live_window(sales, [s("7", 0, 180), s("8", 300, 400)], {"8"})["sec"] == 100 * 60        # the same room wins
     w = M.live_window(sales, [s("7", 0, 180)], set()); assert (w["sec"], w["source"]) == (10800, "tiktok")
     w = M.live_window(sales, [s("7", 150, 400)], set(), 190); assert (w["sec"], w["source"]) == (190 * 60, "whatnot")
-    w = M.live_window(sales, [], set()); assert (w["sec"], w["source"]) == (160 * 60, "sales")
+    w = M.live_window(sales, [], set()); assert (w["sec"], w["source"]) == (40 * 60, "sales")          # two hours with no sale: off air
     assert M.live_window([], [], set()) is None
 
 
@@ -271,6 +305,29 @@ def test_admin_opens_one_live(admin, show):
     assert "No TikTok shop" in d["notice"] or "permission" in d["notice"]
     assert admin.get("/api/show-money?show=nope-" + show).status_code == 404
     assert admin.get("/api/show-money").status_code == 400
+
+
+FILE = ["Order ID", "Order Status", "Cancel Reason", "Package ID", "Tracking ID", "Seller SKU", "Product Name", "Quantity", "SKU Subtotal After Discount",
+        "Shipping Fee After Discount", "Created Time", "Paid Time", "Buyer Username", "Recipient"]
+
+
+def test_uploading_a_live_and_its_cancellations(appmod, admin):
+    t = uuid.uuid4().hex[:8]; label = "SM file " + t
+    def up(rows, **k):
+        f = io.StringIO(); w = csv.writer(f); w.writerow(FILE); w.writerows(rows)
+        r = admin.post("/api/shipments/import", headers={"X-CSRF-Token": "tok"}, content_type="multipart/form-data",
+                       data=dict(k, label=label, file=(io.BytesIO(f.getvalue().encode()), "x.csv"))).get_json()
+        assert r["ok"], r
+    at = "05/05/2026 1:%02d:00 PM\t"
+    up([["A%d%s" % (i, t), "To ship", "", "P%d%s" % (i, t), "TR%d%s" % (i, t), str(i), "Sample live PART %d" % (1 + i // 2), 1, "1,000.50" if i == 3 else 10, 4, at % (10 * i), at % (10 * i), "b", "B"] for i in range(4)])
+    up([["C1" + t, "Canceled", "Bought by mistake", "", "", "91", "Sample live PART 1", 1, 15, 0, at % 5, at % 6, "b", "B"],
+        ["C2" + t, "Canceled", "Customer overdue to pay", "", "", "92", "Sample live PART 2", 1, 70, 0, at % 7, "\t", "b", "B"]], kind="tiktok_cancel")
+    d = admin.get("/api/show-money?show=" + label).get_json(); s = d["sold"]
+    assert (s["cents"], s["orders"], s["cust_ship"]) == (103050, 4, 1600)
+    assert (s["cancelled_orders"], s["cancelled_cents"], s["unpaid_orders"], s["unpaid_cents"]) == (1, 1500, 1, 7000)
+    assert [(p["name"], p["cents"]) for p in d["parts"]] == [("Part 1", 2000), ("Part 2", 101050)] and d["live"]["start"][-5:] == "16:00"
+    c = appmod.sdb(appmod.DEFAULT_ORG)           # other screens add up revenue without looking at `cancelled`: it must stay empty there
+    assert c.execute("SELECT SUM(COALESCE(revenue,0)) FROM shipment_items WHERE order_id LIKE 'C_" + t + "'").fetchone()[0] == 0; c.close()
 
 
 def test_another_company_sees_nothing(appmod, client, show):
@@ -392,8 +449,9 @@ def company(appmod):
         st = "cancelled" if gone else "packed" if i < 196 else "picked" if i < 220 else "pending"
         c.execute("INSERT INTO shipments(shipment_id,tracking_code,status,import_label,platform,shipping_fee,buyer_name) VALUES(?,?,?,?,?,?,?)",
                   (sid, "TRK" + sid, st, LIVE, "tiktok", 3.99, "Sample buyer %d" % i))
-        c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time) VALUES(?,?,?,?,1,?,?,?)",
-                  (sid, oid, str(i % 12), "Sample product", rev, int(gone), (T0 + timedelta(seconds=55 * i)).isoformat()))
+        c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time,cancel_reason) VALUES(?,?,?,?,1,?,?,?,?)",
+                  (sid, oid, str(i % 12), "Sample live PART %d" % (1 + i // 120), rev, int(gone), (T0 + timedelta(seconds=55 * i)).isoformat(),
+                   None if not gone else "Customer overdue to pay" if i % 48 == 23 else "Bought by mistake"))
         if gone: continue
         o = _order(oid, sale=rev, ship=-4.6, fee=round(-.06 * rev, 2), aff=0, promo=round(-.04 * rev, 2), est=i >= 150)
         (paid if i < 90 else way if i < 150 else uns).append(o)
@@ -425,7 +483,8 @@ def test_the_page_in_a_browser(appmod, company, path, size, cols):
     assert res, "the page never answered"
     r = res[0]; t = r["text"] or ""; print(json.dumps(r, ensure_ascii=False))
     order = ["Sold", "Commissions and fees", "Shipping", "Customers paid", "We paid", "Cancellations", "Picked", "Packed",
-             "Live length", "Net working time", "In TikTok\u2019s reserve", "What is left", "Where that money is"]
+             "Live length", "Net working time", "In TikTok\u2019s reserve", "Parts of this live", "Part 1", "Part 2", "What is left", "Where that money is"]
     at = [t.find(x) for x in order]; assert -1 not in at and at == sorted(at), (order, at, t)
     assert "3 h 50 min" in t and "Profit, at most" in t and r["rows"] == 240
+    assert re.search(r"Cancellations\s+5\s", t) and re.search(r"Never paid\s+5\s", t)
     assert r["wide"] <= 0 and not r["cut"] and not r["hit"] and r["cols"] == cols, r

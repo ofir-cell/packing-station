@@ -13,6 +13,7 @@ Where the figures come from
 
 Money is kept in whole cents. Costs are negative, as TikTok sends them, so a show's figures add up.
 """
+import re
 from datetime import datetime, timedelta
 
 import pack_pace
@@ -59,6 +60,9 @@ def ensure(c):
     c.execute("""CREATE TABLE IF NOT EXISTS whatnot_show_stats(
         show_id TEXT PRIMARY KEY, sales INTEGER DEFAULT 0, earnings INTEGER, minutes INTEGER DEFAULT 0,
         viewers INTEGER DEFAULT 0, peak INTEGER DEFAULT 0, fetched_ts INTEGER DEFAULT 0)""")
+    # What a cancelled order was worth and whether the buyer had paid. Kept here and not on shipment_items,
+    # because several other screens add up every line's revenue without looking at `cancelled`.
+    c.execute("CREATE TABLE IF NOT EXISTS cancelled_orders(order_id TEXT PRIMARY KEY, cents INTEGER DEFAULT 0, paid INTEGER)")
 
 
 def state(c, **put):
@@ -265,16 +269,77 @@ def counts(c, label):
             "pct_picked": 100 * picked // todo if todo else None, "pct_packed": 100 * packed // todo if todo else None}
 
 
-def sold(c, label):
+NEVER_PAID = re.compile(r"overdue.*pay|pay.*overdue|atrasado.*pago|payment failed|unpaid|not paid", re.I)   # TikTok sends the reason in the buyer's language
+
+
+def note_cancelled(c, rows):
+    """Called with the cancelled rows of an uploaded file: keep each order's amount, and whether it was paid."""
+    ensure(c)
+    got = {}
+    for n in rows:
+        if n.get("order_id") and n.get("revenue") is not None:
+            o = got.setdefault(n["order_id"], [0, None])
+            o[0] += cents(n["revenue"])
+            if n.get("paid_time") is not None:      # a file without that column (Whatnot): the reason decides
+                o[1] = int(bool(n["paid_time"]))
+    c.executemany("INSERT OR REPLACE INTO cancelled_orders(order_id,cents,paid) VALUES(?,?,?)", [(k, v[0], v[1]) for k, v in got.items()])
+
+
+def sale_lines(c, label, parse_time=lambda s: None):
+    """Every line sold in the show, each once: order, amount, when, and if it was cancelled, whether it had been paid."""
+    out, active = [], set()
+    for r in c.execute("""SELECT COALESCE(NULLIF(i.order_id,''),i.shipment_id) oid, COALESCE(i.revenue,0) rev, i.product_name name, i.created_time at,
+                                 COALESCE(i.cancelled,0)=1 OR COALESCE(s.status,'')='cancelled' gone, i.cancel_reason why, x.cents was, x.paid paid
+                          FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id LEFT JOIN cancelled_orders x ON x.order_id=i.order_id
+                          WHERE s.import_label=?""", (label,)):
+        at = parse_time(r["at"])
+        if at and re.match(r"\d+/\d+/\d{4} .*[AP]M", r["at"].strip()):
+            at += timedelta(hours=3)        # TikTok's own file is on Pacific time, everything else here is Eastern
+        out.append({"oid": r["oid"], "cents": cents(r["rev"]), "name": (r["name"] or "").strip(), "at": at, "gone": bool(r["gone"]),
+                    "was": r["was"], "paid": r["paid"] if r["paid"] is not None else int(not NEVER_PAID.search(r["why"] or ""))})
+        if not r["gone"]:
+            active.add(r["oid"])
+    for l in out:
+        l["paid"] = 1 if not l["gone"] or l["oid"] in active else l["paid"]      # part of a paid order was cancelled
+    return out
+
+
+def totals(lines):
+    """Sales, real cancellations, and orders the buyer never paid for: those were never sales."""
+    t = {"cents": sum(l["cents"] for l in lines if not l["gone"]), "orders": len({l["oid"] for l in lines if not l["gone"] and l["cents"] > 0})}
+    for key, paid in (("cancelled", 1), ("unpaid", 0)):
+        worth = {}
+        for l in lines:
+            if l["gone"] and bool(l["paid"]) == bool(paid):
+                worth[l["oid"]] = l["was"] if l["was"] is not None else worth.get(l["oid"], 0) + l["cents"]
+        t.update({key + "_orders": len(worth), key + "_cents": sum(worth.values()), key + "_no_amount": sum(1 for v in worth.values() if not v)})
+    return t
+
+
+def sold(c, label, lines=None):
     """What the system itself knows at once, before TikTok settles anything."""
-    r = c.execute("""SELECT SUM(CASE WHEN x=0 THEN rev ELSE 0 END) rev, SUM(CASE WHEN x=1 THEN rev ELSE 0 END) lost,
-                            COUNT(DISTINCT CASE WHEN x=0 AND rev>0 THEN oid END) orders, COUNT(DISTINCT CASE WHEN x=1 THEN oid END) gone
-        FROM (SELECT COALESCE(i.revenue,0) rev, COALESCE(NULLIF(i.order_id,''),i.shipment_id) oid,
-                     CASE WHEN COALESCE(i.cancelled,0)=1 OR s.status='cancelled' THEN 1 ELSE 0 END x
-              FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=?)""", (label,)).fetchone()
     ship = c.execute("SELECT SUM(COALESCE(shipping_fee,0)) FROM shipments WHERE import_label=? AND COALESCE(status,'')<>'cancelled'", (label,)).fetchone()[0]
-    return {"cents": cents(r["rev"]), "orders": r["orders"], "cancelled_cents": cents(r["lost"]), "cancelled_orders": r["gone"],
-            "cust_ship": cents(ship)}
+    return dict(totals(sale_lines(c, label) if lines is None else lines), cust_ship=cents(ship))
+
+
+def parts(lines, part_num):
+    """A TikTok live goes on air in parts, each selling under its own product name. Empty when there is only one,
+    or when the names are real products and not parts."""
+    by = {}
+    for l in lines:
+        by.setdefault(l["name"], []).append(l)
+    by = {n: ls for n, ls in by.items() if any(l["cents"] > 0 and not l["gone"] for l in ls)}
+    if not 2 <= len(by) <= 10:
+        return []
+    nums = [part_num(n) for n in by]
+    plain = all(nums) and len(set(nums)) == len(nums)
+    out = []
+    for n, ls in by.items():
+        at = [l["at"] for l in ls if l["at"] and l["cents"] > 0 and not l["gone"]]
+        t = totals(ls)
+        out.append({"name": "Part %d" % part_num(n) if plain else n or "No name", "num": part_num(n), "start": min(at) if at else None, "end": max(at) if at else None,
+                    "sec": on_air(at), **{k: t[k] for k in ("cents", "orders", "cancelled_orders", "unpaid_orders")}})
+    return sorted(out, key=lambda p: (p["num"], p["name"]) if plain else (p["start"] is None, str(p["start"])))
 
 
 PICK_ACTS = ("item_picked", "item_scanned", "item_photo", "item_skipped_nobarcode", "picked")
@@ -326,6 +391,16 @@ def log_rows(rows, since):
     return pack_pace.boxes(r for r in rows if (r.get("date") or "") >= lo and (r.get("date") or "")[:2] == "20")
 
 
+OFF_AIR = 45 * 60         # no sale for this long means the live was off
+
+
+def on_air(times):
+    """First to last sale, without the stretches nothing was sold."""
+    t = sorted(times)
+    gaps = [(b - a).total_seconds() for a, b in zip(t, t[1:])]
+    return int(sum(g for g in gaps if g <= OFF_AIR) or sum(gaps))
+
+
 def live_window(times, sessions, rooms, whatnot_min=0):
     """When the show was on air. Exact from TikTok's session list (same room id, or a session that covers
     most of the sales); Whatnot gives the minutes; otherwise first to last sale, which is a little short."""
@@ -344,7 +419,7 @@ def live_window(times, sessions, rooms, whatnot_min=0):
     if whatnot_min:
         return {"sec": whatnot_min * 60, "source": "whatnot", "ids": [], "start": first, "end": last}
     if times and last > first:
-        return {"sec": int((last - first).total_seconds()), "source": "sales", "ids": [], "start": first, "end": last}
+        return {"sec": on_air(times), "source": "sales", "ids": [], "start": first, "end": last}
     return None
 
 
@@ -364,9 +439,9 @@ def build(c, label, log=(), sessions=(), part_num=lambda n: 0, parse_time=lambda
     s = c.execute("SELECT MIN(imported_at) at, MAX(platform) platform, COUNT(*) n FROM shipments WHERE import_label=?", (label,)).fetchone()
     if not s["n"]:
         return None
-    times = [t for t in (parse_time(r[0]) for r in c.execute(
-        "SELECT DISTINCT i.created_time FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=? "
-        "AND COALESCE(i.created_time,'')<>''", (label,)).fetchall()) if t]
+    lines = sale_lines(c, label, parse_time)
+    # free samples are ordered around the clock, so they say nothing about when the live was on
+    times = [l["at"] for l in lines if l["at"] and l["cents"] > 0] or [l["at"] for l in lines if l["at"]]
     def ask(q):
         try:
             return c.execute(q, (label,)).fetchall()
@@ -379,14 +454,15 @@ def build(c, label, log=(), sessions=(), part_num=lambda n: 0, parse_time=lambda
     since = min(times) if times else datetime.fromisoformat(str(s["at"])[:19])
     pack = pack_time(log_rows(log, since - timedelta(days=1)), codes)
     cost = product_cost(c, label, part_num)
-    boxes, sale = counts(c, label), sold(c, label)
+    boxes, sale = counts(c, label), sold(c, label, lines)
+    split = parts(lines, part_num) if s["platform"] == "tiktok" else []
     after = None
     if live and live["end"] and pack and boxes["boxes"] and boxes["packed"] == boxes["boxes"] and pack["last"] > live["end"]:
         after = int((pack["last"] - live["end"]).total_seconds())
     back = ask("SELECT COUNT(*) FROM return_cases WHERE import_label=? AND COALESCE(voided,0)=0")
-    d = {"show": label, "platform": s["platform"], "sold": sale, "boxes": boxes, "live": live, "pick": pick_time(c, label), "pack": pack,
+    d = {"show": label, "platform": s["platform"], "sold": sale, "parts": split, "boxes": boxes, "live": live, "pick": pick_time(c, label), "pack": pack,
          "money": money, "cost": cost, "profit": profit(money, cost), "last_box_after": after, "returns": back[0][0] if back else 0}
-    for part, keys in ((live, ("start", "end")), (pack, ("first", "last"))):
+    for part, keys in [(live, ("start", "end")), (pack, ("first", "last"))] + [(p, ("start", "end")) for p in split]:
         for k in keys if part else ():
             part[k] = part[k].isoformat(timespec="minutes") if part[k] else None
     return d
