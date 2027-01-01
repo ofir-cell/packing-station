@@ -47,12 +47,12 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .vscope.on{display:flex}.vscope .sp{flex:1}
 .vclear{border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;padding:3px 4px}
 .checks{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:20px}
-.ck{text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;cursor:pointer;font:inherit;color:inherit;text-decoration:none;display:block;min-width:0}
+.ck{display:flex;flex-direction:column;justify-content:flex-start;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;cursor:pointer;font:inherit;color:inherit;text-decoration:none;min-width:0}
 .ck:hover{background:#fcfcfb}.ck.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
 .ck .ct{font-size:13px;font-weight:700;display:flex;align-items:center;gap:7px}.ck .cd{font-size:12px;color:var(--t2);margin-top:3px;line-height:1.45}
 .ck .ct i{width:8px;height:8px;border-radius:50%;background:var(--emer);flex:0 0 8px}.ck.bad .ct i{background:var(--rose)}.ck.warn .ct i{background:#e0a030}
 .fsel{border:1px solid var(--line);border-radius:999px;padding:7px 11px;font:inherit;font-size:12.5px;font-weight:600;color:var(--t2);background:var(--card);cursor:pointer;outline:none;max-width:210px}
-.fsel.on{border-color:var(--ink);color:var(--ink)}.fbar .sp{flex:1}
+.fsel.on{border-color:var(--ink);color:var(--ink)}#fbar{display:flex;gap:8px;flex-wrap:wrap}.fbar .sp{flex:1}
 .searchbar{margin-bottom:12px}
 .search{position:relative}.search input{width:100%;border:1px solid var(--line);border-radius:12px;padding:12px 14px 12px 40px;font-size:14px;background:var(--card);outline:none}
 .search input:focus{border-color:var(--accent);box-shadow:0 0 0 4px var(--accent-bg)}.search .mg{position:absolute;left:14px;top:12px;color:var(--t3)}
@@ -85,7 +85,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .rowdata{display:flex;align-items:stretch;gap:16px;flex:0 0 auto}
 .dc{flex:0 0 auto;display:flex;flex-direction:column;justify-content:center;border-left:1px solid var(--line2);padding-left:16px}
 .dc.cost,.dc.target{width:98px;text-align:right}.dc.margin{width:66px;text-align:center;align-items:center}.dc.status{width:146px;text-align:center;align-items:center}
-.dc.value{width:104px;text-align:right;align-items:flex-end;font-weight:700;font-variant-numeric:tabular-nums}.lhead .dc.value{align-items:stretch}
+.dc.value{width:104px;text-align:right;align-items:flex-end;font-weight:700;font-variant-numeric:tabular-nums}.lhead .dc{align-items:center}.lhead .dc.status{justify-content:center}
 .dc.value .nov{color:var(--t3);font-weight:600}.dc.value .noc{color:var(--amber);font-size:12px}
 .dc .ml{display:none}
 .inp{position:relative}
@@ -183,8 +183,8 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
   .wrap{padding:16px 14px 50px}.top{flex-wrap:wrap;gap:8px}.top h1{flex:1 1 100%}
   .stats{grid-template-columns:1fr 1fr;gap:10px}.stat .v{font-size:20px}
   .vcard{grid-template-columns:1fr}.vcard>div{padding:14px 16px}.vcard>div+div{border-left:none;border-top:1px solid var(--line2)}.vbig{font-size:31px}
-  .checks{grid-template-columns:1fr 1fr}.fbar .sp{display:none}.fsel{flex:0 0 auto}
-  .fbar{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.fchip{flex:0 0 auto}
+  .checks{grid-template-columns:1fr 1fr}.fbar .sp{display:none}.fsel{flex:1 1 40%;max-width:none}
+  #fbar{flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.fchip{flex:0 0 auto}
   .bulkbar .sp{display:none}.setgrp{flex:1 1 100%}
   .lhead{display:none}
   .item{flex-wrap:wrap;align-items:flex-start;gap:8px 12px;padding:14px}
@@ -192,7 +192,8 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
   .rowdata{order:3;flex:1 1 100%;display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px}
   .dc{width:auto!important;text-align:left;border-left:none;padding-left:0;align-items:flex-start}
   .dc .ml{display:block;font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.4px;margin-bottom:4px}
-  .dc.value{order:3;font-size:16px}.dc.cost{order:1}.dc.target{order:2}.dc.margin{order:4}.dc.status{order:5}
+  .dc.cost{order:1}.dc.target{order:2}.dc.value{order:3;font-size:18px}.dc.status{order:4}.dc.margin{order:5}
+  .rowdata .dc.value,.rowdata .dc.status,.rowdata .dc.margin{text-align:left;align-items:flex-start}
   .dc.cost,.dc.target{background:#fafaf8;border:1px solid var(--line);border-radius:12px;padding:8px 10px}
   .dc.margin,.dc.status{display:flex;flex-direction:column;justify-content:center}.dc.margin .margincol{font-size:18px}
   .inp input{text-align:left;padding:8px 10px 8px 20px;border:1px solid var(--line);background:#fff;width:100%}.inp .cur{top:9px}
@@ -212,7 +213,7 @@ __NAVBAR__
   <div id="value"></div>
   <div class="checks" id="checks"></div>
   <div class="searchbar"><div class="search"><span class="mg">⌕</span><input id="q" placeholder="Search by name, SKU or barcode…"></div></div>
-  <div class="fbar"><span id="fbar" style="display:contents"></span><span class="sp"></span>
+  <div class="fbar"><span id="fbar"></span><span class="sp"></span>
     <select class="fsel" id="fCat" aria-label="Category"><option value="">All categories</option></select>
     <select class="fsel" id="fBand" aria-label="Unit cost" style="display:none"><option value="">Any unit cost</option><option value="0-5">Under $5</option><option value="5-15">$5 to $15</option><option value="15-40">$15 to $40</option><option value="40-">$40 and up</option></select>
   </div>
@@ -421,7 +422,7 @@ function rowHtml(p){
     '<div class="rowdata">'+costCell+
       '<div class="dc target"><span class="ml">Target</span><div class="inp'+(parseFloat(p.target_price)>0?'':' need')+'"><span class="cur">$</span><input data-k="target" value="'+(p.target_price?money(p.target_price):'')+'" inputmode="decimal"></div></div>'+
       '<div class="dc margin"><span class="ml">Margin</span><div class="margincol '+mClass(m)+'">'+(m==null?'—':m+'%')+'</div></div>'+
-      '<div class="dc status"><span class="ml">Status</span><span class="tag '+st.k+'"><span class="dot" style="background:var(--'+(st.k==='ok'?'emer':st.k==='low'?'amber':(st.k==='out'||st.k==='neg')?'rose':'t3')+')"></span>'+esc(st.t)+'</span></div>'+
+      '<div class="dc status"><span class="ml">In stock</span><span class="tag '+st.k+'"><span class="dot" style="background:var(--'+(st.k==='ok'?'emer':st.k==='low'?'amber':(st.k==='out'||st.k==='neg')?'rose':'t3')+')"></span>'+esc(st.t)+'</span></div>'+
       (ISADMIN?'<div class="dc value"><span class="ml">Value</span><span class="vcell num">'+valueHtml(p)+'</span></div>':'')+
     '</div></div>';
 }

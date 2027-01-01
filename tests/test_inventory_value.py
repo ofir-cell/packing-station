@@ -155,10 +155,11 @@ DRIVER = """<script>(async function(){
     out.cats=document.querySelectorAll('#fCat option').length;out.scope0=document.getElementById('scope').classList.contains('on');
     await go(function(){document.querySelector('#checks [data-f=nocost]').click()},1,'no cost');
     out.nocost=[tx('.item .vcell'),tx('#scope span')];
-    var i=document.querySelector('.item input[data-k=cost]');i.focus();i.value='3';i.dispatchEvent(new Event('input',{bubbles:true}));
-    await until(function(){return tx('#vCost')==='$21'},'total after typing a cost');
-    out.edited=[tx('.item .vcell'),document.activeElement===i];
     await go(function(){document.getElementById('fClear').click()},4,'show everything');
+    var row=[].filter.call(document.querySelectorAll('.item'),function(e){return e.textContent.indexOf('Lip Liner')>=0})[0];
+    var i=row.querySelector('input[data-k=cost]');i.focus();i.value='3';i.dispatchEvent(new Event('input',{bubbles:true}));
+    await until(function(){return tx('#vCost')==='$124'},'total after typing a cost');
+    out.edited=[row.querySelector('.vcell').textContent,document.activeElement===i];
     out.after=tx('#vCost');
     var s=document.getElementById('fCat');
     await go(function(){s.value='Skin';s.dispatchEvent(new Event('change'))},1,'category');
