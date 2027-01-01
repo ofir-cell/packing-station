@@ -1,0 +1,160 @@
+"""One press on Load: the whole live from TikTok, checked, as one show. And after that: the live follows TikTok
+until it is packed. TikTok is played by the Shop of test_one_live_per_csv."""
+import json, time
+import pytest
+from test_one_live_per_csv import shop, up, _q, _where, _real_live, _as      # noqa: F401 (fixtures)
+
+SHOW = "SELECT s.shipment_id b, s.status st, COALESCE(s.hold,0) hold, s.hold_reason why, s.held_by who, s.tracking_code t FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id WHERE i.order_id=? GROUP BY 1"
+
+
+@pytest.fixture
+def load(appmod, shop, admin, monkeypatch):
+    monkeypatch.setattr(appmod, "_tt_autosync_on", lambda: False)          # as it is in the real system
+    def go(room=None, **more):
+        d = admin.post("/api/tiktok/rooms", json={"days": 60}, headers=admin.csrf).get_json(); lives = d["lives"]
+        while d["page"]: d = admin.post("/api/tiktok/rooms", json={"days": 60, "page": d["page"], "since": d["since"], "rooms": d["rooms"]}, headers=admin.csrf).get_json(); lives = d["lives"]
+        go.lives = lives; room = room or "R" + shop.t
+        row = next(x for x in lives if x["room_id"].startswith(room))
+        return admin.post("/api/tiktok/pull-live", json=dict({"room_id": row["room_id"], "first": row["first"], "last": row["last"]}, **more), headers=admin.csrf).get_json()
+    return go
+
+
+@pytest.fixture
+def follow(appmod, admin):
+    admin.post("/api/tiktok/follow", json={"on": True}, headers=admin.csrf)
+    yield lambda: appmod._tt_follow_once(appmod.DEFAULT_ORG)
+    admin.post("/api/tiktok/follow", json={"on": False}, headers=admin.csrf)
+
+
+def _box(A, shop, o):
+    r = _q(A, SHOW, o + shop.t); assert len(r) == 1, r; return r[0]
+
+
+def _one(A, shop, show, n=9):
+    w = _where(A, shop); assert len(w) == n and all(len(v) == 1 for v in w.values()) and {v[0][1] for v in w.values()} == {show}; return w
+
+
+def test_one_press_brings_a_half_opened_live_up_to_date(appmod, shop, load):
+    A = appmod; _real_live(A, shop); other = shop.sell("other", 1, room="RO" + shop.t, at=shop.start - 86400)
+    before = _where(A, shop)["a0"][0][1]; d = load()
+    assert d["ok"] and d["show"] == before and d["orders"] == 7 and d["cancelled"] == 2 and d["boxes"] == 4 and d["combined"] == 1 and d["labels"] == 4
+    assert [(p["orders"], p["cancelled"]) for p in d["parts"]] == [] and d["new"] == 2 and d["updated"] == 7      # stickers here are no numbers
+    w = _one(A, shop, before)
+    assert w["a0"][0][0] == w["a1"][0][0] == w["a2"][0][0] == w["gift"][0][0] == "ALL" and w["dead"][0][3] == w["dead2"][0][3] == 1
+    assert w["new"][0][2] == w["gift"][0][2] == "pending" and _box(A, shop, "a0")["t"] == "94ALL" + shop.t
+    assert not _q(A, "SELECT 1 FROM tiktok_seen WHERE order_id=?", other)                                     # only this live
+    for _ in range(2): d = load(); assert d["ok"] and d["new"] == 0; assert _where(A, shop) == w
+
+
+def test_the_files_afterwards_change_nothing(appmod, shop, load, up):
+    files = _real_live(appmod, shop); d = load(); w = _where(appmod, shop)
+    assert up(list(files), label="Another name " + shop.t)["ok"]
+    after = _one(appmod, shop, "Another name " + shop.t); assert {k: (v[0][0], v[0][2:]) for k, v in after.items()} == {k: (v[0][0], v[0][2:]) for k, v in w.items()}
+
+
+def test_parts_with_rooms_of_their_own_are_one_live_and_the_numbers_are_checked(appmod, shop, load):
+    shop.start -= 30 * 86400
+    for p in (1, 2, 3):
+        for n in range(1, 5):
+            if (p, n) != (2, 3): shop.sell("p%dn%d" % (p, n), p, sku=str(n), status="CANCELLED" if (p, n) == (1, 2) else "AWAITING_COLLECTION")
+    shop.sell("unpaid", 3, sku="5", status="UNPAID"); shop.sell("day2", 1, sku="1", room="RNEXT" + shop.t, at=shop.start + 86400)
+    d = load("R1"); assert [x["parts"] for x in load.lives if x["room_id"].startswith("R1")] == [3]
+    assert d["ok"] and d["rooms"] == 3 and [(p["no"], p["orders"], p["cancelled"], p["unpaid"], p["missing_numbers"]) for p in d["parts"]] == [(1, 3, 1, 0, []), (2, 3, 0, 0, [3]), (3, 4, 0, 1, [])]
+    assert len({v[0][1] for v in _where(appmod, shop).values()}) == 1 and "unpaid" not in _where(appmod, shop) and "day2" not in _where(appmod, shop)
+    assert any("not paid" in n["text"] for n in d["notes"]) and any("no label" in n["text"] for n in d["notes"])
+
+
+def test_shows_of_single_parts_are_joined_and_work_is_kept(appmod, shop, load):
+    A = appmod; shop.start -= 31 * 86400; shop.live(parts=3, each=2)
+    for o in shop.orders.values(): A._tt_materialize_orders(A.DEFAULT_ORG, [o])
+    assert len({v[0][1] for v in _where(A, shop).values()}) == 3
+    c = A.sdb(A.DEFAULT_ORG); c.execute("UPDATE shipments SET status='packed', packed_at='x' WHERE shipment_id=?", ("Po10" + shop.t,))
+    c.execute("UPDATE shipment_items SET picked=1, depleted_qty=1, depleted_sku='S' WHERE order_id IN (?,?)", ("o10" + shop.t, "o20" + shop.t)); c.commit(); c.close()
+    for o in ("o10", "o11", "o20", "o21"): shop.orders[o + shop.t]["packages"] = [{"id": "J" + o[1] + shop.t}]
+    lines = "SELECT id, picked, depleted_qty FROM shipment_items WHERE order_id LIKE ? ORDER BY id"; was = _q(A, lines, "%" + shop.t)
+    d = load("R1", custom_name="Joined " + shop.t); assert d["ok"] and d["show"] == "Joined " + shop.t
+    w = _one(A, shop, "Joined " + shop.t, 6); assert w["o10"][0][:3] == ("Po10", "Joined " + shop.t, "packed") and w["o20"][0][0] == w["o21"][0][0] == "J2"
+    assert _q(A, lines, "%" + shop.t) == was and any("stay in their own box" in n["text"] for n in d["notes"])
+
+
+def test_a_live_that_came_from_a_file_keeps_it(appmod, shop, load, up):
+    shop.start -= 32 * 86400; ids = shop.live(parts=2, each=2); assert up(shop.csv(ids))["ok"]
+    shop.sell("late", 2, room="R2" + shop.t); shop.orders[ids[0]]["status"] = "CANCELLED"
+    d = load("R1", custom_name="No"); assert d["ok"] and d["show"] == "Live " + shop.t and d["new"] == 1
+    w = _one(appmod, shop, "Live " + shop.t, 5); assert w["o10"][0][2:] == ("cancelled", 1)
+
+
+@pytest.mark.parametrize("trouble", ["down", "short", "broken"])
+def test_not_all_there_means_nothing_is_written(appmod, shop, load, admin, monkeypatch, trouble):
+    A = appmod; _real_live(A, shop)
+    before = _q(A, "SELECT shipment_id, status, import_label FROM shipments ORDER BY 1"), _where(A, shop); real = shop.request
+    if trouble == "down": shop.fail = True
+    if trouble == "short": monkeypatch.setattr(A, "_tt_request", lambda *a, **k: (lambda r: r["data"].update(total_count=99) or r if "orders" in r["data"] and a[1].endswith("search") else r)(real(*a, **k)))
+    if trouble == "broken":
+        orig = A._tt_apply_order; monkeypatch.setattr(A, "_tt_apply_order", lambda c, o, *a, **k: None if o["id"].startswith("new") else orig(c, o, *a, **k))
+    first = min(o["create_time"] for o in shop.orders.values()); last = max(o["create_time"] for o in shop.orders.values())
+    d = admin.post("/api/tiktok/pull-live", json={"room_id": "R" + shop.t, "first": first, "last": last}, headers=admin.csrf).get_json()
+    assert d["ok"] is False and "Nothing was loaded" in d["error"]
+    assert (_q(A, "SELECT shipment_id, status, import_label FROM shipments ORDER BY 1"), _where(A, shop)) == before
+
+
+# ── after loading ─────────────────────────────────────────────────────────────
+def _loaded(A, shop, load):
+    _real_live(A, shop); assert load()["ok"]
+
+
+def test_a_cancelled_order_stops_and_the_rest_of_the_box_goes_on(appmod, shop, load, follow):
+    A = appmod; _loaded(A, shop, load); n = _q(A, "SELECT COUNT(*) n FROM shipments")[0]["n"]
+    shop.orders["a1" + shop.t]["status"] = shop.orders["b" + shop.t]["status"] = "CANCELLED"; stray = shop.sell("stray", 1, room="RS" + shop.t); follow()
+    w = _where(A, shop); assert w["a1"][0][3] == 1 and w["a0"][0][2:] == ("pending", 0) and w["b"][0][2:] == ("cancelled", 1)
+    assert "stray" not in w and _q(A, "SELECT COUNT(*) n FROM shipments")[0]["n"] == n and not _q(A, "SELECT 1 FROM tiktok_seen WHERE order_id=?", stray)
+
+
+def test_a_request_to_cancel_holds_the_box_until_there_is_an_answer(appmod, shop, load, follow, client):
+    A = appmod; _loaded(A, shop, load); o = shop.orders["a1" + shop.t]; o["is_buyer_request_cancel"] = True; follow()
+    b = _box(A, shop, "a0"); assert b["hold"] == 1 and "asked to cancel" in b["why"]
+    item = _q(A, "SELECT id FROM shipment_items WHERE order_id=?", "a0" + shop.t)[0]["id"]; _as(A, client, "picker"); h = {"X-CSRF-Token": "t"}
+    with client.session_transaction() as s: s["csrf"] = s["_csrf"] = s["csrf_token"] = "t"
+    assert client.get("/api/shipment/" + b["t"]).get_json()["held"] is True
+    r = client.post("/api/pick/item/%d/toggle" % item, headers=h, json={}); assert r.status_code == 200 and r.get_json()["held"] is True
+    assert client.post("/api/pick/complete/" + b["b"], headers=h, json={}).get_json()["held"] is True
+    follow(); assert _box(A, shop, "a0")["hold"] == 1
+    o["is_buyer_request_cancel"] = False; follow(); assert _box(A, shop, "a0")["hold"] == 0              # refused
+    o["is_buyer_request_cancel"] = True; follow(); o.update(is_buyer_request_cancel=False, status="CANCELLED"); follow()     # accepted
+    assert _box(A, shop, "a0")["hold"] == 0 and _where(A, shop)["a1"][0][3] == 1
+
+
+def test_a_hold_that_a_person_set_stays(appmod, shop, load, follow, admin):
+    A = appmod; _loaded(A, shop, load); b = _box(A, shop, "a0")
+    admin.post("/api/control/hold", json={"shipment_id": b["b"], "scope": "pack", "reason": "mine"}, headers=admin.csrf); o = shop.orders["a1" + shop.t]
+    o["is_buyer_request_cancel"] = True; follow(); assert _box(A, shop, "a0")["why"] == "mine"
+    o["is_buyer_request_cancel"] = False; follow(); assert _box(A, shop, "a0")["hold"] == 1
+
+
+@pytest.mark.parametrize("o,text", [("b", "Don't ship"), ("a1", "other orders too")])
+def test_cancelled_after_packing_warns_a_manager_once(appmod, shop, load, follow, admin, o, text):
+    A = appmod; _loaded(A, shop, load); b = _box(A, shop, o)
+    c = A.sdb(A.DEFAULT_ORG); c.execute("UPDATE shipments SET status='packed', packed_at='x' WHERE shipment_id=?", (b["b"],)); c.commit(); c.close()
+    shop.orders[o + shop.t]["status"] = "CANCELLED"; follow()
+    assert text in next(h["hold_reason"] for h in admin.get("/api/control/holds").get_json()["holds"] if h["shipment_id"] == b["b"])
+    admin.post("/api/control/release", json={"shipment_id": b["b"]}, headers=admin.csrf); follow(); assert _box(A, shop, o)["hold"] == 0
+
+
+def test_on_its_way_is_only_noted(appmod, shop, load, follow):
+    A = appmod; _loaded(A, shop, load); shop.orders["b" + shop.t].update(status="IN_TRANSIT", is_buyer_request_cancel=True)
+    shop.returns.append({"return_id": "RT" + shop.t, "order_id": "b" + shop.t, "return_type": "REFUND", "return_status": "RETURN_OR_REFUND_REQUEST_PENDING", "update_time": 5}); follow(); follow()
+    b = _box(A, shop, "b"); assert b["hold"] == 0
+    assert sorted(r["action"] for r in _q(A, "SELECT action FROM order_events WHERE shipment_id=? AND action IN ('cancel_asked','return_request')", b["b"])) == ["cancel_asked", "return_request"]
+
+
+def test_a_push_reaches_only_orders_that_are_here(appmod, shop, load, follow, monkeypatch):
+    A = appmod; _loaded(A, shop, load); q = []; monkeypatch.setattr(A, "_tt_enqueue_ingest", lambda org, s, o: q.append(o))
+    for kind, status in ((1, "CANCELLED"), (1, "IN_TRANSIT"), (11, "x"), (12, "x")): A._tt_follow_push(A.DEFAULT_ORG, shop.id, kind, "b" + shop.t, status)
+    assert q == ["b" + shop.t, "b" + shop.t, "R:b" + shop.t]
+    assert A._tt_here(A.DEFAULT_ORG, ["b" + shop.t, "nope"]) == {"b" + shop.t}
+
+
+def test_paused_or_off_asks_nothing(appmod, shop, load, follow, monkeypatch):
+    A = appmod; _loaded(A, shop, load); shop.orders["b" + shop.t]["status"] = "CANCELLED"
+    monkeypatch.setattr(A, "_tt_is_paused", lambda org: True); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0
+    monkeypatch.setattr(A, "_tt_is_paused", lambda org: False); A._tt_follow_switch(A.DEFAULT_ORG, False); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0

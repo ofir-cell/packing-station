@@ -5820,7 +5820,7 @@ def api_upload():
     # Customers / SKU Reconciliation pages read from. Without this update, every
     # shipment looks 'pending' even after the recording is done.
     # Skip if no matching shipment, if it's already shipped, or if it's cancelled.
-    pack_res=None
+    pack_res=None; held=None
     try:
         c = sdb()
         # Resolve the SAME way the scan lookup does (exact + substring fallbacks) and
@@ -5829,7 +5829,11 @@ def api_upload():
         row = _resolve_shipment_by_code(c, trk)
         # Skip shipped/cancelled, and never silently clear a flagged 'issue' -- an issue
         # must be resolved explicitly, not wiped by a routine pack scan.
-        if row and row["status"] not in ("shipped", "cancelled", "issue"):
+        if row and row["hold"] and row["status"]!="shipped" or row and row["status"]=="cancelled":
+            held=_hold_dict(row)      # stopped while the video was running: it must not leave as packed
+            if row["status"]=="cancelled" and not row["hold"]: held["reason"]="This order was cancelled. Don't ship it: put the items back."
+            _oev(c, row["shipment_id"], "pack_stopped", "the box was stopped while it was being packed", actor=wrk); c.commit()
+        elif row and row["status"] not in ("shipped", "cancelled", "issue"):
             c.execute("""UPDATE shipments
                          SET status='packed', packed_at=CURRENT_TIMESTAMP, packed_by=?
                          WHERE shipment_id=?""", (wrk, row["shipment_id"]))
@@ -5863,7 +5867,7 @@ def api_upload():
     today_n=None
     try: today_n=_packed_today(wrk)
     except Exception as e: print("daily pack count failed for", wrk, ":", e, flush=True)
-    return jsonify({"ok":True,"pack":pack_res,"today":today_n})
+    return jsonify({"ok":True,"pack":pack_res,"today":today_n,"held":held})
 
 @app.route("/api/backfill-packed-status", methods=["POST"])
 @req_role("admin")
@@ -7726,7 +7730,7 @@ def api_shipment_lookup(code):
                 "config": {}, "giveaways": [],
             })
         return jsonify({"ok": False, "error": "Shipment not found"})
-    items = c.execute("""SELECT sku, product_name, quantity, item_weight_g
+    items = c.execute("""SELECT sku, product_name, quantity, item_weight_g, COALESCE(cancelled,0) cancelled
                          FROM shipment_items WHERE shipment_id=?""", (row["shipment_id"],)).fetchall()
     items=[dict(i) for i in items]
     gvs=_pending_giveaways_for(row["shipment_id"], row["tracking_code"])
@@ -7744,7 +7748,7 @@ def api_shipment_lookup(code):
                        (trk, row["shipment_id"])).fetchall()
         for sib in sibs:
             sid2=sib["shipment_id"]
-            sib_items=c.execute("""SELECT sku, product_name, quantity, item_weight_g
+            sib_items=c.execute("""SELECT sku, product_name, quantity, item_weight_g, COALESCE(cancelled,0) cancelled
                                    FROM shipment_items WHERE shipment_id=?""",(sid2,)).fetchall()
             si=[dict(i) for i in sib_items]
             if si:
@@ -8523,10 +8527,20 @@ def api_pick_get(sid):
         "giveaways": _pending_giveaways_for(s["shipment_id"], s["tracking_code"]),
     })
 
+def _pick_stop(c, item_id, untick=False):
+    """Why this item must not be picked right now, or None. TikTok can cancel an order while it is being picked."""
+    r=c.execute("""SELECT COALESCE(i.cancelled,0) x, COALESCE(i.picked,0) picked, s.* FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
+    if not r or (untick and r["picked"]): return None
+    if r["x"] and (r["status"] or "")!="cancelled": return {"ok":False,"cancelled":True,"error":"This item was cancelled. Don't pick it: scan the label again"}
+    if r["hold"] and (r["hold_scope"] or "pack")=="both": return {"ok":False,"held":True,"hold":_hold_dict(r),"error":"⛔ STOP: "+(r["hold_reason"] or "this order is on hold")}
+    return None
+
 @app.route("/api/pick/item/<int:item_id>/toggle", methods=["POST"])
 @req_role("picker", "worker", "admin", "cs")
 def api_pick_item_toggle(item_id):
     c = sdb()
+    stop = _pick_stop(c, item_id, untick=True)
+    if stop: c.close(); return jsonify(stop)
     row = c.execute("""SELECT i.id, i.shipment_id, i.sku, i.product_name, COALESCE(i.picked,0) AS picked, s.status AS ship_status
                        FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
                        WHERE i.id=?""", (item_id,)).fetchone()
@@ -8563,6 +8577,8 @@ def api_pick_item_scan(item_id):
     code=(d.get("code") or "").strip()
     if not code: return jsonify({"ok":False,"error":"Scan a barcode"})
     c=sdb()
+    stop=_pick_stop(c,item_id)
+    if stop: c.close(); return jsonify(stop)
     row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,COALESCE(i.picked,0) picked,
                             s.status ship_status, s.import_label
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
@@ -8634,6 +8650,8 @@ def api_pick_item_photo(item_id):
     ext=f.filename.rsplit(".",1)[-1].lower() if "." in f.filename else "jpg"
     if ext not in _STICKER_IMG_EXT: return jsonify({"ok":False,"error":"Use a photo (JPG/PNG/HEIC)"})
     c=sdb()
+    stop=_pick_stop(c,item_id)
+    if stop: c.close(); return jsonify(stop)
     row=c.execute("""SELECT i.id,i.sku,i.product_name,i.shipment_id,s.status ship_status,s.import_label
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",
                   (item_id,)).fetchone()
@@ -8672,6 +8690,8 @@ def api_pick_item_skip(item_id):
     stays unlinked, so it shows up in the show's 'needs product / cost' queue (Live Mode) to be
     completed later — keeping the per-product P&L honest."""
     c=sdb()
+    stop=_pick_stop(c,item_id)
+    if stop: c.close(); return jsonify(stop)
     row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,s.status ship_status
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Item not found"})
@@ -8701,6 +8721,8 @@ def api_pick_item_kit_add(item_id):
     code=(d.get("code") or "").strip()
     if not code: return jsonify({"ok":False,"error":"Scan a barcode"})
     c=sdb()
+    stop=_pick_stop(c,item_id)
+    if stop: c.close(); return jsonify(stop)
     row=c.execute("""SELECT i.id,i.shipment_id,i.sku,i.product_name,COALESCE(i.picked,0) picked,
                             s.status ship_status,s.import_label
                      FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE i.id=?""",(item_id,)).fetchone()
@@ -9042,10 +9064,13 @@ def api_pick_complete(sid):
         return jsonify({"ok": False, "error": "Invalid id"})
     user = session.get("name", "Unknown")
     c = sdb()
-    s = c.execute("SELECT status, picked_by, picked_at FROM shipments WHERE shipment_id=?", (sid,)).fetchone()
+    s = c.execute("SELECT * FROM shipments WHERE shipment_id=?", (sid,)).fetchone()
     if not s:
         c.close()
         return jsonify({"ok": False, "error": "Shipment not found"})
+    if s["hold"] and (s["hold_scope"] or "pack") == "both":
+        c.close()
+        return jsonify({"ok": False, "held": True, "hold": _hold_dict(s), "error": "⛔ STOP: " + (s["hold_reason"] or "this order is on hold")})
     if s["status"] == "cancelled":
         c.close()
         return jsonify({"ok": False, "error": "This order is cancelled — do not pick"})
@@ -21160,7 +21185,7 @@ TT_SEEN_KEEP_DAYS=180
 def _tt_order_news(order):
     """The part of an order worth keeping while it waits: nothing about the buyer."""
     return json.dumps({"id":str(order.get("id") or ""),"status":(order.get("status") or order.get("order_status") or "").upper(),
-        "cancel_reason":order.get("cancel_reason") or "","delivery_time":order.get("delivery_time") or 0,
+        "ask":bool(order.get("is_buyer_request_cancel")),"cancel_reason":order.get("cancel_reason") or "","delivery_time":order.get("delivery_time") or 0,
         "shipping_due_time":order.get("shipping_due_time") or 0,"update_time":order.get("update_time") or 0,
         "packages":[{"id":p["id"]} for p in (order.get("packages") or []) if p.get("id")],"tracking_number":(order.get("tracking_number") or "").strip(),
         "line_items":[{k:li.get(k) for k in ("seller_sku","product_name","quantity","display_status","cancel_reason") if li.get(k)}
@@ -21239,11 +21264,56 @@ def _tt_refresh_csv_order(c, order, was=None):
     if trk and not c.execute("SELECT 1 FROM shipments WHERE tracking_code=?",(trk,)).fetchone():
         c.execute("UPDATE shipments SET tracking_code=? WHERE shipment_id=? AND COALESCE(tracking_code,'')=''",(trk,sid))
 
+TT_LEFT=("IN_TRANSIT","DELIVERED","COMPLETED")
+TT_HOLD,TT_HOLD_OUT="TikTok","TikTok (take out)"      # held_by: ends by itself / a person has to look
+
+def _tt_asked(c, oid):
+    """Did the buyer ask TikTok to cancel this order, as far as we knew until now?"""
+    r=c.execute("SELECT news FROM tiktok_seen WHERE order_id=?",(str(oid),)).fetchone()
+    return bool(r and '"ask": true' in (r["news"] or ""))
+
+def _tt_hold(c, box, reason, by=TT_HOLD):
+    """Stop a box for picking and packing. A hold that a person set stays as it is."""
+    if box["hold"] and box["held_by"] not in (TT_HOLD,TT_HOLD_OUT): return
+    c.execute("UPDATE shipments SET hold=1,hold_scope='both',hold_reason=?,held_by=?,held_at=CURRENT_TIMESTAMP WHERE shipment_id=?",(reason[:200],by,box["shipment_id"]))
+
+def _tt_floor_news(c, order, asked=False, was=None):
+    """What a change at TikTok means for the people at the tables. Runs right after the order itself was brought
+    up to date (a cancelled line is off the box by then).
+      request to cancel waiting -> the whole box is held, for picking and packing, until TikTok has an answer
+      refused or taken back     -> that hold ends by itself
+      cancelled, box not packed -> nothing more to do: the line is off, an empty box is cancelled
+      cancelled, box packed     -> held for a manager: the box must not leave, or something has to come out
+      already on its way        -> only written in the order's history"""
+    oid=str(order.get("id") or ""); st=live_load.status(order); ask=bool(order.get("is_buyer_request_cancel")) and st!="CANCELLED"
+    short="…"+oid[-6:]
+    for b in c.execute("""SELECT s.shipment_id, s.status, s.packed_at, COALESCE(s.hold,0) hold, COALESCE(s.held_by,'') held_by,
+                                 SUM(CASE WHEN COALESCE(i.cancelled,0)=0 THEN 1 ELSE 0 END) left_here
+                          FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id
+                          WHERE s.shipment_id IN (SELECT shipment_id FROM shipment_items WHERE order_id=?) GROUP BY s.shipment_id""",(oid,)).fetchall():
+        sid=b["shipment_id"]; packed=b["status"]=="packed" or (b["status"]=="cancelled" and b["packed_at"]); gone=b["status"]=="shipped" or st in TT_LEFT
+        if ask and not asked: _oev(c,sid,"cancel_asked","The buyer asked TikTok to cancel order %s"%oid+(" (the box already left)" if gone else ""),actor="tiktok-sync")
+        if asked and not ask and st!="CANCELLED": _oev(c,sid,"cancel_ask_ended","The request to cancel order %s was refused or taken back"%oid,actor="tiktok-sync")
+        if st=="CANCELLED" and was!="CANCELLED" and packed and not gone:
+            _tt_hold(c,b,"Order %s was cancelled at TikTok after packing. "%short+("This box holds other orders too: open it and take that order out." if b["left_here"] else "Don't ship this box: take it out and put the items back."),TT_HOLD_OUT)
+            _oev(c,sid,"cancelled_after_pack","Order %s was cancelled at TikTok after the box was packed"%oid,actor="tiktok-sync"); continue
+        if gone:
+            if b["hold"] and b["held_by"]==TT_HOLD: c.execute("UPDATE shipments SET hold=0 WHERE shipment_id=?",(sid,))
+            continue
+        if ask and not asked:
+            _tt_hold(c,b,"The buyer asked to cancel order %s. Put this box aside until TikTok has an answer."%short); continue
+        if b["hold"] and b["held_by"]==TT_HOLD and not c.execute("""SELECT 1 FROM shipment_items i JOIN tiktok_seen t ON t.order_id=i.order_id
+                WHERE i.shipment_id=? AND COALESCE(i.cancelled,0)=0 AND t.status<>'CANCELLED' AND t.news LIKE '%"ask": true%' LIMIT 1""",(sid,)).fetchone():
+            c.execute("UPDATE shipments SET hold=0 WHERE shipment_id=?",(sid,)); _oev(c,sid,"hold_release","No request to cancel is open any more",actor="tiktok-sync")
+
 def _tt_take(c, order, shop_id="", sku_map=None, overhead=None):
     """What every automatic path (sweep, webhook) does with an order: keep it hidden in tiktok_seen,
     and, only if it is already in the system, bring that up to date. It can never open a show."""
+    asked=_tt_asked(c, order.get("id"))
     changed,was=_tt_stage(c, order, shop_id)
-    if changed: _tt_apply_order(c, order, sku_map=sku_map, overhead=overhead, open_new=False, was=was)
+    if changed:
+        _tt_apply_order(c, order, sku_map=sku_map, overhead=overhead, open_new=False, was=was)
+        _tt_floor_news(c, order, asked, was)
     return changed
 
 def _tt_waiting(org):
@@ -21700,7 +21770,8 @@ def _tt_ingest_worker():
         with _tt_ingest_lock:
             _tt_ingest_pending.discard((org, order_id))
         try:
-            _tt_ingest_order(org, shop_id, order_id)
+            if order_id.startswith("R:"): _tt_take_returns(org, shop_id, {"order_ids":[order_id[2:]]})
+            elif _tt_autosync_on() or not _tt_follow_on(org) or _tt_here(org,[order_id]): _tt_ingest_order(org, shop_id, order_id)
         except Exception as e:
             _tt_log("ingest failed %s: %r"%(order_id, e))
         finally:
@@ -21823,6 +21894,7 @@ def _tt_load_live(org, room_id, first=0, last=0, name="", who="", days=45):
         _cfg=c.execute("SELECT packaging_overhead_g FROM weight_config WHERE id=1").fetchone(); ovh=_cfg["packaging_overhead_g"] if _cfg else 30
         stamp=datetime.now().isoformat(timespec="seconds"); auto,_named=_tt_live_name(c, mine)
         c.commit(); c.execute("BEGIN IMMEDIATE")      # nobody changes a box between the check and the writing
+        asked={str(o["id"]):_tt_asked(c,o["id"]) for o in orders}
         was={str(o["id"]):_tt_stage(c,o,sid)[1] for o in orders}
         home=live_load.home(c,[str(o["id"]) for o in paid]); by_file=bool(home and home[0])
         label=home[1] if by_file else (name or (home[1] if home else auto))[:80]
@@ -21845,6 +21917,9 @@ def _tt_load_live(org, room_id, first=0, last=0, name="", who="", days=45):
             at=datetime.fromtimestamp(live_load.when(o)).isoformat(timespec="seconds")
             _join_box_lines(c,box,[dict(r,order_id=oid,weight_g=0,created_time=at) for r in _tt_order_rows(o)],skus,set(),b["import_label"] or "")
             _recompute_shipment_weight(c,box,overhead=ovh)
+        iso=lambda t:datetime.fromtimestamp(int(t)).isoformat(timespec="seconds") if t else ""
+        show_money.note_cancelled(c,[dict(r,order_id=str(o["id"]),paid_time=iso(o.get("paid_time")),cancel_reason=o.get("cancel_reason") or "") for o in paid if live_load.status(o)=="CANCELLED" for r in _tt_order_rows(o)])
+        for o in paid: _tt_floor_news(c,o,asked[str(o["id"])],was[str(o["id"])])
         c.execute("""INSERT INTO show_state(import_label,show_start) VALUES(?,?)
                      ON CONFLICT(import_label) DO UPDATE SET show_start=COALESCE(NULLIF(show_start,''),excluded.show_start)""",(label,datetime.fromtimestamp(a).isoformat(timespec="seconds")))
         c.execute("INSERT INTO tiktok_asked(since,until,at) VALUES(?,?,?)",(lo,hi,now))
@@ -21865,6 +21940,8 @@ def _tt_load_live(org, room_id, first=0, last=0, name="", who="", days=45):
     notes=[]
     def note(text,rows=()): notes.append({"text":text,"rows":[str(x) for x in rows][:100]})
     if nolabel: note("%d order(s) have no label at TikTok yet. Their boxes can still change: press Load again after the labels are printed"%len(nolabel))
+    asks=[o for o in paid if o.get("is_buyer_request_cancel") and live_load.status(o) in live_load.TO_SHIP+("ON_HOLD",)]
+    if asks: note("%d buyer(s) asked to cancel. Their boxes are held until TikTok has an answer"%len(asks),[o["id"] for o in asks])
     if unpaid: note("%d order(s) are not paid yet, so they are not in the live"%len(unpaid),[o["id"] for o in unpaid])
     shelf=live_load.parts(orders,_tt_order_rows)
     for p in shelf:
@@ -21953,6 +22030,140 @@ def _tt_sweep_once(window_sec=7200):
         except Exception as e:
             _tt_log("sweep failed for %s: %r"%(org,e))
 
+# ── After a live is loaded: follow it at TikTok until it is packed ─────────────────────────────
+# Only orders that are already in a box here are touched. It can't open a show or add an order, and it
+# sends TikTok nothing. Its own switch (TikTok page), apart from TIKTOK_AUTOSYNC; the pause stops it too.
+TT_FOLLOW_EVERY=300
+TT_RETURN_VERSIONS=("202309","202602")
+
+def _tt_follow_switch(org, on=None):
+    c=pdb()
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS tiktok_follow(org_id TEXT PRIMARY KEY, on_ INTEGER DEFAULT 0, at INTEGER DEFAULT 0, opened_at INTEGER DEFAULT 0, error TEXT)")
+        if on is not None:
+            c.execute("INSERT INTO tiktok_follow(org_id,on_) VALUES(?,?) ON CONFLICT(org_id) DO UPDATE SET on_=excluded.on_",(org,1 if on else 0)); c.commit()
+        r=c.execute("SELECT * FROM tiktok_follow WHERE org_id=?",(org,)).fetchone()
+        return dict(r) if r else {"on_":0,"at":0,"opened_at":0,"error":""}
+    finally: c.close()
+
+def _tt_follow_on(org): return bool(_tt_follow_switch(org)["on_"]) and not _tt_is_paused(org)
+
+def _tt_follow_mark(org, **put):
+    c=pdb()
+    try: c.execute("UPDATE tiktok_follow SET %s WHERE org_id=?"%",".join(k+"=?" for k in put),(*put.values(),org)); c.commit()
+    finally: c.close()
+
+def _tt_here(org, oids):
+    """Which of these orders are in a box here."""
+    oids=[str(x) for x in oids]; c=sdb(org); out=set()
+    try:
+        for i in range(0,len(oids),400):
+            ch=oids[i:i+400]; out|={r["order_id"] for r in c.execute("SELECT DISTINCT order_id FROM shipment_items WHERE order_id IN (%s)"%",".join("?"*len(ch)),ch)}
+    finally: c.close()
+    return out
+
+def _tt_follow_ids(org, shop, oids):
+    """Look these orders up at TikTok and bring their boxes up to date."""
+    n=0
+    for i in range(0,len(oids),50):
+        if not _tt_follow_on(org): break
+        rows=_tt_shop_call(org,shop,"GET",TT_PATH_ORDERS,params={"ids":",".join(oids[i:i+50])}).get("orders") or []
+        n+=_tt_take_page(org,shop,rows)[0]
+    return n
+
+def _tt_take_returns(org, shop, body):
+    """Return and refund requests. Noted in the history of the box; a box that is still here is held."""
+    got=None; page=""
+    for v in TT_RETURN_VERSIONS:
+        try: got=_tt_shop_call(org,shop,"POST","/return_refund/%s/returns/search"%v,params={"page_size":50,"sort_field":"update_time","sort_order":"ASC"},body=body); break
+        except TTError as e: err=e
+    if got is None: raise err
+    n=0
+    for _ in range(40):
+        c=sdb(org)
+        try:
+            c.execute("""CREATE TABLE IF NOT EXISTS tiktok_returns(return_id TEXT PRIMARY KEY, order_id TEXT, type TEXT, status TEXT, reason TEXT, updated INTEGER)""")
+            c.execute("CREATE INDEX IF NOT EXISTS idx_tt_returns_order ON tiktok_returns(order_id)")
+            for r in got.get("return_orders") or []:
+                rid=str(r.get("return_id") or ""); oid=str(r.get("order_id") or ""); st=(r.get("return_status") or "").upper(); kind=(r.get("return_type") or "").upper()
+                old=c.execute("SELECT status FROM tiktok_returns WHERE return_id=?",(rid,)).fetchone()
+                if not rid or (old and old["status"]==st): continue
+                c.execute("INSERT INTO tiktok_returns VALUES(?,?,?,?,?,?) ON CONFLICT(return_id) DO UPDATE SET status=excluded.status,type=excluded.type,updated=excluded.updated",
+                          (rid,oid,kind,st,(r.get("return_reason_text") or r.get("return_reason") or "")[:200],int(r.get("update_time") or 0)))
+                over=st.endswith(("_REJECT","_CANCEL")); n+=1
+                for b in c.execute("""SELECT shipment_id,status,COALESCE(tt_status,'') tt_status,COALESCE(hold,0) hold,COALESCE(held_by,'') held_by FROM shipments
+                                      WHERE shipment_id IN (SELECT shipment_id FROM shipment_items WHERE order_id=?)""",(oid,)).fetchall():
+                    _oev(c,b["shipment_id"],"return_request","%s at TikTok for order %s: %s"%(kind.replace("_"," ").capitalize() or "Return",oid,st.replace("_"," ").lower()),actor="tiktok-sync")
+                    if not over and b["status"] not in ("shipped","cancelled") and b["tt_status"] not in TT_LEFT:
+                        _tt_hold(c,b,"The buyer asked for a refund of order …%s before it left. Ask a manager."%oid[-6:],TT_HOLD_OUT)
+            c.commit()
+        finally: c.close()
+        page=got.get("next_page_token") or ""
+        if not page: break
+        got=_tt_shop_call(org,shop,"POST","/return_refund/%s/returns/search"%v,params={"page_size":50,"sort_field":"update_time","sort_order":"ASC","page_token":page},body=body)
+    return n
+
+def _tt_follow_once(org):
+    """The safety net under TikTok's pushes, every TT_FOLLOW_EVERY seconds: what changed since the last look, every
+    open request to cancel, and once a day each order that still waits for picking or packing."""
+    st=_tt_follow_switch(org); began=int(time.time()); said=[]
+    c=pdb()
+    try: shops=[r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1 AND shop_id NOT GLOB '*[^0-9]*'",(org,)).fetchall()]
+    finally: c.close()
+    for shop in shops:
+        def some(body, pages):
+            page=""
+            for _ in range(pages):
+                p={"page_size":100,"sort_field":"update_time","sort_order":"DESC"}
+                if page: p["page_token"]=page
+                d=_tt_shop_call(org,shop,"POST","/order/{v}/orders/search",params=p,body=body); rows=d.get("orders") or []
+                here=_tt_here(org,[o.get("id") for o in rows]); _tt_take_page(org,shop,[o for o in rows if str(o.get("id")) in here])
+                page=d.get("next_page_token") or ""
+                if not page or not _tt_follow_on(org): return not page
+            return False
+        whole=some({"update_time_ge":max(began-3*86400,(st["at"] or began-7200)-120)},300)
+        some({"is_buyer_request_cancel":True},20)
+        c=sdb(org)
+        try:
+            _tt_rooms_ensure(c)
+            asks=[r["order_id"] for r in c.execute("""SELECT DISTINCT t.order_id FROM tiktok_seen t JOIN shipment_items i ON i.order_id=t.order_id JOIN shipments s ON s.shipment_id=i.shipment_id
+                                                     WHERE t.news LIKE '%"ask": true%' AND t.status<>'CANCELLED' AND s.status<>'shipped'""")]
+            open_=[r["order_id"] for r in c.execute("""SELECT DISTINCT i.order_id FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                        WHERE s.platform='tiktok' AND s.status IN ('pending','giveaway','picked','issue') AND COALESCE(i.cancelled,0)=0 AND COALESCE(i.order_id,'')<>''
+                          AND COALESCE(s.tt_status,'') NOT IN ('IN_TRANSIT','DELIVERED','COMPLETED') AND s.imported_at>=datetime('now','-45 days')""")] if began-(st["opened_at"] or 0)>86400 else []
+        finally: c.close()
+        _tt_follow_ids(org,shop,asks)
+        if open_: _tt_follow_ids(org,shop,open_)
+        try: _tt_take_returns(org,shop,{"update_time_ge":max(began-3*86400,(st["at"] or began-86400)-120)})
+        except TTError as e: said.append("returns: "+str(e))
+        if not _tt_follow_on(org): return
+        _tt_follow_mark(org,error="; ".join(said)[:300],**(dict(at=began) if whole else {}),**(dict(opened_at=began) if open_ or not st["opened_at"] else {}))
+
+def _tt_follow_all():
+    c=pdb()
+    try:
+        c.execute("CREATE TABLE IF NOT EXISTS tiktok_follow(org_id TEXT PRIMARY KEY, on_ INTEGER DEFAULT 0, at INTEGER DEFAULT 0, opened_at INTEGER DEFAULT 0, error TEXT)")
+        orgs=[r["org_id"] for r in c.execute("SELECT org_id FROM tiktok_follow WHERE on_=1").fetchall()]
+    finally: c.close()
+    for org in orgs:
+        if not _tt_follow_on(org): continue
+        try: _tt_follow_once(org)
+        except Exception as e:
+            _tt_log("follow failed for %s: %r"%(org,e)); _tt_follow_mark(org,error=str(e)[:300])
+
+def _tt_follow_push(org, shop_id, kind, order_id, status):
+    """A push from TikTok about one order. Queued, so TikTok gets its answer at once."""
+    if kind==12: _tt_enqueue_ingest(org, shop_id, "R:"+order_id)
+    elif kind in (1,11) and status.upper() not in TT_LEFT: _tt_enqueue_ingest(org, shop_id, order_id)
+
+@app.route("/api/tiktok/follow", methods=["POST"])
+@_admin_role_only
+def api_tiktok_follow():
+    """Switch following loaded lives on or off."""
+    org=current_org() or DEFAULT_ORG; on=bool((request.get_json(silent=True) or {}).get("on"))
+    _tt_follow_switch(org,on); alog("tiktok.follow","on" if on else "off")
+    return jsonify({"ok":True,"on":on})
+
 def _tt_sweep_loop():
     # One gunicorn worker wins the file lock and runs the sweep; the rest skip.
     try:
@@ -21962,10 +22173,14 @@ def _tt_sweep_loop():
         return
     except Exception:
         return
-    last_wide=0; idle_tick=0
+    last_wide=0; idle_tick=0; last_follow=0
     while True:
         time.sleep(5)
         now=time.time()
+        if now-last_follow>=TT_FOLLOW_EVERY:
+            last_follow=now
+            try: _tt_follow_all()
+            except Exception as e: _tt_log("follow loop error: %r"%e)
         active = (now - _tt_last_live_event()) < 420   # a sale came in within the last 7 minutes (any worker)
         try:
             if now - last_wide >= 300:
@@ -22229,6 +22444,9 @@ def api_tiktok_webhook():
         # the org isn't paused; otherwise CS pulls the live from /tiktok/lives.
         if order_id and org and _tt_autosync_on() and not _tt_is_paused(org):
             _tt_enqueue_ingest(org, shop_id, order_id)
+    # A live that is loaded follows TikTok until it is packed: 1 order status, 11 request to cancel, 12 return.
+    if ttype in (1,11,12) and order_id and org and not (ttype==1 and _tt_autosync_on()) and _tt_follow_on(org):
+        _tt_follow_push(org, shop_id, ttype, order_id, status)
     return jsonify({"code":0,"message":"success"})
 
 TT_PERMISSIONS=(("Orders","seller.order.info"),("Labels and packages","seller.fulfillment.basic"),
@@ -22257,7 +22475,7 @@ def api_tiktok_status():
         "FROM tiktok_orders WHERE org_id=? ORDER BY updated_at DESC LIMIT 50",(org,)).fetchall()]
     ev=c.execute("SELECT COUNT(*) n FROM tiktok_events WHERE org_id=?",(org,)).fetchone()
     c.close()
-    return jsonify({"ok":True,"autosync":_tt_autosync_on(),"waiting":_tt_waiting(org),"permissions":_tt_permissions(shops),"configured":_tiktok_ready(),"has_service_id":bool(TIKTOK_SERVICE_ID),
+    return jsonify({"ok":True,"autosync":_tt_autosync_on(),"follow":_tt_follow_switch(org),"waiting":_tt_waiting(org),"permissions":_tt_permissions(shops),"configured":_tiktok_ready(),"has_service_id":bool(TIKTOK_SERVICE_ID),
                     "redirect_url":"https://www.getwhatnot.com/api/tiktok/callback",
                     "webhook_url":"https://www.getwhatnot.com/api/tiktok/webhook",
                     "paused":_tt_is_paused(org),"cutover":_tt_cutover(org),
@@ -22675,6 +22893,14 @@ def api_tiktok_pull_live():
         try: return int(d.get(k) or dflt)
         except (TypeError,ValueError): return dflt
     return jsonify(_tt_load_live(org, room_id, num("first",0), num("last",0), (d.get("custom_name") or "").strip()[:80], session.get("name","") or "", num("days",45)))
+
+@app.route("/api/tiktok/load-money", methods=["POST"])
+@_admin_role_only
+def api_tiktok_load_money():
+    """The last step of the same press on Load: fees, shipping cost, payouts and the reserve of this live."""
+    label=((request.get_json(silent=True) or {}).get("show") or "").strip()
+    if not label: return jsonify({"ok":False,"error":"show required"}),400
+    return jsonify(dict(_money_for_live(current_org() or DEFAULT_ORG,label),ok=True))
 
 TT_SCAN_PAGES=20
 def _tt_scan_rooms(org, days=7, page="", since=0, have=()):
@@ -24088,6 +24314,8 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
     <span id="ingState" class="pill ok">checking…</span>
     <button id="pauseBtn" class="btn g" style="margin-left:4px">…</button>
   </div>
+  <div style="margin-top:10px"><b>After a live is loaded:</b> <span id="folState" class="pill">…</span> <button id="folBtn" class="btn g" style="margin-left:4px">…</button></div>
+  <div class="mut" id="folMsg" style="margin-top:6px">When on, orders of lives that are already here follow TikTok until they are packed: a cancelled order stops at picking and packing, a request to cancel holds the box until TikTok has an answer. It never opens a live, adds an order or answers a buyer.</div>
   <div class="mut" id="pauseMsg" style="margin-top:6px">When paused, nothing is taken from TikTok. After you resume, the last 14 days are caught up by themselves. Nothing opens a show: that is what the CSV does.</div>
   <div class="mut" id="waitMsg" style="margin-top:6px"></div>
   <div class="row" style="margin-top:14px;border-top:1px solid #f0f1f4;padding-top:14px">
@@ -24184,7 +24412,7 @@ fetch('/api/tiktok/status').then(function(r){return r.json();}).then(function(d)
   document.getElementById('redir').textContent=d.redirect_url||'';
   document.getElementById('hook').textContent=d.webhook_url||'';
   document.getElementById('evc').textContent=d.event_count?('· '+d.event_count+' webhook events'):'';
-  _auto=!!d.autosync;applyPause(!!d.paused);
+  _auto=!!d.autosync;applyPause(!!d.paused);applyFollow(d.follow);
   var w=d.waiting||{};document.getElementById('waitMsg').textContent=w.orders?(w.orders+' order(s) from '+w.parts+' part(s) wait for a CSV, since '+w.since_text+(w.late?'. '+w.late+' of them came after the CSV of their live.':'.')):'No orders are waiting for a CSV.';
   applyCutover(d.cutover||0);
   var sh=document.getElementById('shops');
@@ -24216,6 +24444,12 @@ fetch('/api/tiktok/part-shows').then(function(r){return r.ok?r.json():null}).the
 function applyPause(p){_paused=p;var st=document.getElementById('ingState');var b=document.getElementById('pauseBtn');
   if(p){st.className='pill off';st.textContent='⏸ Paused here'+(_auto?'':' · automatic updates are also switched off on the server');b.textContent='▶ Resume ingestion';b.style.background='#dcfce7';b.style.color='#166534';}
   else{st.className=_auto?'pill ok':'pill off';st.textContent=_auto?'● On — orders wait, hidden, for their CSV':'○ Not running — not paused here, but automatic updates are switched off on the server';b.textContent='⏸ Pause ingestion';b.style.background='#fef3c7';b.style.color='#92400e';}}
+function applyFollow(f){f=f||{};var on=!!f.on_,st=document.getElementById('folState'),b=document.getElementById('folBtn');b._on=on;
+  st.className='pill '+(on&&!_paused?'ok':'off');st.textContent=on?(_paused?'⏸ On, but everything is paused':'● Following'+(f.at?' · last look '+new Date(f.at*1000).toLocaleTimeString():'')):'○ Off — cancellations after loading are not seen';
+  b.textContent=on?'Switch off':'Switch on';b.disabled=false;
+  if(f.error)document.getElementById('folMsg').textContent='The last look at TikTok had a problem: '+f.error;}
+document.getElementById('folBtn').onclick=function(){var b=this;b.disabled=true;
+  fetch('/api/tiktok/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:!b._on})}).then(function(r){return r.json();}).then(function(d){applyFollow({on_:d.on});}).catch(function(){b.disabled=false;});};
 document.getElementById('pauseBtn').onclick=function(){var b=this;b.disabled=true;
   fetch('/api/tiktok/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:!_paused})})
    .then(function(r){return r.json();}).then(function(d){b.disabled=false;if(d&&d.ok)applyPause(!!d.paused);})
@@ -24434,7 +24668,9 @@ function pull(row){
       '<div class="meta" style="margin-top:6px">'+d.parts.map(function(p){return (p.missing||p.twice.length?'':'✓ ')+esc(p.part)+': '+p.orders+' sold, '+p.cancelled+' cancelled, items 1 to '+p.top+(p.missing||p.twice.length?'':', none missing');}).join('<br>')+
       '<br>'+(d['new']?d['new']+' new order(s)':'No new orders')+(d.updated?' · '+d.updated+' were here already and are up to date':'')+(d.combined?' · '+d.combined+' boxes hold more than one order':'')+'</div>'+
       d.notes.map(function(n){return '<div style="margin-top:8px">'+esc(n.text)+'.'+(n.rows.length?'<div class="meta" style="max-height:90px;overflow:auto">'+n.rows.map(esc).join(', ')+'</div>':'')+'</div>';}).join('')+
-      '<div style="margin-top:12px"><a class="btn" href="/admin/shipments?show='+encodeURIComponent(d.show)+'">Open the live</a></div>');
+      '<div id="money" style="margin-top:8px">Collecting fees, shipping and payouts…</div><div style="margin-top:12px"><a class="btn" href="/admin/shipments?show='+encodeURIComponent(d.show)+'">Open the live</a></div>');
+    var box=document.getElementById('money');
+    post('/api/tiktok/load-money',{show:d.show}).then(function(m){box.textContent=m.text||'';}).catch(function(){box.textContent='Fees and payouts are still loading and will be added on their own.';});
   }).catch(function(e){lock(false);say('<b>⚠️ No answer from the system</b><br>The live may have been loaded all the same. Press Load again: nothing is doubled.',true);});
 }
 function load(){

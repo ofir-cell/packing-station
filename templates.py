@@ -1236,6 +1236,7 @@ function upload(){var my=ct;go('u');var dur=Math.round((Date.now()-t0)/1000);var
 var moved=function(){return ct!==my&&st==='c'};   // the next box is already recording: don't touch its screen
 return capPhoto().then(function(pb){var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('video',vb,my+'.webm');if(pb)fd.append('photo',pb,my+'.jpg');
 return fetch('/api/upload',{method:'POST',body:fd})}).then(function(r){return r.json()}).then(function(d){
+if(d.ok&&d.held){showHoldFlash(d.held,my)}
 if(d.ok&&moved()){showToday(d.today);return}
 if(!d.ok&&moved()){psFb(t('uploadfailed')||'Previous upload failed','bad');return}
 if(d.ok){showToday(d.today);document.getElementById('dkk').textContent=my;

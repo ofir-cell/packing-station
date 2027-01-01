@@ -21,7 +21,7 @@ class Shop:
     """A seller's TikTok: orders by id, served by the order search and the order detail calls."""
     def __init__(self, A, monkeypatch):
         self.A, self.t, self.orders, self.since, self.asked, self.fail = A, uuid.uuid4().hex[:6], {}, [], [], False
-        self.id = "SHOP-" + self.t
+        self.id = str(uuid.uuid4().int)[:18]; self.returns = []
         self.start = int(time.time()) - 3 * 3600
         c = A.pdb(); self.others = [r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE active=1")]
         c.execute("UPDATE tiktok_shops SET active=0")
@@ -38,10 +38,11 @@ class Shop:
         if url.endswith("/orders/search"):
             b = body or {}; self.since.append(b.get("update_time_ge")); self.asked.append(b)
             if self.fail: return {"code": 1, "message": "down"}
-            rows = [o for o in self.orders.values() if b.get("create_time_ge", 0) <= o["create_time"] < b.get("create_time_lt", 9e12)]; i = int((params or {}).get("page_token") or 0)
+            rows = [o for o in self.orders.values() if (not b.get("is_buyer_request_cancel") or o.get("is_buyer_request_cancel")) and b.get("create_time_ge", 0) <= o["create_time"] < b.get("create_time_lt", 9e12)]; i = int((params or {}).get("page_token") or 0)
             return {"code": 0, "data": {"orders": rows[i:i + 3], "next_page_token": str(i + 3) if i + 3 < len(rows) else "", "total_count": len(rows)}}
         if "/orders" in url and (params or {}).get("ids"):
             return {"code": 1, "message": "down"} if self.fail else {"code": 0, "data": {"orders": [self.orders[x] for x in params["ids"].split(",") if x in self.orders]}}
+        if "/returns/search" in url: return {"code": 0, "data": {"return_orders": [r for r in self.returns if r["order_id"] in (body or {}).get("order_ids", [r["order_id"]])]}}
         return {"code": 0, "data": {}}
 
     def sell(self, oid, part, pkg=None, sku=None, price=10, buyer=None, at=None, status="AWAITING_SHIPMENT", room=None, qty=1):
@@ -410,31 +411,10 @@ def _one_live(A, shop, label=None):
     return w
 
 
-def test_checking_one_live_works_while_the_api_is_off_and_opens_nothing(appmod, shop, up, monkeypatch):
-    A = appmod; files = _real_live(A, shop); other = shop.sell("other", 1, room="RO" + shop.t, at=shop.start - 86400)
-    monkeypatch.setattr(A, "_tt_autosync_on", lambda: False); monkeypatch.setattr(A, "_tt_is_paused", lambda org: True)
-    d = up(list(files), check_only="1", ask="1", force="")
-    assert d["check_only"] and d["check"]["fresh"] and d["check"]["issues"] == [] and d["check"]["matched"] == 7 and d["check"]["cancelled"] == 2
-    assert [(p["file"], p["tiktok"]) for p in d["check"]["parts"]] == [(3, 3), (3, 3)]        # two parts in one live room
-    w = _where(A, shop); assert "new" not in w and "Live " + shop.t not in {v[0][1] for v in w.values()}
-    assert all("create_time_lt" in b for b in shop.asked) and not _q(A, "SELECT 1 FROM tiktok_seen WHERE order_id=?", other)   # only this live
-    d = up(list(files)); assert d["ok"] and not d["joined"]["accepted"]
-    w = _one_live(A, shop); assert w["gift"][0][2] == w["new"][0][2] == "pending"
-    r = _q(A, "SELECT s.show_start st, i.created_time ct, x.tracking_code t FROM show_state s, shipment_items i JOIN shipments x ON x.shipment_id=i.shipment_id WHERE s.import_label=? AND i.order_id=?", "Live " + shop.t, "a0" + shop.t)
-    first = A.datetime.fromtimestamp(shop.orders["a0" + shop.t]["create_time"]).isoformat(timespec="seconds")
-    assert r == [{"st": first, "ct": first, "t": "94ALL" + shop.t}]                               # the system's clock, not the file's
-
-
 def test_the_same_through_the_running_sync(appmod, shop, up):
     files = _real_live(appmod, shop); shop.sweep(); assert "new" not in _where(appmod, shop)
     for _ in range(2): assert up(list(files))["ok"]
     shop.sweep(); _one_live(appmod, shop)
-
-
-def test_if_tiktok_does_not_answer_nothing_is_imported(appmod, shop, up):
-    files = _real_live(appmod, shop); before = _where(appmod, shop); shop.fail = True
-    d = up(list(files), check_only="1", ask="1")
-    assert d["ok"] is False and "check" not in d and "TikTok" in d["error"] and _where(appmod, shop) == before
 
 
 def test_boxes_worked_on_before_the_files_stay_as_they_are(appmod, shop, up):
@@ -444,7 +424,7 @@ def test_boxes_worked_on_before_the_files_stay_as_they_are(appmod, shop, up):
     c.execute("UPDATE shipments SET status='picked' WHERE shipment_id=?", ("Pa1" + shop.t,))
     c.execute("UPDATE shipment_items SET picked=1, picked_at='x', depleted_qty=1, depleted_sku='S' WHERE order_id IN (?,?)", ("a0" + shop.t, "a1" + shop.t)); c.commit(); c.close()
     lines = "SELECT id, picked, depleted_qty FROM shipment_items WHERE order_id IN (?,?) ORDER BY id"; was = _q(A, lines, "a0" + shop.t, "a1" + shop.t)
-    d = up(list(files), check_only="1", ask="1"); assert _kinds(d) == {"boxes": 1}
+    shop.sweep(); d = up(list(files)); assert _kinds(d) == {"boxes": 1}
     d = up(list(files), accept=d["check"]["key"]); assert d["ok"]
     w = _where(A, shop)
     assert w["a0"] == [("Pa0", "Live " + shop.t, "packed", 0)] and w["a1"][0][:3] == ("ALL", "Live " + shop.t, "pending") and w["a1"][0][0] == w["a2"][0][0]
@@ -474,24 +454,3 @@ def test_moving_the_start_point_does_not_end_a_pause(appmod, admin, monkeypatch)
         assert admin.post("/api/tiktok/cutover", json={"now": True}, headers=admin.csrf).get_json()["paused"] is True
         assert appmod._tt_is_paused(appmod.DEFAULT_ORG)
     finally: appmod._tt_set_paused(appmod.DEFAULT_ORG, False)
-
-
-def test_loading_a_live_again_after_tiktok_combined_its_packages_makes_no_copies(appmod, shop, admin):
-    """The Load button on "Choose a live": it used to add the new packages and keep the old boxes too."""
-    _real_live(appmod, shop); show = _where(appmod, shop)["a0"][0][1]
-    d = admin.post("/api/tiktok/pull-live", json={"room_id": "R" + shop.t, "days": 45}, headers=admin.csrf).get_json()
-    assert d["ok"]; w = _where(appmod, shop)
-    assert all(len(v) == 1 for v in w.values()) and {v[0][1] for v in w.values()} == {show} and "new" in w
-    assert w["a0"][0][0] == w["a1"][0][0] == w["a2"][0][0] == "ALL"
-
-
-def test_loading_a_live_reaches_it_however_many_orders_came_after(appmod, shop, admin, monkeypatch):
-    shop.live(parts=1, each=3); [shop.sell("z%d" % n, 1, room="RZ" + shop.t, at=shop.start + 90000 + n) for n in range(170)]
-    real = shop.request
-    def newest_first(method, url, params=None, body=None, **kw):
-        if not url.endswith("/orders/search"): return real(method, url, params, body, **kw)
-        rows = sorted(shop.orders.values(), key=lambda o: -o["create_time"]); i = int((params or {}).get("page_token") or 0)
-        return {"code": 0, "data": {"orders": rows[i:i + 2], "next_page_token": str(i + 2) if i + 2 < len(rows) else ""}}
-    monkeypatch.setattr(appmod, "_tt_request", newest_first)
-    d = admin.post("/api/tiktok/pull-live", json={"room_id": "R1" + shop.t, "days": 45}, headers=admin.csrf).get_json()
-    assert d["ok"] and d["fetched"] == 3 and len(_where(appmod, shop)) == 3
