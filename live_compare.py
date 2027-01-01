@@ -112,11 +112,15 @@ def compare(c, csv, show):
             ok += good
             continue
         if o["box"] and keep["box"] != o["box"]:
-            to = boxes.get(o["box"]) or (dict(r) if (r := c.execute("SELECT shipment_id box, COALESCE(status,'pending') status FROM shipments WHERE shipment_id=?", (o["box"],)).fetchone()) else None)
+            to = boxes.get(o["box"]) or (dict(r) if (r := c.execute("SELECT shipment_id box, COALESCE(status,'pending') status, COALESCE(import_label,'') show FROM shipments WHERE shipment_id=?", (o["box"],)).fetchone()) else None)
             shared = sum(1 for x in csv.values() if x["live"] and x["box"] == o["box"]) > 1
             why = ""
             if keep["status"] in CLOSED: why = "Already %s in its own box, while the file puts it in one box with other orders" % keep["status"] if shared else None
             elif to and to["status"] in CLOSED: why = "The file puts it in a box that is already %s" % to["status"]
+            elif to and to["show"] not in ("", show) and c.execute("""SELECT 1 FROM show_state st JOIN shipments s ON s.import_label=st.import_label WHERE s.shipment_id=? AND COALESCE(st.csv_at,'')<>''
+                                                                       UNION SELECT 1 FROM shipments WHERE shipment_id=? AND COALESCE(import_batch,'')<>'tiktok-api'""", (o["box"], o["box"])).fetchone() \
+                    and [1 for r in c.execute("SELECT DISTINCT order_id FROM shipment_items WHERE shipment_id=?", (o["box"],)) if r["order_id"] not in csv]:
+                why = "TikTok put it in one box with an order of another live (%s)" % to["show"]
             elif keep["hold"]: why = "On hold, and the file puts it in another box"
             elif keep["tracking"] and o["tracking"] and keep["tracking"] != o["tracking"]: why = "Has a label already, and the file shows a different one"
             if why: good = False; by_hand(oid, keep, why)
@@ -314,10 +318,10 @@ def check(c, csv, plan, fresh=True):
             "cancelled": len(csv) - len(live)}
 
 
-def bind(c, csv, show, now, emptied=()):
+def bind(c, csv, show, now, emptied=(), by_file=True):
     """From now on these parts are this live, also for an order that arrives later. A part goes with the
     file that holds most of its orders, so a stray order in a file doesn't take a whole part along."""
-    c.execute("INSERT INTO show_state(import_label,csv_at) VALUES(?,?) ON CONFLICT(import_label) DO UPDATE SET csv_at=excluded.csv_at", (show, now))
+    if by_file: c.execute("INSERT INTO show_state(import_label,csv_at) VALUES(?,?) ON CONFLICT(import_label) DO UPDATE SET csv_at=excluded.csv_at", (show, now))
     mine = {}
     for s in _seen(c, csv).values():
         if s["room_id"]: mine[s["room_id"]] = mine.get(s["room_id"], 0) + 1

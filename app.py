@@ -50,6 +50,7 @@ from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new r
 from templates_purchasing2 import PURCHASING2_HTML  # redesigned purchasing screen (new route, opt-in)
 from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before vs after a change (admin only)
 import pack_pace
+import live_load
 import live_compare
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
@@ -6907,13 +6908,12 @@ def api_shipments_import():
     except Exception as e:
         return jsonify({"ok": False, "error": "Could not read file: " + str(e)})
     raw = raws[0]
-    check_only = request.form.get("check_only") == "1"   # compare with TikTok and write nothing
     # ── Duplicate-file guard ──────────────────────────────────────────
     # Hash the file contents. If this exact file was imported before, stop and tell
     # the user when/where — unless they explicitly confirm (force=1).
     hashes = [hashlib.sha256(x.encode("utf-8", "replace")).hexdigest() for x in raws]
     force_dup = str(request.form.get("force") or "").lower() in ("1", "true", "yes")
-    if not force_dup and not check_only:
+    if not force_dup:
         _c = sdb()
         prev = _c.execute("""SELECT filename,label,platform,imported_at,imported_by,
                                     shipments_new,shipments_updated
@@ -6963,8 +6963,6 @@ def api_shipments_import():
         # path and its cancellations are dropped, forcing a confusing second upload.
         is_cancel_file = explicit_cancel or (ratio > 0.8)
         if is_cancel_file:
-            if check_only:
-                return jsonify({"ok": False, "error": "This is only the Canceled file. Choose the To ship file too, then check."})
             return _process_cancel_file(norm, "tiktok", label)
         platform = "tiktok"
     else:
@@ -7051,13 +7049,7 @@ def api_shipments_import():
         _tt_rooms_ensure(c); c.commit()
         _csv = live_compare.read_csv(norm); _org = current_org() or DEFAULT_ORG
         _boss = "admin" in session_roles()   # only the admin may open a live that doesn't match
-        if request.form.get("ask") == "1" and _boss:
-            _asked = _tt_ask_live(_org, [n["order_id"] for n in sorted(norm, key=lambda n: _parse_dt(n["created_time"]) or datetime.min) if n["order_id"]])
-            if _asked.get("error"):
-                c.close(); return jsonify({"ok": False, "error": _asked["error"]})
         _fresh = live_compare.asked(c, _csv, time.time() - 1800) or _tt_fresh(_org)
-        if check_only and not live_compare.known(c, _csv):
-            c.close(); return jsonify({"ok": False, "error": "TikTok has not sent any order of this file, so there is nothing to compare with."})
         c.execute("BEGIN IMMEDIATE")   # nobody changes a box between the check and the join
         try:
             if live_compare.known(c, _csv):
@@ -7065,11 +7057,10 @@ def api_shipments_import():
                 chk = live_compare.check(c, _csv, plan, _fresh)
                 if not _boss:                        # others see what kind of difference, not the hidden orders
                     for _i in chk["issues"] + chk["notes"]: _i["rows"] = []
-                if check_only or (chk["issues"] and not (_boss and (request.form.get("accept") or "") == chk["key"])):
+                if chk["issues"] and not (_boss and (request.form.get("accept") or "") == chk["key"]):
                     c.rollback(); c.close()
-                    return jsonify({"ok": False, "check": chk, "label": label, "can_accept": _boss, "check_only": check_only,
-                                    "error": "Compared with TikTok. Nothing was imported." if check_only else
-                                             "The file and TikTok don't show the same orders. Nothing was imported."})
+                    return jsonify({"ok": False, "check": chk, "label": label, "can_accept": _boss,
+                                    "error": "The file and TikTok don't show the same orders. Nothing was imported."})
                 fixed = live_compare.apply(c, plan, session.get("name", "")[:60], datetime.now().isoformat(timespec="seconds"),
                                            weigh=lambda _c, b: _recompute_shipment_weight(_c, b, overhead=_overhead), event=_oev)
                 live_compare.bind(c, _csv, label, datetime.now().isoformat(timespec="seconds"), fixed["from_shows"])
@@ -18202,7 +18193,7 @@ def _tt_backfill_delivery(org, limit=1500):
                 "note":"No TikTok-format order ids to refresh (%d candidate id(s), none look like a TikTok order id)."%len(raw_oids),
                 "sample_ids":raw_oids[:5]}
     c=pdb()
-    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
+    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
     if not row: return {"ok":False,"error":"No connected shop. Connect TikTok first."}
     row=dict(row); shop_id=row["shop_id"]
@@ -18268,7 +18259,7 @@ def _tt_refresh_stored_statuses(org, limit=1500):
     oids=[str(r["order_id"]).strip() for r in rows if str(r["order_id"]).strip().isdigit() and len(str(r["order_id"]).strip())>=15]
     if not oids: return {"ok":True,"checked":0,"updated":0,"note":"No stored TikTok orders to refresh."}
     c=pdb()
-    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
+    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
     if not row: return {"ok":False,"error":"No connected shop."}
     row=dict(row); shop_id=row["shop_id"]
@@ -20672,7 +20663,7 @@ def _tt_valid_token(org, shop_id):
 def _tt_shop_for_org(org):
     """The one active TikTok shop for an org as (org_id, shop_id), or None."""
     c=pdb()
-    r=c.execute("SELECT org_id, shop_id FROM tiktok_shops WHERE org_id=? AND active=1 LIMIT 1",(org,)).fetchone()
+    r=c.execute("SELECT org_id, shop_id FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
     return dict(r) if r else None
 
@@ -21390,7 +21381,7 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
     paid_too=all_gift and c.execute("SELECT 1 FROM shipment_items WHERE shipment_id=? AND order_id<>? AND COALESCE(cancelled,0)=0 AND COALESCE(revenue,0)>0 LIMIT 1",(ship_id,oid)).fetchone()
     others=is_cancelled and c.execute("SELECT 1 FROM shipment_items WHERE shipment_id=? AND order_id<>? AND COALESCE(cancelled,0)=0 LIMIT 1",(ship_id,oid)).fetchone()
     if is_cancelled: new_status="cancelled" if not others else ex["status"]
-    elif all_gift and not paid_too: new_status="giveaway"
+    elif all_gift and not paid_too and not (status_api in live_load.TO_SHIP and order.get("tracking_number")): new_status="giveaway"   # with a label it ships like any box
     else: new_status="pending"
     # Never undo warehouse progress or a human decision. Only a real TikTok cancellation may
     # override a local status; picked / issue / packed / shipped / cancelled are kept as-is
@@ -21585,44 +21576,143 @@ def _tt_fresh(org):
     finally: c.close()
     return bool(shops) and all(_tt_swept_at(org,s)>time.time()-1800 for s in shops)
 
-def _tt_ask_live(org, oids):
-    """Ask TikTok for the orders of ONE live, without switching anything on: when the first and last orders
-    of its file were sold, and then every order sold between them (and up to 45 minutes around). They are
-    kept hidden like all others; orders already in the system are brought up to date. Nothing opens.
-    A person's deliberate act, so it works while the automatic updates are off or paused."""
+def _tt_read_span(org, shop, lo, hi):
+    """Every order TikTok has that was created from lo until hi. All of them, or a TTError: never a part."""
+    for again in (1,0):
+        got={}; page=""; total=None
+        for _ in range(300):
+            p={"page_size":100,"sort_field":"create_time","sort_order":"ASC"}
+            if page: p["page_token"]=page
+            d=_tt_shop_call(org, shop, "POST", "/order/{v}/orders/search", params=p, body={"create_time_ge":int(lo),"create_time_lt":int(hi)})
+            for o in d.get("orders") or []: got[str(o.get("id"))]=o
+            total=d.get("total_count"); page=d.get("next_page_token") or ""
+            if not page: break
+        else: raise TTError("TikTok sent more orders than one live can have")
+        if not isinstance(total,int) or len(got)>=total: return got
+        if not again: raise TTError("TikTok counted %d orders but sent only %d"%(total,len(got)))
+
+def _tt_rooms_of(c, orders, have=()):
+    """The live rooms in these orders, added to the ones already found (have)."""
+    kws=_tt_store_keywords(c); rooms={r["room_id"]:dict(r,names=dict(r.get("names") or {}),parts=set(r.get("parts") or [])) for r in have}
+    for o in orders:
+        rid=_tt_room_id(o); ct=live_load.when(o)
+        if not rid or not ct: continue
+        r=rooms.setdefault(rid,{"room_id":rid,"orders":0,"cancelled":0,"first_ts":ct,"last_ts":ct,"names":{},"parts":set()})
+        r["orders"]+=1; r["cancelled"]+=live_load.status(o)=="CANCELLED"; r["first_ts"]=min(r["first_ts"],ct); r["last_ts"]=max(r["last_ts"],ct)
+        for li in (o.get("line_items") or []):
+            nm=(li.get("product_name") or "").strip()
+            if nm and not any(k in nm.lower() for k in kws):
+                b=_tt_base_listing(nm); r["names"][b]=r["names"].get(b,0)+1
+                if live_load.part_no(nm): r["parts"].add(live_load.part_no(nm))
+    for r in rooms.values():
+        r["base"]=max(r["names"],key=lambda k:(r["names"][k],k)) if r["names"] else ""
+        r["day"]=_tt_order_day(r["first_ts"]); r["parts"]=sorted(r["parts"])
+    return list(rooms.values())
+
+def _tt_live_name(c, rooms):
+    """The name a person gave one of its parts, or its main listing with the time it began."""
+    customs=_tt_room_customs(c)
+    for r in rooms:
+        if customs.get(r["room_id"]): return customs[r["room_id"]], True
+    n={}
+    for r in rooms:
+        for k,v in r["names"].items(): n[k]=n.get(k,0)+v
+    return "%s · %s"%((max(n,key=lambda k:(n[k],k)) if n else "Live")[:58], _tt_daytime(min(r["first_ts"] for r in rooms))), False
+
+def _tt_load_live(org, room_id, first=0, last=0, name="", who="", days=45):
+    """One press on Load. Reads the whole live from TikTok (every part, sold, cancelled and unpaid orders, free
+    samples, the packages and tracking numbers as they are now), checks it, and puts it up as ONE show. A live
+    that is in the system already is brought up to date in place. All or nothing: if anything is not right,
+    nothing is written. A person's deliberate act, so it works while automatic updates are off or paused."""
     _c=pdb()
-    try: shops=[r["shop_id"] for r in _c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC",(org,)).fetchall()]
+    try: shop=_c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
     finally: _c.close()
-    if not shops: return {"error":"No TikTok shop is connected."}
-    ends=list(dict.fromkeys(oids[:25]+oids[-25:])); err=""
-    for shop in shops:
-        try:
-            got=_tt_shop_call(org, shop, "GET", TT_PATH_ORDERS, params={"ids":",".join(ends)}).get("orders") or []
-            times=[int(o.get("create_time") or 0) for o in got if _tt_room_id(o)] or [int(o.get("create_time") or 0) for o in got]
-            times=[t for t in times if t]
-            if not times: continue
-            lo,hi=min(times)-live_compare.NEXT_PART-60,max(times)+live_compare.NEXT_PART+60
-            page="";n=0;ids=set()
-            for _ in range(150):
-                p={"page_size":100,"sort_field":"create_time","sort_order":"ASC"}
-                if page: p["page_token"]=page
-                d=_tt_shop_call(org, shop, "POST", "/order/{v}/orders/search", params=p, body={"create_time_ge":lo,"create_time_lt":hi})
-                rows=d.get("orders") or []; n+=len(rows); ids|={str(o.get("id")) for o in rows}
-                if _tt_take_page(org, shop, rows)[1]: return {"error":"The system was busy. Please try again in a minute."}
-                page=d.get("next_page_token") or ""
-                if not page: break
-            else: return {"error":"TikTok sent more orders than one live can have. Nothing was compared."}
-            rest=[o for o in dict.fromkeys(oids) if o not in ids]     # sold at another time, e.g. a sample
-            for i in range(0,min(len(rest),1000),50):
-                rows=_tt_shop_call(org, shop, "GET", TT_PATH_ORDERS, params={"ids":",".join(rest[i:i+50])}).get("orders") or []
-                n+=len(rows); _tt_take_page(org, shop, rows)
-            sc=sdb(org)
-            try: sc.execute("INSERT INTO tiktok_asked(since,until,at) VALUES(?,?,?)",(lo,hi,int(time.time()))); sc.commit()
-            finally: sc.close()
-            _tt_log("asked for one live: %d order(s) for %s"%(n,org))
-            return {"ok":True,"orders":n}
-        except TTError as e: err=str(e)
-    return {"error":"TikTok did not give these orders. "+(err or "None of the connected shops has them.")}
+    if not shop: return {"ok":False,"error":"No connected shop. Connect a shop first."}
+    sid=shop["shop_id"]; now=int(time.time()); nothing=" Nothing was loaded or changed."
+    lo,hi=(first-live_load.BEFORE,min(now+60,last+live_load.AFTER)) if first and last else (now-days*86400,now+60)
+    c=sdb(org)
+    try:
+        c.execute("PRAGMA busy_timeout=60000"); _tt_rooms_ensure(c); c.commit()
+        got=_tt_read_span(org, sid, lo, hi)
+        for _ in range(12):       # until the live and everything right next to it has been read
+            rooms=_tt_rooms_of(c, got.values()); lives=live_load.group(rooms)
+            mine=next((g for g in lives if any(r["room_id"]==room_id for r in g)),None)
+            if not mine: return {"ok":False,"error":"TikTok has no orders for this live."+nothing}
+            a=min(r["first_ts"] for r in mine); z=max(r["last_ts"] for r in mine)
+            need_lo=min(a-live_load.BEFORE, int(datetime.fromtimestamp(a).replace(hour=0,minute=0,second=0,microsecond=0).timestamp())); need_hi=min(now+60,z+live_load.AFTER)
+            if lo<=need_lo and hi>=need_hi: break
+            if need_lo<lo: got.update(_tt_read_span(org, sid, need_lo, lo)); lo=need_lo
+            if need_hi>hi: got.update(_tt_read_span(org, sid, hi, need_hi)); hi=need_hi
+        else: return {"ok":False,"error":"Could not find where this live begins and ends."+nothing}
+        kw=_tt_store_keywords(c); free=lambda o:_tt_is_store_order(c,o) or all(li.get("is_gift") for li in (o.get("line_items") or [{}]))
+        orders,loose=live_load.pick(sorted(got.values(),key=live_load.when), lives, mine, _tt_room_id, free)
+        for o in orders:
+            o["shop_id"]=str(sid)
+            if not o.get("tracking_number"): o["tracking_number"]=next((li["tracking_number"] for li in (o.get("line_items") or []) if li.get("tracking_number")),"")
+        buyer=lambda o:((o.get("buyer_nickname") or "").strip(),_tt_addr(o)[0])
+        unpaid=[o for o in orders if live_load.status(o)=="UNPAID"]; paid=[o for o in orders if live_load.status(o)!="UNPAID"]
+        skus={r["sku"]: r["weight_g"] for r in c.execute("SELECT sku, weight_g FROM sku_weights").fetchall()}
+        _cfg=c.execute("SELECT packaging_overhead_g FROM weight_config WHERE id=1").fetchone(); ovh=_cfg["packaging_overhead_g"] if _cfg else 30
+        stamp=datetime.now().isoformat(timespec="seconds"); auto,_named=_tt_live_name(c, mine)
+        c.commit(); c.execute("BEGIN IMMEDIATE")      # nobody changes a box between the check and the writing
+        was={str(o["id"]):_tt_stage(c,o,sid)[1] for o in orders}
+        home=live_load.home(c,[str(o["id"]) for o in paid]); by_file=bool(home and home[0])
+        label=home[1] if by_file else (name or (home[1] if home else auto))[:80]
+        homes=live_compare._homes(c,[str(o["id"]) for o in paid]); late=[]
+        if by_file:               # its file decided what is in it: add what still has to ship, not what left long ago
+            late=[o for o in paid if str(o["id"]) not in homes and live_load.status(o) not in live_load.TO_SHIP+("ON_HOLD","CANCELLED")]
+            paid=[o for o in paid if o not in late] if late else paid
+        before=len(homes)
+        file=live_load.as_file(paid,_tt_order_rows,buyer)
+        move={k:v for k,v in file.items() if not homes.get(k,{}).get("csv_show")}
+        plan=live_compare.compare(c,move,label)
+        fixed=live_compare.apply(c,plan,who[:60],stamp,weigh=lambda _c,b:_recompute_shipment_weight(_c,b,overhead=ovh),event=_oev)
+        live_compare.bind(c,file,label,stamp,fixed["from_shows"],by_file)
+        for o in paid:
+            oid=str(o["id"])
+            if _tt_apply_order(c,o,label=label,sku_map=skus,overhead=ovh,was=was[oid]) or oid in homes: continue
+            # TikTok put it in one package with an order of a live that came from a file: it goes into that box.
+            box=live_load.package(o); b=c.execute("SELECT status,import_label FROM shipments WHERE shipment_id=?",(box,)).fetchone()
+            if not b or b["status"] in live_compare.CLOSED: continue
+            at=datetime.fromtimestamp(live_load.when(o)).isoformat(timespec="seconds")
+            _join_box_lines(c,box,[dict(r,order_id=oid,weight_g=0,created_time=at) for r in _tt_order_rows(o)],skus,set(),b["import_label"] or "")
+            _recompute_shipment_weight(c,box,overhead=ovh)
+        c.execute("""INSERT INTO show_state(import_label,show_start) VALUES(?,?)
+                     ON CONFLICT(import_label) DO UPDATE SET show_start=COALESCE(NULLIF(show_start,''),excluded.show_start)""",(label,datetime.fromtimestamp(a).isoformat(timespec="seconds")))
+        c.execute("INSERT INTO tiktok_asked(since,until,at) VALUES(?,?,?)",(lo,hi,now))
+        bad,fig=live_load.verify(c,paid,_tt_order_rows)
+        if bad:
+            c.rollback(); return {"ok":False,"error":"The live did not come out right: "+bad+"."+nothing,"numbers":fig["numbers"]}
+        c.commit()
+    except TTError as e:
+        c.rollback(); return {"ok":False,"error":"TikTok did not give the whole live: "+str(e)+"."+nothing}
+    except Exception as e:
+        c.rollback(); _tt_log("load live failed: %r"%e)
+        return {"ok":False,"error":"Loading stopped because of an error in the system ("+str(e)[:120]+")."+nothing}
+    finally: c.close()
+    try: _tt_store_raw_orders_bulk(org, paid)
+    except Exception as e: _tt_log("raw orders not kept: %r"%e)
+    hand=[h for h in plan["hand"] if move[h["order"]]["live"]]
+    nolabel=[o for o in paid if live_load.status(o) in live_load.TO_SHIP+("ON_HOLD",) and not o.get("tracking_number")]
+    notes=[]
+    def note(text,rows=()): notes.append({"text":text,"rows":[str(x) for x in rows][:100]})
+    if nolabel: note("%d order(s) have no label at TikTok yet. Their boxes can still change: press Load again after the labels are printed"%len(nolabel))
+    if unpaid: note("%d order(s) are not paid yet, so they are not in the live"%len(unpaid),[o["id"] for o in unpaid])
+    shelf=live_load.parts(orders,_tt_order_rows)
+    for p in shelf:
+        if p["missing"]: note("%s: %d item number(s) up to %d have no order at TikTok, usually because they did not sell"%(p["part"],p["missing"],p["top"]),p["missing_numbers"])
+        if p["twice"]: note("%s: item number(s) sold twice"%p["part"],p["twice"])
+    if hand: note("%d order(s) stay in their own box, because it was already worked on or belongs elsewhere"%len(hand),["%s: %s"%(h["order"],h["why"]) for h in hand])
+    if late: note("%d order(s) already left and were never in this show's file, so they were not added"%len(late),[o["id"] for o in late])
+    if loose: note("%d order(s) were sold at the same time but not in a live, so they are not here"%loose)
+    if by_file and name and name!=label: note("This live came from a file, so it keeps its name")
+    if now-z<live_load.NEAR: note("The last order came %d minute(s) ago. If the live is still on, press Load again when it is over"%max(1,(now-z)//60))
+    extra=[x["order"] for x in plan["surplus"] if x["order"] not in file]
+    if extra: note("%d order(s) of this show are not in this live at TikTok. They stay"%len(extra),extra)
+    try: alog("tiktok.load","%s: %d orders, %d cancelled, %d boxes"%(label,fig["orders"],fig["cancelled"],fig["boxes"]))
+    except Exception: pass
+    return dict(fig,ok=True,show=label,shows=[label],fetched=len(orders),loaded=len(paid),new=len(paid)-before,updated=before,rooms=len(mine),parts=shelf,notes=notes,
+                fixed={k:fixed[k] for k in ("copies","rebox","moves")},first=_tt_daytime(a),last=_tt_daytime(z))
 
 def _tt_take_page(org, shop_id, orders):
     """Take in one page of orders. Returns (new or changed, left for the next sweep)."""
@@ -22121,7 +22211,7 @@ def _tt_pull_live_sessions(org, days=30):
     store them. Returns a result dict (never raises) that also carries the raw response so we
     can confirm the exact field names. Requires the data.shop_analytics.public.read scope."""
     c=pdb()
-    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
+    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
     if not row: return {"ok":False,"error":"No connected shop. Connect a shop first."}
     row=dict(row); shop_id=row["shop_id"]
@@ -22313,15 +22403,13 @@ def _tt_store_raw_orders_bulk(org, orders):
         c.close()
     return n
 
-def _tt_pull_core(org, days=30, room_id=None, open_new=True):
+def _tt_pull_core(org, days=30, open_new=True):
     """Pull recent real orders from the connected shop and materialize them into shows.
     Returns a result dict (never raises). Shared by the Sync button and the regroup action.
-    When room_id is given, only orders from that one LIVE room are stored/materialized — this
-    is the CS 'selection-only' pull: nothing is auto-filled; a person picks one live and we
-    bring in just that live's orders (see /api/tiktok/pull-live).
+    One whole live is loaded by _tt_load_live, not here.
     open_new: see _tt_apply_order."""
     c=pdb()
-    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
+    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
     if not row: return {"ok":False,"error":"No connected shop. Connect a shop first."}
     row=dict(row); shop_id=row["shop_id"]
@@ -22333,8 +22421,7 @@ def _tt_pull_core(org, days=30, room_id=None, open_new=True):
     if tok.get("shop_cipher"): base_params["shop_cipher"]=tok["shop_cipher"]
     # Paginate through ALL orders in the window (a live can have hundreds).
     orders=[]; total=None; page_token=""; pages=0
-    gap=0
-    while pages<(400 if room_id else 50):   # newest first: a live of some days ago is many pages down
+    while pages<50:
         p=dict(base_params)
         if page_token: p["page_token"]=page_token
         try:
@@ -22347,21 +22434,11 @@ def _tt_pull_core(org, days=30, room_id=None, open_new=True):
             if orders: break
             return {"ok":False,"error":(res.get("message") or ("code "+str(res.get("code")))),"code":res.get("code")}
         data=res.get("data") or {}
-        got=data.get("orders") or []
-        if room_id:
-            got=[o for o in got if _tt_room_id(o)==str(room_id)]
-            gap=0 if got else gap+1
-            if orders and gap>=5: break       # past the start of this live
-        orders.extend(got)
+        orders.extend(data.get("orders") or [])
         total=data.get("total_count")
         page_token=data.get("next_page_token") or ""
         pages+=1
         if not page_token: break
-    # Selection-only pull: when a room_id is chosen, drop every order from other lives BEFORE
-    # we store or materialize anything, so only the picked live's orders enter the warehouse.
-    if room_id:
-        want=str(room_id)
-        orders=[o for o in orders if _tt_room_id(o)==want]
     stored=0; preview=[]
     for o in orders:
         oid=str(o.get("id") or "")
@@ -22396,104 +22473,60 @@ def api_tiktok_pull():
     org=current_org() or DEFAULT_ORG
     try: days=int((request.get_json(silent=True) or {}).get("days") or 30)
     except Exception: days=30
-    return jsonify(_tt_pull_core(org, days, None, False))   # nothing opens: a live opens with its CSV
+    return jsonify(_tt_pull_core(org, days, False))   # nothing opens: a live opens with its CSV
 
 @app.route("/api/tiktok/pull-live", methods=["POST"])
 @_admin_role_only
 def api_tiktok_pull_live():
-    """Selection-only pull for one LIVE room. Customer service picks a live from the list and
-    we bring in just that live's orders — the API never auto-fills the warehouse on its own.
-    Works even while the org's auto-sweep is paused (this is a deliberate, person-triggered
-    pull; the pause only stops the background/webhook auto-ingest). Optionally rename the live
-    in one call via custom_name, which sticks across regroups."""
+    """Load one live (see _tt_load_live). room_id is any one of its parts; first and last say where to look."""
     org=current_org() or DEFAULT_ORG
     d=request.get_json(silent=True) or {}
     room_id=str(d.get("room_id") or "").strip()
     if not room_id: return jsonify({"ok":False,"error":"room_id required"})
-    try: days=int(d.get("days") or 45)
-    except Exception: days=45
-    name=(d.get("custom_name") or "").strip()
-    if name:
-        try: _tt_room_set_name(org, room_id, name)
-        except Exception as e: _tt_log("pull-live rename failed: %r"%e)
-    return jsonify(_tt_pull_core(org, days, room_id=room_id))
+    def num(k,dflt):
+        try: return int(d.get(k) or dflt)
+        except (TypeError,ValueError): return dflt
+    return jsonify(_tt_load_live(org, room_id, num("first",0), num("last",0), (d.get("custom_name") or "").strip()[:80], session.get("name","") or "", num("days",45)))
 
-def _tt_scan_rooms(org, days=45):
-    """READ-ONLY: list the LIVE rooms visible in the recent order window WITHOUT storing or
-    materializing anything. This is the picker source for the CS 'choose a live' screen — it
-    never touches the warehouse. Each room: its current name (hand-set wins), order count, and
-    first/last order time. Sorted newest-first."""
+TT_SCAN_PAGES=20
+def _tt_scan_rooms(org, days=7, page="", since=0, have=()):
+    """READ-ONLY: the lives in the recent orders, newest first, for the "Choose a live" screen. Nothing is stored.
+    One call reads TT_SCAN_PAGES pages; the screen calls again with what it got (page, since, rooms) until the
+    whole period is read, so a busy week is no single long request and no live is cut off halfway."""
     c=pdb()
-    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
-    c.close()
+    try: row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
+    finally: c.close()
     if not row: return {"ok":False,"error":"No connected shop. Connect a shop first."}
-    row=dict(row); shop_id=row["shop_id"]
-    tok=_tt_valid_token(org, shop_id)
-    if not tok or not tok.get("access_token"): return {"ok":False,"error":"No valid access token for the shop."}
-    tok=_tt_ensure_cipher(org, shop_id, tok)
-    ge=int(time.time())-days*86400
-    base_params={"page_size":100,"sort_field":"create_time","sort_order":"DESC"}
-    if tok.get("shop_cipher"): base_params["shop_cipher"]=tok["shop_cipher"]
-    orders=[]; page_token=""; pages=0
-    while pages<50:
-        p=dict(base_params)
-        if page_token: p["page_token"]=page_token
-        try:
-            res=_tt_request("POST", TIKTOK_API_BASE+"/order/%s/orders/search"%TIKTOK_API_VERSION,
-                            params=p, body={"create_time_ge":ge}, signed=True, access_token=tok["access_token"])
-        except Exception as e:
-            if orders: break
-            return {"ok":False,"error":"Request failed: "+str(e)[:300]}
-        if res.get("code"):
-            if orders: break
-            return {"ok":False,"error":(res.get("message") or ("code "+str(res.get("code")))),"code":res.get("code")}
-        data=res.get("data") or {}
-        orders.extend(data.get("orders") or [])
-        page_token=data.get("next_page_token") or ""
-        pages+=1
-        if not page_token: break
-    # Summarize by live room. custom_name (hand-set) wins for the display label.
-    sc=sdb(org); customs={}
+    since=since or int(time.time())-days*86400; orders=[]
     try:
-        _tt_rooms_ensure(sc)
-        customs=_tt_room_customs(sc)
-        kws=_tt_store_keywords(sc)
-    except Exception:
-        kws=set()
-    finally:
-        sc.close()
-    rooms={}
-    for o in orders:
-        rid=_tt_room_id(o)
-        if not rid: continue
-        try: ct=int(o.get("create_time") or 0)
-        except Exception: ct=0
-        r=rooms.setdefault(rid, {"room_id":rid,"orders":0,"first_ts":ct or None,"last_ts":ct or None,"sample":""})
-        r["orders"]+=1
-        if ct:
-            if not r["first_ts"] or ct<r["first_ts"]: r["first_ts"]=ct
-            if not r["last_ts"] or ct>r["last_ts"]: r["last_ts"]=ct
-        if not r["sample"]:
-            for li in (o.get("line_items") or []):
-                nm=(li.get("product_name") or "").strip()
-                if nm and not any(k in nm.lower() for k in kws): r["sample"]=nm[:70]; break
-    out=[]
-    for rid,r in rooms.items():
-        name=customs.get(rid) or r["sample"] or ("Live "+rid[-6:])
-        out.append({"room_id":rid,"name":name,"named":rid in customs,
-                    "orders":r["orders"],"first_ts":r["first_ts"],"last_ts":r["last_ts"],
-                    "when":(_tt_daytime(r["last_ts"]) if r["last_ts"] else "")})
-    out.sort(key=lambda x:(x["last_ts"] or 0), reverse=True)
-    return {"ok":True,"shop":row.get("shop_name") or shop_id,"rooms":out,"window_days":days}
+        for _ in range(TT_SCAN_PAGES):
+            p={"page_size":100,"sort_field":"create_time","sort_order":"DESC"}
+            if page: p["page_token"]=page
+            d=_tt_shop_call(org,row["shop_id"],"POST","/order/{v}/orders/search",params=p,body={"create_time_ge":since})
+            orders+=d.get("orders") or []; page=d.get("next_page_token") or ""
+            if not page: break
+    except TTError as e: return {"ok":False,"error":str(e)}
+    sc=sdb(org)
+    try:
+        _tt_rooms_ensure(sc); rooms=_tt_rooms_of(sc,orders,have); out=[]
+        for g in reversed(live_load.group(rooms)):
+            name,named=_tt_live_name(sc,g); a=min(r["first_ts"] for r in g); z=max(r["last_ts"] for r in g)
+            out.append({"room_id":g[0]["room_id"],"name":name,"named":named,"orders":sum(r["orders"]-r["cancelled"] for r in g),"cancelled":sum(r["cancelled"] for r in g),
+                        "first":a,"last":z,"when":_tt_daytime(a)+" to "+_tt_daytime(z),"parts":max(len(g),len({p for r in g for p in r["parts"]})) })
+    finally: sc.close()
+    return {"ok":True,"shop":row["shop_name"] or row["shop_id"],"lives":out,"rooms":rooms,"page":page,"since":since,"window_days":days}
 
-@app.route("/api/tiktok/rooms")
+@app.route("/api/tiktok/rooms", methods=["GET","POST"])
 @_admin_role_only
 def api_tiktok_rooms():
-    """List recent LIVE rooms for the CS selection screen (read-only; no warehouse changes)."""
-    org=current_org() or DEFAULT_ORG
-    try: days=int(request.args.get("days") or 45)
-    except Exception: days=45
-    return jsonify(_tt_scan_rooms(org, days))
+    """List recent lives for the "Choose a live" screen (read-only; no warehouse changes)."""
+    org=current_org() or DEFAULT_ORG; d=request.get_json(silent=True) or {}
+    try:
+        days=max(1,min(60,int(d.get("days") or request.args.get("days") or 7))); since=int(d.get("since") or 0)
+        have=[{"room_id":str(r["room_id"]),"orders":int(r["orders"]),"cancelled":int(r["cancelled"]),"first_ts":int(r["first_ts"]),"last_ts":int(r["last_ts"]),
+               "names":{str(k)[:80]:int(v) for k,v in r["names"].items()},"parts":[int(x) for x in r["parts"]]} for r in (d.get("rooms") or [])[:500]]
+    except (KeyError,TypeError,ValueError,AttributeError): return jsonify({"ok":False,"error":"Bad request"}),400
+    return jsonify(_tt_scan_rooms(org, days, str(d.get("page") or ""), since, have))
 
 def _tt_regroup_begin(org):
     """Non-destructive regroup, step 1. Instead of DELETING every API shipment (which reset
@@ -22550,7 +22583,7 @@ def api_tiktok_regroup():
         _tt_log("regroup prepare failed: %r"%e)
         return jsonify({"ok":False,"error":"Could not prepare regroup: "+str(e)[:200]})
     try:
-        res=_tt_pull_core(org, days, None, "known")
+        res=_tt_pull_core(org, days, "known")
     finally:
         restored=_tt_regroup_finish(org, snap)
     res["regrouped"]=True; res["relabeled"]=len(snap)-restored; res["kept_old_label"]=restored
@@ -22649,7 +22682,7 @@ def _tt_live_room_detail(org, room_id, versions=None):
     returns the first that answers, with the raw response so we can confirm whether our order
     room_id works as the live_room_id and whether the live title/name is in there. Read-only."""
     c=pdb()
-    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC LIMIT 1",(org,)).fetchone()
+    row=c.execute("SELECT * FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY (shop_id GLOB '*[^0-9]*'), updated_at DESC LIMIT 1",(org,)).fetchone()
     c.close()
     if not row: return {"ok":False,"error":"No connected shop."}
     row=dict(row); shop_id=row["shop_id"]
@@ -24169,52 +24202,61 @@ input.rn{padding:8px 10px;border:1px solid #d1d5db;border-radius:9px;font-size:1
 </style></head><body>__NAVBAR__
 <div class="wrap">
 <h1>🎬 Choose a live to load</h1>
-<div class="sub">Pick the live whose orders you want in the system. Only the live you choose is loaded — nothing comes in on its own. You can also give the live a clearer name.</div>
+<div class="sub">Press Load after the labels are printed at TikTok. One press brings the whole live: every part, cancelled orders, free samples, and the boxes as TikTok combined them. The system checks it and puts it up as one live. Pressing Load again brings a live up to date and never doubles it.</div>
+<div id="msg" style="display:none" class="card"></div>
 <div class="card">
   <div class="live" style="border:none;padding-top:0">
     <div class="grow"><label class="meta">Look back</label><br>
-      <select id="days" class="rn"><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="45" selected>Last 45 days</option></select></div>
+      <select id="days" class="rn"><option value="3">Last 3 days</option><option value="7" selected>Last 7 days</option><option value="14">Last 14 days</option><option value="30">Last 30 days</option></select></div>
     <button id="refresh" class="btn g">↻ Refresh list</button>
   </div>
-  <div id="msg" class="mut" style="margin:8px 0"></div>
+  <div id="more" class="mut" style="margin:8px 0"></div>
   <div id="list" class="mut">Loading lives…</div>
 </div>
 <div class="mut">Need the full admin controls? <a href="/admin/tiktok">TikTok Shop settings →</a></div>
 </div>
 <script>
 function esc(s){return (s==null?'':String(s)).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
-var LIST=document.getElementById('list'),MSG=document.getElementById('msg');
+var LIST=document.getElementById('list'),MSG=document.getElementById('msg'),MORE=document.getElementById('more'),RUN=0,BUSY=false;
+function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});}
+function say(h,bad){MSG.style.display='block';MSG.style.borderLeft='4px solid '+(bad?'#dc2626':'#22c55e');MSG.innerHTML=h;MSG.scrollIntoView({block:'nearest'});}
+function money(v){return '$'+Number(v||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function draw(lives){
+  if(!lives.length){LIST.innerHTML='<span class="mut">No lives found in this period.</span>';return;}
+  var typed={};Array.prototype.forEach.call(LIST.querySelectorAll('.live'),function(r){typed[r.getAttribute('data-room')]=r.querySelector('.rn').value;});
+  LIST.innerHTML=lives.map(function(r){
+    return '<div class="live" data-room="'+esc(r.room_id)+'" data-first="'+(+r.first)+'" data-last="'+(+r.last)+'">'+
+      '<div class="grow"><div class="nm">'+esc(r.name)+(r.named?' <span class="pin">named</span>':'')+'</div>'+
+      '<div class="meta">'+esc(r.when)+' · '+r.parts+' part(s) · '+r.orders+' order(s)'+(r.cancelled?' · '+r.cancelled+' cancelled':'')+'</div></div>'+
+      '<input class="rn" placeholder="Name this live (optional)" value="'+esc(typed[r.room_id]!==undefined?typed[r.room_id]:(r.named?r.name:''))+'">'+
+      '<button class="btn pull"'+(BUSY?' disabled':'')+'>⤓ Load this live</button></div>';
+  }).join('');
+  Array.prototype.forEach.call(LIST.querySelectorAll('.pull'),function(btn){btn.onclick=function(){pull(btn.closest('.live'));};});
+}
+function lock(on){BUSY=on;Array.prototype.forEach.call(LIST.querySelectorAll('.pull'),function(b){b.disabled=on;});}
+function pull(row){
+  lock(true);say('<b>Loading '+esc(row.querySelector('.nm').textContent)+'…</b><br>Reading every order from TikTok and checking it. This can take a minute.');
+  post('/api/tiktok/pull-live',{room_id:row.getAttribute('data-room'),first:+row.getAttribute('data-first'),last:+row.getAttribute('data-last'),custom_name:row.querySelector('.rn').value.trim()}).then(function(d){
+    lock(false);
+    if(!d.ok){say('<b>⚠️ Not loaded</b><br>'+esc(d.error||'Failed')+((d.numbers||[]).length?'<div class="meta">'+d.numbers.map(esc).join(', ')+'</div>':''),true);return;}
+    say('<b>✓ '+esc(d.show)+' is ready</b><br>'+d.orders+' orders in '+d.boxes+' boxes · '+money(d.sales)+' · '+d.cancelled+' cancelled · '+d.labels+' boxes with a label'+
+      '<div class="meta" style="margin-top:6px">'+d.parts.map(function(p){return (p.missing||p.twice.length?'':'✓ ')+esc(p.part)+': '+p.orders+' sold, '+p.cancelled+' cancelled, items 1 to '+p.top+(p.missing||p.twice.length?'':', none missing');}).join('<br>')+
+      '<br>'+(d['new']?d['new']+' new order(s)':'No new orders')+(d.updated?' · '+d.updated+' were here already and are up to date':'')+(d.combined?' · '+d.combined+' boxes hold more than one order':'')+'</div>'+
+      d.notes.map(function(n){return '<div style="margin-top:8px">'+esc(n.text)+'.'+(n.rows.length?'<div class="meta" style="max-height:90px;overflow:auto">'+n.rows.map(esc).join(', ')+'</div>':'')+'</div>';}).join('')+
+      '<div style="margin-top:12px"><a class="btn" href="/admin/shipments?show='+encodeURIComponent(d.show)+'">Open the live</a></div>');
+  }).catch(function(e){lock(false);say('<b>⚠️ No answer from the system</b><br>The live may have been loaded all the same. Press Load again: nothing is doubled.',true);});
+}
 function load(){
-  LIST.innerHTML='Loading lives…';MSG.textContent='';
-  var days=document.getElementById('days').value;
-  fetch('/api/tiktok/rooms?days='+days).then(function(r){return r.json();}).then(function(d){
-    if(!d.ok){LIST.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'Could not load')+'</span>';return;}
-    if(!d.rooms||!d.rooms.length){LIST.innerHTML='<span class="mut">No lives found in this window.</span>';return;}
-    LIST.innerHTML=d.rooms.map(function(r){
-      return '<div class="live" data-room="'+esc(r.room_id)+'">'+
-        '<div class="grow"><div class="nm">'+esc(r.name)+(r.named?' <span class="pin">named</span>':'')+'</div>'+
-        '<div class="meta">'+esc(r.when||'')+' · '+(r.orders||0)+' order(s)</div></div>'+
-        '<input class="rn" placeholder="Rename this live (optional)" value="'+(r.named?esc(r.name):'')+'">'+
-        '<button class="btn pull">⤓ Load this live</button></div>';
-    }).join('');
-    Array.prototype.forEach.call(LIST.querySelectorAll('.pull'),function(btn){
-      btn.onclick=function(){
-        var row=btn.closest('.live');var room=row.getAttribute('data-room');
-        var name=row.querySelector('.rn').value.trim();
-        btn.disabled=true;var old=btn.textContent;btn.textContent='Loading…';MSG.textContent='';
-        var body={room_id:room,days:parseInt(document.getElementById('days').value,10)||45};
-        if(name)body.custom_name=name;
-        fetch('/api/tiktok/pull-live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
-         .then(function(r){return r.json();}).then(function(d){
-           btn.disabled=false;btn.textContent=old;
-           if(!d.ok){MSG.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'failed')+'</span>';return;}
-           var shw=(d.shows&&d.shows.length)?(' → '+d.shows.map(esc).join(', ')):'';
-           MSG.innerHTML='<span style="color:#166534">✓ Loaded '+(d.loaded||0)+' order(s) from this live'+shw+'.</span>';
-           load();
-         }).catch(function(){btn.disabled=false;btn.textContent=old;MSG.innerHTML='<span style="color:#b91c1c">Network error</span>';});
-      };
-    });
-  }).catch(function(){LIST.innerHTML='<span style="color:#b91c1c">Network error</span>';});
+  var run=++RUN,days=+document.getElementById('days').value;LIST.innerHTML='Loading lives…';
+  (function next(b){
+    MORE.textContent='Reading the orders of the last '+days+' days…';
+    post('/api/tiktok/rooms',b).then(function(d){
+      if(run!==RUN)return;
+      if(!d.ok){MORE.textContent='';if(!b.page)LIST.innerHTML='';MORE.innerHTML='<span style="color:#b91c1c">⚠️ '+esc(d.error||'Could not load')+'</span>';return;}
+      draw(d.lives);
+      if(d.page)next({days:days,page:d.page,since:d.since,rooms:d.rooms});else MORE.textContent='';
+    }).catch(function(){if(run===RUN)MORE.innerHTML='<span style="color:#b91c1c">Network error</span>';});
+  })({days:days});
 }
 document.getElementById('refresh').onclick=load;
 document.getElementById('days').onchange=load;
