@@ -42,6 +42,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
     PRODUCT_CLEANUP_HTML)
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
+import inventory_value as IV
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
@@ -1384,6 +1385,20 @@ def sdb(org=None):
     c.execute("PRAGMA foreign_keys=ON")
     return _track_conn(c)
 
+def _tag_old_cleanup_rows(c):
+    """Once, for rows from before live_sales.source existed. Naming a no-barcode item in After-Live
+    Cleanup used to write the same row as a scan during the live, and one such row switched the
+    whole show to live counting: nothing picked or packed in it afterwards came off stock. Shows
+    whose rows all came from Cleanup go back to normal counting. Their named items keep the stock
+    they already took ('cleanup_old'). Shows already trued up against a CSV stay as they are.
+    No stock and no cost is changed here. (No show was scanned live since the date below.)"""
+    named="""(sold_at>='2026-12-02' AND (product_sku LIKE 'NOBC-%'
+              OR (COALESCE(unit_price,0)=0 AND COALESCE(sticker_sku,'')<>'')))"""
+    c.execute("""UPDATE live_sales SET source='cleanup_old' WHERE source IS NULL
+                 AND import_label NOT IN (SELECT import_label FROM live_reconcile)
+                 AND import_label NOT IN (SELECT import_label FROM live_sales
+                                          WHERE source='live' OR (source IS NULL AND NOT """+named+"))")
+
 def sdb_init(org):
     """Create the shipments / items / sku_weights / weight_config tables for a tenant."""
     c = sdb(org)
@@ -1939,6 +1954,11 @@ def sdb_init(org):
         sold_by TEXT
     )""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_live_sales_show ON live_sales(import_label)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_moves_sku ON stock_moves(sku)")
+    # Who wrote a live_sales row: 'live' = scanned while the show was on air (the scan itself took
+    # the stock), 'cleanup' = named afterwards (only cost and units; the order line takes the stock).
+    try: c.execute("ALTER TABLE live_sales ADD COLUMN source TEXT")
+    except Exception: pass
     # How much extra stock the CSV reconcile has already applied per (show, product), so
     # re-importing the CSV stays idempotent.
     c.execute("""CREATE TABLE IF NOT EXISTS live_reconcile(
@@ -1947,6 +1967,10 @@ def sdb_init(org):
         applied_extra INTEGER DEFAULT 0,
         PRIMARY KEY (import_label, product_sku)
     )""")
+    # items_out = units of this product the order lines had already taken when it was reconciled.
+    try: c.execute("ALTER TABLE live_reconcile ADD COLUMN items_out INTEGER")
+    except Exception: pass
+    _tag_old_cleanup_rows(c)
     # Every CSV import, keyed by a hash of the file contents — so re-uploading the
     # exact same file can be detected and flagged instead of silently re-importing.
     c.execute("""CREATE TABLE IF NOT EXISTS import_files(
@@ -4649,6 +4673,16 @@ def req_role(*roles):
         return d
     return w
 
+def _admin_role_only(f):
+    """Only a user who really holds the admin role. req_role("admin") also lets a Warehouse Manager
+    and access-matrix grants through, and these are numbers about individual packers."""
+    @wraps(f)
+    def d(*a,**k):
+        if "user" not in session: return _auth_fail()
+        if "admin" not in session_roles(): return _role_fail()
+        return f(*a,**k)
+    return d
+
 def _api_admin_page(path):
     """Grantable screen whose grant also opens its admin APIs (cycle-76). e.g. granting 'users'
     lets the role use /api/users*. Billing / org / platform APIs are never mapped here."""
@@ -7072,19 +7106,21 @@ def api_shipments_import():
             # which lines were already picked, then restore those flags after the
             # rebuild (matched on sku + product name).
             prev_picked = {}
-            prev_depleted = {}
-            for pr in c.execute("""SELECT sku, product_name, picked_at,
-                                          COALESCE(depleted_qty,0) AS dq, depleted_sku
-                                   FROM shipment_items WHERE shipment_id=?""", (pkg_id,)).fetchall():
+            _old = c.execute("""SELECT id, sku, product_name, picked_at,
+                                       COALESCE(depleted_qty,0) AS dq, depleted_sku
+                                FROM shipment_items WHERE shipment_id=?""", (pkg_id,)).fetchall()
+            for pr in _old:
                 _k = ((pr["sku"] or "").strip(), (pr["product_name"] or "").strip())
                 # Preserve picking progress (only rows actually picked).
                 if pr["picked_at"]:
                     prev_picked[_k] = pr["picked_at"]
-                # CRITICAL: snapshot stock-depletion markers too. Re-import DELETEs items
-                # and the rebuild defaults depleted_qty=0 -- losing this would let a later
-                # pack double-deduct inventory (or break un-depletion). Carry it forward.
-                if (pr["dq"] or 0) > 0 or pr["depleted_sku"]:
-                    prev_depleted[_k] = (pr["dq"] or 0, pr["depleted_sku"])
+            # CRITICAL: snapshot stock-depletion markers too. Re-import DELETEs items
+            # and the rebuild defaults depleted_qty=0 -- losing this would let a later
+            # pack double-deduct inventory (or break un-depletion). Carry it forward; a line
+            # the new file no longer has gives its stock back first.
+            _st = c.execute("SELECT status FROM shipments WHERE shipment_id=?", (pkg_id,)).fetchone()
+            prev_depleted = _keep_line_stock(c, _old, {((n["sku"] or "").strip(), (n["product_name"] or "").strip()) for n in group},
+                                             _st["status"] if _st else "", owner_label)
             c.execute("DELETE FROM shipment_items WHERE shipment_id=?", (pkg_id,))
             # cycle-88: a sold sticker is one physical item. Some exports list the SAME sticker twice
             # (same sku AND same product name) — that created a duplicate pick line (e.g. #955 showing
@@ -7107,7 +7143,7 @@ def api_shipments_import():
                 _key = ((sku or "").strip(), (n["product_name"] or "").strip())
                 _wasp = _key in prev_picked
                 _dep = prev_depleted.get(_key)
-                c.execute("""INSERT INTO shipment_items
+                _new = c.execute("""INSERT INTO shipment_items
                              (shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
                               created_time, buyer_state, buyer_city, picked, picked_at,
                               depleted_qty, depleted_sku)
@@ -7115,7 +7151,8 @@ def api_shipments_import():
                           (pkg_id, n["order_id"], sku, n["product_name"], n["quantity"], w, n.get("revenue", 0) or 0,
                            n.get("created_time") or None, n.get("state") or None, n.get("city") or None,
                            1 if _wasp else 0, prev_picked.get(_key) if _wasp else None,
-                           _dep[0] if _dep else 0, _dep[1] if _dep else None))
+                           _dep["dq"] if _dep else 0, _dep["depleted_sku"] if _dep else None))
+                _carry_kit_stock(c, _dep, _new.lastrowid)
                 items_inserted += 1
                 if sku: unique_skus.add(sku)
             _recompute_shipment_weight(c, pkg_id, overhead=_overhead)
@@ -7204,17 +7241,16 @@ def api_shipments_import():
 
 def _unflip_cancelled_shipment(c, sid):
     """A shipment that has active lines again must not stay 'cancelled' (the packer would get
-    DO NOT PACK). Put back the status its floor progress shows, and re-take its stock if it
-    was already packed. Only API-agnostic local data is used."""
+    DO NOT PACK). Put back the status its floor progress shows, and re-take the stock of what
+    was already picked or packed. Only API-agnostic local data is used."""
     row=c.execute("SELECT status, packed_at FROM shipments WHERE shipment_id=?",(sid,)).fetchone()
     if not row or (row["status"] or "")!="cancelled": return False
     active=c.execute("SELECT COUNT(*) n, SUM(COALESCE(picked,0)) p FROM shipment_items WHERE shipment_id=? AND COALESCE(cancelled,0)=0",(sid,)).fetchone()
     if not active["n"]: return False
     st="packed" if row["packed_at"] else ("picked" if (active["p"] or 0)>=active["n"] else "pending")
     c.execute("UPDATE shipments SET status=? WHERE shipment_id=?",(st,sid))
-    if st=="packed":
-        try: _deplete_stock_for(c, sid)
-        except Exception as e: print("re-deplete after un-cancel failed for",sid,":",e,flush=True)
+    try: _deplete_stock_for(c, sid)
+    except Exception as e: print("re-deplete after un-cancel failed for",sid,":",e,flush=True)
     return True
 
 def _apply_cancel_rows(c, norm_rows, source, label, import_batch, authoritative=False):
@@ -7318,21 +7354,15 @@ def _apply_cancel_rows(c, norm_rows, source, label, import_batch, authoritative=
 
 
 def _restore_cancelled_item_stock(c, shipment_id):
-    """Return to stock exactly what was depleted for the CANCELLED lines of a shipment,
-    then clear those lines' depletion markers. Safe to call repeatedly (markers are
-    zeroed), and only touches cancelled+depleted rows -- partial cancels leave the rest."""
-    now=datetime.now().isoformat(timespec='seconds')
-    try: who=(session.get("name","") or "cancel")[:60]
-    except Exception: who="cancel"
-    rows=c.execute("""SELECT id, COALESCE(depleted_qty,0) dq, depleted_sku FROM shipment_items
-                      WHERE shipment_id=? AND COALESCE(cancelled,0)=1 AND COALESCE(depleted_qty,0)>0""",
-                   (shipment_id,)).fetchall()
-    for it in rows:
-        if not it["depleted_sku"]: continue
-        c.execute("UPDATE products SET on_hand=on_hand+? WHERE sku=?", (it["dq"], it["depleted_sku"]))
-        c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
-                  (it["depleted_sku"], it["dq"], "cancelled — stock restored", now, who))
-        c.execute("UPDATE shipment_items SET depleted_qty=0, depleted_sku=NULL WHERE id=?", (it["id"],))
+    """Return to stock exactly what was taken for the CANCELLED lines of a shipment, every product
+    of a bundle included, then clear those lines' markers. Safe to call repeatedly, and only
+    touches cancelled lines -- partial cancels leave the rest."""
+    row=c.execute("SELECT import_label FROM shipments WHERE shipment_id=?",(shipment_id,)).fetchone()
+    note="cancelled — stock restored (%s)"%((row["import_label"] if row else "") or "")
+    for it in c.execute("""SELECT id, COALESCE(depleted_qty,0) dq, depleted_sku FROM shipment_items
+                           WHERE shipment_id=? AND COALESCE(cancelled,0)=1 AND COALESCE(depleted_qty,0)>0""",
+                        (shipment_id,)).fetchall():
+        _put_line_back(c, it, note, _stock_actor("cancel"))
 
 def _process_cancel_file(norm_rows, source, label):
     """A pure cancellation file from TikTok lists orders that were canceled BEFORE the
@@ -8378,6 +8408,7 @@ def api_pick_item_toggle(item_id):
         c.execute("UPDATE shipment_items SET picked=0, picked_at=NULL WHERE id=?", (item_id,))
     _oev(c, row["shipment_id"], "item_picked" if new_state else "item_unpicked",
          ("#" + row["sku"] + " " if row["sku"] else "") + (row["product_name"] or ""))
+    _pick_stock(c, row["shipment_id"])     # ticked = off the shelf, un-ticked = back on it
     c.commit(); c.close()
     return jsonify({"ok": True, "picked": new_state})
 
@@ -8388,7 +8419,8 @@ def api_pick_item_scan(item_id):
     same way Live Match does (show_product_map + products), auto-creating the product from the
     barcode when it's unknown, then marks the item picked. This builds the product DB and the
     per-show sold-products data, so analytics can compute real COGS / profit per product. If the
-    product is already in inventory, its cost is returned."""
+    product is already in inventory, its cost is returned. The scan takes the product off stock;
+    scanning the same line again takes nothing more."""
     d=request.get_json() or {}
     code=(d.get("code") or "").strip()
     if not code: return jsonify({"ok":False,"error":"Scan a barcode"})
@@ -8429,6 +8461,8 @@ def api_pick_item_scan(item_id):
                         %(exp["exp_name"] or exp["psku"])})
     # Link the sold sticker to this product — the same pipeline Live Match feeds, so the
     # product DB, the show's sold-products data and COGS all come from one place.
+    known=label and sticker and c.execute("""SELECT 1 FROM show_product_map WHERE import_label=? AND sticker_sku=? AND part=?
+                                             AND product_sku=?""",(label,sticker,part,prod["sku"])).fetchone()
     if label and sticker:
         c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_at,mapped_by)
                      VALUES(?,?,?,?,0,?,?)
@@ -8441,6 +8475,7 @@ def api_pick_item_scan(item_id):
                  WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""",(who,row["shipment_id"]))
     _oev(c, row["shipment_id"], "item_scanned",
          ("#"+sticker+" " if sticker else "")+(prod["name"] or ""), actor=who)
+    _pick_stock(c, row["shipment_id"], label, "" if known else sticker)
     pr=dict(prod); c.commit(); c.close()
     is_admin=session.get("role")=="admin"
     return jsonify({"ok":True,"picked":1,"auto_created":auto,
@@ -8454,7 +8489,8 @@ def api_pick_item_photo(item_id):
     """No-barcode item during picking (cycle-74): photograph it ON THE MOVE. Stores the photo keyed
     by the item's live sticker (show/sticker/part, resolved server-side) — the SAME data the live
     'Match Products' step collected — and marks the item picked. The photo then shows up in After-
-    Live Cleanup to get a name + cost. No product is bound and no stock moves."""
+    Live Cleanup to get a name + cost. Stock moves only if the sticker is already matched to a product;
+    otherwise when it gets its name."""
     f=request.files.get("file")
     if not f or not f.filename: return jsonify({"ok":False,"error":"Take a photo"})
     ext=f.filename.rsplit(".",1)[-1].lower() if "." in f.filename else "jpg"
@@ -8486,6 +8522,7 @@ def api_pick_item_photo(item_id):
     c.execute("""UPDATE shipments SET pick_started_by=?, pick_started_at=CURRENT_TIMESTAMP
                  WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""",(who,row["shipment_id"]))
     _oev(c, row["shipment_id"], "item_photo", ("#"+sticker+" " if sticker else "")+"photo (no barcode)", actor=who)
+    _pick_stock(c, row["shipment_id"])
     c.commit(); c.close()
     return jsonify({"ok":True,"picked":1,
                     "photo_view_url":(_sticker_photo_viewurl(show,sticker,part) if (show and sticker) else None)})
@@ -8508,6 +8545,7 @@ def api_pick_item_skip(item_id):
                  WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""",(who,row["shipment_id"]))
     _oev(c, row["shipment_id"], "item_skipped_nobarcode",
          ("#"+(row["sku"] or "")+" ")+(row["product_name"] or ""), actor=who)
+    _pick_stock(c, row["shipment_id"])
     c.commit(); c.close()
     return jsonify({"ok":True,"picked":1,"needs_product":True})
 
@@ -8519,9 +8557,8 @@ def api_pick_item_kit_add(item_id):
     the item server-side, so the picker screen only sends the item id + scanned code. The FIRST
     component becomes the sticker's primary product (show_product_map) and marks the item picked —
     exactly like a normal pick scan; EXTRA components are stored in show_kit (the same store the Live
-    'This sticker is a bundle' flow feeds), so at pack time stock comes off every component and COGS
-    sums them. Unknown barcodes auto-create a product, like matching. No stock moves here (that's at
-    pack); this only records what's in the box."""
+    'This sticker is a bundle' flow feeds). Every scanned product comes off stock right here, once,
+    and COGS sums them. Unknown barcodes auto-create a product, like matching."""
     d=request.get_json() or {}
     code=(d.get("code") or "").strip()
     if not code: return jsonify({"ok":False,"error":"Scan a barcode"})
@@ -8575,6 +8612,7 @@ def api_pick_item_kit_add(item_id):
                 c.execute("""INSERT INTO show_kit(import_label,sticker_sku,part,component_sku,qty,added_by)
                              VALUES(?,?,?,?,1,?)""",(label,sticker,part,prod["sku"],who))
                 _match_log(c, label, sticker, part, prod["sku"], "bundle+", who)
+    if not dup: _pick_stock(c, row["shipment_id"], label, sticker)
     c.commit()
     comps=_sticker_kit(c, label, sticker, part)
     pr=dict(prod); c.close()
@@ -8593,8 +8631,7 @@ def api_pick_item_kit_photo(item_id):
     the sticker's kit, then keep scanning the rest. If it's the FIRST thing in the bundle it becomes
     the sticker's primary no-barcode photo (exactly like the plain 'No barcode' pick) and marks the
     item picked; otherwise it's stored as an EXTRA kit component — a NB- placeholder product that
-    carries the photo (avg_cost 0) — so the box physically has it and it can be named + costed later.
-    No stock moves here; that stays at pack."""
+    carries the photo (avg_cost 0) — so the box physically has it and it can be named + costed later."""
     f=request.files.get("file")
     if not f or not f.filename: return jsonify({"ok":False,"error":"Take a photo"})
     ext=f.filename.rsplit(".",1)[-1].lower() if "." in f.filename else "jpg"
@@ -8637,6 +8674,7 @@ def api_pick_item_kit_photo(item_id):
         c.execute("""UPDATE shipments SET pick_started_by=?, pick_started_at=CURRENT_TIMESTAMP
                      WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""",(who,row["shipment_id"]))
         _oev(c, row["shipment_id"], "item_photo", ("#"+sticker+" " if sticker else "")+"photo (no barcode, bundle)", actor=who)
+        _pick_stock(c, row["shipment_id"])
         c.commit(); comps=_sticker_kit(c, show, sticker, part); c.close()
         return jsonify({"ok":True,"picked":1,"primary":True,"no_barcode":True,
                         "component":{"sku":None,"name":None,"photo":True},
@@ -8651,6 +8689,7 @@ def api_pick_item_kit_photo(item_id):
                      VALUES(?,?,?,?,1,?)""",(show,sticker,part,sku,who))
         _match_log(c, show, sticker, part, sku, "bundle+photo", who)
     _oev(c, row["shipment_id"], "item_photo", ("#"+sticker+" " if sticker else "")+"bundle component photo (no barcode)", actor=who)
+    _pick_stock(c, row["shipment_id"], show, sticker)
     c.commit(); comps=_sticker_kit(c, show, sticker, part); c.close()
     return jsonify({"ok":True,"picked":1,"primary":False,"no_barcode":True,
                     "component":{"sku":sku,"name":None,"photo":True},"components":comps})
@@ -8726,7 +8765,8 @@ def api_live_kit_component_assign():
         tgt=existing["sku"]
         # Re-point every kit line from the placeholder to the real product, keeping photo if the
         # target has none. Dedup if the target is already a component of the same sticker.
-        for k in c.execute("SELECT import_label,sticker_sku,part FROM show_kit WHERE component_sku=?",(csku,)).fetchall():
+        kits=c.execute("SELECT import_label,sticker_sku,part FROM show_kit WHERE component_sku=?",(csku,)).fetchall()
+        for k in kits:
             dup=c.execute("""SELECT 1 FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
                           (k["import_label"],k["sticker_sku"],k["part"],tgt)).fetchone()
             if dup:
@@ -8739,6 +8779,8 @@ def api_live_kit_component_assign():
             c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(cost,tgt))
         if (nb["image_key"] or "") :
             c.execute("UPDATE products SET image_key=COALESCE(NULLIF(image_key,''),?) WHERE sku=?",(nb["image_key"],tgt))
+        # What the placeholder already took off stock moves to the real product with it.
+        for k in kits: _deplete_show_packed(c, k["import_label"], k["sticker_sku"])
         c.execute("DELETE FROM products WHERE sku=? AND COALESCE(on_hand,0)=0",(csku,))
         out_sku=tgt
     else:
@@ -8847,6 +8889,7 @@ def api_pick_resolve(sid):
     else:
         c.execute("""UPDATE shipments SET status='cancelled', flag_resolved_at=CURRENT_TIMESTAMP,
                      flag_resolved_by=? WHERE shipment_id=? AND status='issue'""", (resolver, sid))
+        _undeplete_stock_for(c, sid)     # what was already picked for it goes back on the shelf
     _oev(c, sid, "resolved", "issue → " + ("back to pick queue" if action == "retry" else "cancelled"), actor=resolver)
     c.commit(); c.close()
     return jsonify({"ok": True})
@@ -8901,6 +8944,7 @@ def api_pick_complete(sid):
     c.execute("""UPDATE shipments SET pick_started_by=?, pick_started_at=CURRENT_TIMESTAMP
                  WHERE shipment_id=? AND COALESCE(pick_started_by,'')=''""", (user, sid))
     _oev(c, sid, "picked", "pick completed", actor=user)
+    _pick_stock(c, sid)
     c.commit()
     today_n = _picked_today(c, user)
     c.close()
@@ -9617,10 +9661,14 @@ def api_show_delete():
         return jsonify({"ok": False, "error": "Wrong manager PIN.", "pin_required": True}), 401
     c = sdb()
     n = c.execute("SELECT COUNT(*) FROM shipments WHERE import_label=?", (label,)).fetchone()[0]
+    # Boxes that never left: what was picked for them is back on the shelf.
+    for r in c.execute("""SELECT DISTINCT s.shipment_id FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id
+                          WHERE s.import_label=? AND s.status NOT IN ('packed','shipped') AND COALESCE(i.depleted_qty,0)>0""", (label,)).fetchall():
+        _undeplete_stock_for(c, r["shipment_id"])
     c.execute("""DELETE FROM shipment_items WHERE shipment_id IN
                  (SELECT shipment_id FROM shipments WHERE import_label=?)""", (label,))
     c.execute("DELETE FROM shipments WHERE import_label=?", (label,))
-    for _t in ("show_state","cleanup_state","show_product_map","live_sales","live_reconcile","tiktok_rooms"):
+    for _t in ("show_state","cleanup_state","show_product_map","show_kit","live_sales","live_reconcile","tiktok_rooms"):
         try: c.execute("DELETE FROM %s WHERE import_label=?" % _t, (label,))
         except Exception: pass
     c.commit(); c.close()
@@ -9643,7 +9691,7 @@ def api_show_rename():
     if c.execute("SELECT 1 FROM shipments WHERE import_label=? LIMIT 1", (new,)).fetchone():
         c.close(); return jsonify({"ok": False, "error": "A show with that name already exists."})
     n = c.execute("SELECT COUNT(*) FROM shipments WHERE import_label=?", (old,)).fetchone()[0]
-    for tbl in ("shipments","show_state","cleanup_state","show_product_map","live_sales","live_reconcile"):
+    for tbl in ("shipments","show_state","cleanup_state","show_product_map","show_kit","live_sales","live_reconcile"):
         try: c.execute("UPDATE %s SET import_label=? WHERE import_label=?" % tbl, (new, old))
         except Exception: pass
     # TikTok live rooms: save the new name as a STICKY custom name so a later regroup keeps it
@@ -9805,19 +9853,32 @@ def _receive_stock(c, sku, qty, cost, po_id=None, note=None, name=None, barcode=
     # Atomic read-modify-write: the increment is RELATIVE and the new weighted-average
     # cost is computed from the row's pre-update values WITHIN this single UPDATE, so two
     # concurrent receives can't lose each other's quantity (the old SELECT-then-absolute-
-    # write did). Guard divide-by-zero for the degenerate on_hand+qty<=0 case.
+    # write did). Only units that are really there AND have a cost weigh in: a product below
+    # zero, or one with no cost yet, takes the new cost as it is (averaging it in gave $20 for
+    # a $4 product at -8, and $1.33 on 20 units with no cost). No cost on the line = keep ours.
+    cost=float(cost or 0)
     c.execute("""UPDATE products
-                 SET avg_cost = CASE WHEN (COALESCE(on_hand,0)+?) > 0
-                        THEN ((COALESCE(on_hand,0)*COALESCE(avg_cost,0.0))+(?*?))/(COALESCE(on_hand,0)+?)
+                 SET avg_cost = CASE
+                        WHEN ?<=0 THEN COALESCE(avg_cost,0.0)
+                        WHEN COALESCE(on_hand,0)>0 AND COALESCE(avg_cost,0.0)>0
+                        THEN (on_hand*avg_cost+(?*?))/(on_hand+?)
                         ELSE ? END,
                      on_hand = COALESCE(on_hand,0)+?,
                      updated_at = ?
                  WHERE sku=?""",
-              (qty, qty, cost, qty, cost, qty, now, sku))
+              (cost, qty, cost, qty, cost, qty, now, sku))
     c.execute("INSERT INTO stock_moves(sku,qty,unit_cost,po_id,note,moved_by) VALUES(?,?,?,?,?,?)",
               (sku,qty,cost,po_id,note,session.get("name","")[:60]))
     p=c.execute("SELECT on_hand,avg_cost FROM products WHERE sku=?",(sku,)).fetchone()
     return (p["on_hand"] or 0), round(p["avg_cost"] or 0.0,4)
+
+def _set_stock(c, sku, qty, note):
+    """Set on_hand outright and log the difference, so in, out and left always add up."""
+    r=c.execute("SELECT COALESCE(on_hand,0) oh, avg_cost FROM products WHERE sku=?",(sku,)).fetchone()
+    if not r or r["oh"]==qty: return
+    c.execute("UPDATE products SET on_hand=? WHERE sku=?",(qty,sku))
+    _record_stock_move(c, sku, qty-r["oh"], r["avg_cost"] or 0, note,
+                       datetime.now().isoformat(timespec='seconds'), _stock_actor("import"))
 
 @app.route("/api/shipments/fix-giveaway-status",methods=["POST"])
 @req_role("admin")
@@ -9853,7 +9914,7 @@ def api_shipment_revert(sid):
 
     Deliberately does NOT delete the packing recording — that footage is the proof
     you rely on in a dispute, and a status mistake is no reason to destroy evidence.
-    Stock that was deducted when the order was packed is restored to the shelf."""
+    Stock goes back to the shelf with a full reset; undoing only the packing keeps it picked."""
     if not re.match(r'^[A-Za-z0-9_\-]{1,64}$', sid):
         return jsonify({"ok":False,"error":"Invalid id"})
     d=request.get_json(silent=True) or {}
@@ -9870,12 +9931,14 @@ def api_shipment_revert(sid):
     if was=="shipped" and not d.get("force"):
         c.close(); return jsonify({"ok":False,"needs_confirm":True,
             "error":"This order is already marked shipped. Reverting it will put it back in the pick/pack queue — only do this if the shipment really didn't go out."})
-    # If it was packed, put its items back on the shelf before changing status.
-    _undeplete_stock_for(c, sid)
+    # Back to the top of the queue: its products go back on the shelf. Undoing only the packing
+    # leaves them off it, because they are still picked.
+    if to=="pending": _undeplete_stock_for(c, sid)
     if to=="picked":
         # Undo just the packing step; the pick stands.
         c.execute("""UPDATE shipments SET status='picked', packed_at=NULL, packed_by=NULL
                      WHERE shipment_id=?""",(sid,))
+        _deplete_stock_for(c, sid)
     else:
         # Full reset: back to the top of the queue, all item ticks cleared.
         c.execute("""UPDATE shipments SET status='pending', packed_at=NULL, packed_by=NULL,
@@ -9922,10 +9985,15 @@ def _ship_item_products(c, shipment_id):
         if psku: out.append((psku,qty))
     return out, label
 
-def _ship_bindings(c, label):
-    """(exact{(sticker,part):sku}, by_sticker{sticker:set(sku)}) for a show's bindings."""
+def _ship_bindings(c, label, stickers=None):
+    """(exact{(sticker,part):sku}, by_sticker{sticker:set(sku)}) for a show's bindings, or only for
+    the given stickers (one order needs a handful of rows, not the whole show)."""
     exact={}; by_sticker={}
-    for m in c.execute("SELECT sticker_sku,part,product_sku FROM show_product_map WHERE import_label=?",(label,)).fetchall():
+    q="SELECT sticker_sku,part,product_sku FROM show_product_map WHERE import_label=?"; args=[label]
+    if stickers is not None:
+        stickers=sorted(set(stickers))[:400]
+        q+=" AND sticker_sku IN (%s)"%",".join("?"*len(stickers)); args+=stickers
+    for m in c.execute(q,args).fetchall():
         if not m["product_sku"]: continue
         st=(m["sticker_sku"] or "").strip()
         exact[(st,m["part"])]=m["product_sku"]
@@ -9945,126 +10013,189 @@ def _record_stock_move(c, sku, qty, unit_cost, note, moved_at, moved_by):
     c.execute("INSERT INTO stock_moves(sku,qty,unit_cost,note,moved_at,moved_by) VALUES(?,?,?,?,?,?)",
               (sku,qty,unit_cost,note,moved_at,moved_by))
 
+# ── STOCK LEAVES THE SHELF WHEN IT IS PICKED ───────────────────────────────────
+# One rule for every order line: its product is off the shelf from the moment the line is picked
+# (scanned, photographed, ticked or completed), and for any box that is packed or shipped even if
+# nobody ticked the line. _deplete_stock_for() compares what SHOULD be off with what the line says
+# was already taken, and moves only the difference, so it can run at the scan, at the pack, after a
+# late match and after an undo, in any order, and every unit still leaves exactly once.
+# What a line took: shipment_items.depleted_sku/depleted_qty (the product, or _KIT for a bundle that
+# has no first product) plus one item_kit_depletions row per extra product of a bundle.
+_KIT="**KIT**"
+_OFF_SHELF=("packed","shipped")
+
+def _stock_actor(default):
+    try: return (session.get("name","") or default)[:60]
+    except Exception: return default
+
+def _move_stock(c, sku, qty, note, now, who):
+    """Change on_hand by qty (negative = left the shelf) and log it. Never called on its own:
+    always inside the savepoint that claims the line, so marker, stock and log stay together."""
+    c.execute("UPDATE products SET on_hand=COALESCE(on_hand,0)+? WHERE sku=?",(qty,sku))
+    r=c.execute("SELECT avg_cost FROM products WHERE sku=?",(sku,)).fetchone()
+    _record_stock_move(c, sku, qty, (r["avg_cost"] if r else 0) or 0, note, now, who)
+
+def _line_kit_taken(c, item_id):
+    return {r["sku"]:r["qty"] or 0 for r in c.execute("SELECT sku,qty FROM item_kit_depletions WHERE item_id=?",(item_id,)).fetchall()}
+
+def _set_line_stock(c, it, primary, qty, extras, out_note, back_note, who):
+    """Bring what ONE line took off the shelf to exactly: `primary` x qty plus `extras` {sku: qty}.
+    Each step claims the value it read (compare and set), so two stations working on the same
+    line can't both move it. All of it or nothing."""
+    now=datetime.now().isoformat(timespec='seconds')
+    had_sku,had=(it["depleted_sku"] or ""),(it["dq"] or 0)
+    if not had: had_sku=""
+    want=(primary,qty) if primary else ((_KIT,qty) if extras else ("",0))
+    c.execute("SAVEPOINT line_stock")
+    try:
+        if (had_sku,had)!=want and c.execute(
+                """UPDATE shipment_items SET depleted_qty=?, depleted_sku=? WHERE id=?
+                   AND COALESCE(depleted_qty,0)=? AND COALESCE(depleted_sku,'')=?""",
+                (want[1],want[0] or None,it["id"],it["dq"] or 0,it["depleted_sku"] or "")).rowcount:
+            if had_sku==want[0]:
+                if had_sku!=_KIT: _move_stock(c, had_sku, had-want[1], out_note if want[1]>had else back_note, now, who)
+            else:
+                if had_sku and had_sku!=_KIT: _move_stock(c, had_sku, had, back_note, now, who)
+                if want[0] and want[0]!=_KIT: _move_stock(c, want[0], -want[1], out_note, now, who)
+        taken=_line_kit_taken(c, it["id"])
+        for sku in sorted(set(taken)|set(extras)):
+            h,w=taken.get(sku,0),extras.get(sku,0)
+            if h==w: continue
+            if sku not in taken: n=c.execute("INSERT OR IGNORE INTO item_kit_depletions(item_id,sku,qty) VALUES(?,?,?)",(it["id"],sku,w)).rowcount
+            elif not w: n=c.execute("DELETE FROM item_kit_depletions WHERE item_id=? AND sku=? AND qty=?",(it["id"],sku,h)).rowcount
+            else: n=c.execute("UPDATE item_kit_depletions SET qty=? WHERE item_id=? AND sku=? AND qty=?",(w,it["id"],sku,h)).rowcount
+            if n: _move_stock(c, sku, h-w, "bundle "+out_note if w>h else back_note, now, who)
+        c.execute("RELEASE line_stock")
+    except Exception:
+        c.execute("ROLLBACK TO line_stock"); c.execute("RELEASE line_stock"); raise
+
+def _put_line_back(c, it, note, who):
+    """Return everything one line took, bundle products included."""
+    _kit_ensure(c)
+    _set_line_stock(c, it, "", 0, {}, note, note, who)
+
 def _deplete_stock_for(c, shipment_id):
-    """Take a packed shipment's items off stock — PER ITEM, exactly once per unit.
-    Fires only when the box is packed/shipped AND the item's sticker is matched to a real
-    product; whichever happens last triggers it. Idempotent (tracked on the item), and
-    handles a sticker being re-mapped to a different product."""
-    row=c.execute("SELECT import_label, status, packed_by FROM shipments WHERE shipment_id=?",(shipment_id,)).fetchone()
-    if not row or (row["status"] or "") not in ("packed","shipped"): return
-    label=(row["import_label"] or "")
-    if not label: return
-    if _show_is_live(c, label): return          # live shows deplete at sale-time, not pack-time
-    exact,by_st=_ship_bindings(c, label)
-    now=datetime.now().isoformat(timespec='seconds'); who=(row["packed_by"] or "pack")[:60]
-    any_dep=False
-    for it in c.execute("""SELECT id,sku,product_name,quantity,COALESCE(depleted_qty,0) dq,depleted_sku
-                           FROM shipment_items WHERE shipment_id=? AND COALESCE(cancelled,0)=0""",(shipment_id,)).fetchall():
-        st=(it["sku"] or "").strip(); qty=it["quantity"] or 1
-        # Bundle: this sticker is physically several products — take EVERY component off
-        # stock (idempotent), not just the primary. Routes around the single-product path.
-        kit=_sticker_kit(c, label, st, _part_num(it["product_name"]))
-        if kit:
-            if _deplete_kit_item(c, it, kit, qty, label, now, who): any_dep=True
-            continue
-        psku=_resolve_item_product(exact,by_st,st,it["product_name"])
-        dq=it["dq"] or 0; dsku=it["depleted_sku"]
-        if psku and dq>0 and dsku==psku:
-            any_dep=True; continue                      # already taken off the right product
-        if dq>0 and dsku and dsku!=psku:                # re-mapped (or unmapped) → restore old first
-            c.execute("UPDATE products SET on_hand=on_hand+? WHERE sku=?",(dq,dsku))
-            c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
-                      (dsku,dq,"sale re-map restore ("+label+")",now,who))
-            c.execute("UPDATE shipment_items SET depleted_qty=0, depleted_sku=NULL WHERE id=?",(it["id"],))
-            dq=0
-        if psku and dq==0:
-            # Atomic claim: only ONE concurrent worker whose conditional UPDATE matches (rowcount=1)
-            # may decrement stock — prevents a race from double-deducting the same unit.
-            # Marker + inventory decrement + stock-move are ONE atomic unit: a failure between
-            # them rolls back all three (no decrement without a marker, no marker without a move).
-            c.execute("SAVEPOINT dep_item")
-            try:
-                claimed=c.execute("UPDATE shipment_items SET depleted_qty=?, depleted_sku=? WHERE id=? AND COALESCE(depleted_qty,0)=0",(qty,psku,it["id"])).rowcount
-                if claimed:
-                    c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(qty,psku))
-                    _ac=c.execute("SELECT avg_cost FROM products WHERE sku=?",(psku,)).fetchone()
-                    _record_stock_move(c, psku, -qty, (_ac["avg_cost"] if _ac else 0) or 0, "sale packed ("+label+")", now, who)
-                    any_dep=True
-                c.execute("RELEASE dep_item")
-            except Exception:
-                c.execute("ROLLBACK TO dep_item"); c.execute("RELEASE dep_item"); raise
-    c.execute("UPDATE shipments SET stock_depleted=? WHERE shipment_id=?",(1 if any_dep else 0,shipment_id))
+    """Make stock agree with one order: every picked line (and every line of a packed or shipped
+    box) whose sticker is matched to a product is off the shelf exactly once, and a line that was
+    un-picked is back on it. Safe to call again at any time."""
+    row=c.execute("SELECT import_label,status,packed_by,picked_by,pick_started_by FROM shipments WHERE shipment_id=?",(shipment_id,)).fetchone()
+    status=((row["status"] if row else "") or "").lower()
+    label=(row["import_label"] if row else "") or ""
+    if not label or status=="cancelled": return      # cancelled: _restore_cancelled_item_stock / _undeplete_stock_for
+    gone=status in _OFF_SHELF
+    lines=c.execute("""SELECT id,sku,product_name,quantity,COALESCE(picked,0) picked,COALESCE(depleted_qty,0) dq,depleted_sku
+                       FROM shipment_items WHERE shipment_id=? AND COALESCE(cancelled,0)=0""",(shipment_id,)).fetchall()
+    if not gone: lines=[it for it in lines if it["picked"] or it["dq"]]
+    if not lines: return
+    _kit_ensure(c)
+    who=((row["packed_by"] if gone else (row["picked_by"] or row["pick_started_by"])) or "pack")[:60]
+    out_note="sale %s (%s)"%("packed" if gone else "picked",label)
+    live=_show_is_live(c, label)                     # the live scans and the CSV true-up own this show's sales
+    stickers=[(it["sku"] or "").strip() for it in lines]
+    exact,by_st=_ship_bindings(c, label, stickers)
+    named_after=_named_before_switch(c, label)
+    for it in lines:
+        st=(it["sku"] or "").strip(); part=_part_num(it["product_name"] or ""); qty=it["quantity"] or 1
+        if not (gone or it["picked"]):
+            _put_line_back(c, it, "unpicked — stock restored (%s)"%label, _stock_actor(who)); continue
+        if live or (st,part) in named_after: continue
+        primary=_resolve_item_product(exact,by_st,st,it["product_name"]) or ""
+        if primary.startswith("NOBC-"): primary=""   # a cost typed for a sticker, not a product
+        extras={}
+        for k in c.execute("SELECT component_sku sku,qty FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=?",(label,st,part)).fetchall():
+            extras[k["sku"]]=qty*int(k["qty"] or 1)
+        if primary in extras: primary=""             # listed among the bundle's products, counted there
+        _set_line_stock(c, it, primary, qty, extras, out_note, "sale re-map restore (%s)"%label, who)
+    c.execute("""UPDATE shipments SET stock_depleted=(SELECT COUNT(*)>0 FROM shipment_items
+                 WHERE shipment_id=? AND COALESCE(depleted_qty,0)>0) WHERE shipment_id=?""",(shipment_id,shipment_id))
+
+def _pick_stock(c, shipment_id, label="", sticker=""):
+    """Stock for an order a picker just touched. With a sticker: every order that carries it, since
+    the scan may have told us what an earlier box was. Never stops the picking: the line keeps its
+    old marker and the pack takes the stock instead."""
+    try:
+        if label and sticker: _deplete_show_packed(c, label, sticker)
+        _deplete_stock_for(c, shipment_id)
+    except Exception as e:
+        print("stock at pick failed for", shipment_id, ":", repr(e), flush=True)
 
 def _undeplete_stock_for(c, shipment_id):
-    """Put a shipment's items back on the shelf (un-pack / revert / cancel of a packed
-    order). Restores exactly what was taken off, per item."""
+    """Put everything an order took back on the shelf (full revert, or the order is cancelled)."""
     row=c.execute("SELECT import_label FROM shipments WHERE shipment_id=?",(shipment_id,)).fetchone()
-    label=(row["import_label"] if row else "") or ""
-    now=datetime.now().isoformat(timespec='seconds')
-    try: who=(session.get("name","") or "revert")[:60]
-    except Exception: who="revert"
+    note="unpacked — stock restored (%s)"%((row["import_label"] if row else "") or "")
     for it in c.execute("""SELECT id,COALESCE(depleted_qty,0) dq,depleted_sku FROM shipment_items
                            WHERE shipment_id=? AND COALESCE(depleted_qty,0)>0""",(shipment_id,)).fetchall():
-        if not it["depleted_sku"]: continue
-        if it["depleted_sku"]=="**KIT**":                 # bundle: restore every component
-            _kit_ensure(c)
-            for r in c.execute("SELECT sku,qty FROM item_kit_depletions WHERE item_id=?",(it["id"],)).fetchall():
-                c.execute("UPDATE products SET on_hand=on_hand+? WHERE sku=?",(r["qty"],r["sku"]))
-                c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
-                          (r["sku"],r["qty"],"unpacked — bundle stock restored ("+label+")",now,who))
-            c.execute("DELETE FROM item_kit_depletions WHERE item_id=?",(it["id"],))
-            c.execute("UPDATE shipment_items SET depleted_qty=0, depleted_sku=NULL WHERE id=?",(it["id"],))
-            continue
-        c.execute("UPDATE products SET on_hand=on_hand+? WHERE sku=?",(it["dq"],it["depleted_sku"]))
-        c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
-                  (it["depleted_sku"],it["dq"],"unpacked — stock restored ("+label+")",now,who))
-        c.execute("UPDATE shipment_items SET depleted_qty=0, depleted_sku=NULL WHERE id=?",(it["id"],))
+        _put_line_back(c, it, note, _stock_actor("revert"))
     c.execute("UPDATE shipments SET stock_depleted=0 WHERE shipment_id=?",(shipment_id,))
 
+def _keep_line_stock(c, old_lines, new_keys, status, label):
+    """An import or sync is about to delete these order lines and write them again. Returns
+    {(sticker, product name): old line} for the ones that come back. A line that does not come
+    back returns its stock first, unless the box already left."""
+    keep={}
+    for it in old_lines:
+        k=((it["sku"] or "").strip(),(it["product_name"] or "").strip())
+        if k in new_keys and not (k in keep and keep[k]["dq"]):
+            keep[k]=it
+        elif it["dq"] and (status or "").lower() not in _OFF_SHELF:
+            _put_line_back(c, it, "cancelled — line no longer in the order (%s)"%(label or ""), _stock_actor("import"))
+    return keep
+
+def _carry_kit_stock(c, old_line, new_id):
+    """The re-written line keeps what the old one took for its bundle (else it is taken twice)."""
+    if old_line and old_line["dq"]:
+        _kit_ensure(c)
+        c.execute("UPDATE OR IGNORE item_kit_depletions SET item_id=? WHERE item_id=?",(new_id,old_line["id"]))
+
 def _deplete_show_packed(c, label, sticker=None):
-    """Catch-up: run per-item depletion for every already packed/shipped shipment in a
-    show (optionally only those that contain a given sticker). Called after a match so a
-    box packed BEFORE it was matched still gets deducted."""
+    """Catch-up after a match: every picked, packed or shipped order of a show (optionally only
+    those with a given sticker), so an item that left BEFORE it was matched still comes off."""
     if not label: return
-    if sticker:
-        sids=[r["shipment_id"] for r in c.execute(
-            """SELECT DISTINCT s.shipment_id FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id
-               WHERE s.import_label=? AND s.status IN ('packed','shipped')
-                 AND i.sku=? AND COALESCE(i.cancelled,0)=0""",(label,sticker)).fetchall()]
-    else:
-        sids=[r["shipment_id"] for r in c.execute(
-            "SELECT shipment_id FROM shipments WHERE import_label=? AND status IN ('packed','shipped')",(label,)).fetchall()]
-    for sid in sids:
-        _deplete_stock_for(c, sid)
+    q="""SELECT DISTINCT s.shipment_id FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id
+         WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0
+           AND (s.status IN ('packed','shipped') OR i.picked=1 OR COALESCE(i.depleted_qty,0)>0)"""
+    args=[label]
+    if sticker: q+=" AND i.sku=?"; args.append(sticker)
+    for r in c.execute(q,args).fetchall(): _deplete_stock_for(c, r["shipment_id"])
+
+def _named_before_switch(c, label):
+    return {((r["sticker_sku"] or "").strip(),r["part"] or 0) for r in c.execute(
+        "SELECT DISTINCT sticker_sku,part FROM live_sales WHERE import_label=? AND source='cleanup_old'",(label,)).fetchall()}
+
+_LIVE_LABELS="SELECT import_label FROM live_sales WHERE COALESCE(source,'live')='live'"
 
 def _resync_inventory(c):
     """Rebuild stock to a correct baseline, then recompute from reality:
     (1) Neutralize ALL prior automatic sale activity (every deduction/credit the stock
         engine ever made) by adding its net effect back onto on_hand — leaving receipts
         and manual adjustments untouched. (2) Clear per-item depletion markers.
-    (3) Deduct fresh, per item, for every currently packed/shipped shipment using the
-        current sticker→product bindings. Idempotent: safe to run again (the reset lines
-        are themselves 'sale …' moves, so a later run neutralizes them too)."""
-    now=datetime.now().isoformat(timespec='seconds')
-    try: who=(session.get("name","") or "resync")[:60]
-    except Exception: who="resync"
-    reset=0
-    for r in c.execute("""SELECT sku, COALESCE(SUM(qty),0) net FROM stock_moves
-                          WHERE note LIKE 'sale %' OR note LIKE 'unpacked%' OR note LIKE 'stock-model switch%'
-                          GROUP BY sku""").fetchall():
-        net=r["net"] or 0
-        if not net: continue
-        c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(net,r["sku"]))
-        c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
-                  (r["sku"],-net,"sale resync reset",now,who))
-        reset+=1
-    c.execute("UPDATE shipment_items SET depleted_qty=0, depleted_sku=NULL")
-    c.execute("UPDATE shipments SET stock_depleted=0")
-    sids=[s["shipment_id"] for s in c.execute(
-        "SELECT shipment_id FROM shipments WHERE status IN ('packed','shipped')").fetchall()]
+    (3) Deduct fresh, per item, for everything picked, packed or shipped, using the
+        current sticker→product bindings. Shows counted by live scans are left alone.
+        Idempotent: safe to run again (the reset lines are themselves 'sale …' moves, so a
+        later run neutralizes them too)."""
+    _kit_ensure(c)
+    now=datetime.now().isoformat(timespec='seconds'); who=_stock_actor("resync")
+    live=tuple("(%s)"%r["import_label"] for r in c.execute("SELECT DISTINCT import_label FROM ("+_LIVE_LABELS+")").fetchall())
+    net={}
+    for r in c.execute("""SELECT sku, note, COALESCE(SUM(qty),0) net FROM stock_moves
+                          WHERE note LIKE 'sale %' OR note LIKE 'bundle sale %' OR note LIKE 'unpacked%' OR note LIKE 'unpicked%'
+                             OR note LIKE 'cancelled%' OR note LIKE 'stock-model switch%'
+                          GROUP BY sku, note""").fetchall():
+        if live and r["note"].endswith(live): continue
+        net[r["sku"]]=net.get(r["sku"],0)+(r["net"] or 0)
+    net={k:v for k,v in net.items() if v}
+    for sku,n in net.items():
+        c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(n,sku))
+        c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",(sku,-n,"sale resync reset",now,who))
+    mine="shipment_id IN (SELECT shipment_id FROM shipments WHERE COALESCE(import_label,'') NOT IN ("+_LIVE_LABELS+"))"
+    c.execute("DELETE FROM item_kit_depletions WHERE item_id IN (SELECT id FROM shipment_items WHERE "+mine+")")
+    c.execute("UPDATE shipment_items SET depleted_qty=0, depleted_sku=NULL WHERE COALESCE(depleted_qty,0)>0 AND "+mine)
+    c.execute("UPDATE shipments SET stock_depleted=0 WHERE stock_depleted=1 AND COALESCE(import_label,'') NOT IN ("+_LIVE_LABELS+")")
+    sids=[s["shipment_id"] for s in c.execute("""SELECT shipment_id FROM shipments WHERE status IN ('packed','shipped')
+              OR shipment_id IN (SELECT shipment_id FROM shipment_items WHERE picked=1)""").fetchall()]
     for sid in sids: _deplete_stock_for(c, sid)
     deducted=c.execute("SELECT COALESCE(SUM(depleted_qty),0) s FROM shipment_items").fetchone()["s"]
-    return {"products_reset":reset,"shipments_recomputed":len(sids),"units_deducted":deducted}
+    return {"products_reset":len(net),"shipments_recomputed":len(sids),"units_deducted":deducted}
 
 def _migrate_stock_model_packtime(c):
     """One-time, per tenant: move to the per-item 'deduct on match-or-pack' model and
@@ -10127,6 +10258,7 @@ _INV_BUCKETS={
     "low":       "COALESCE(on_hand,0)>0 AND COALESCE(reorder_point,0)>0 AND COALESCE(on_hand,0)<=COALESCE(reorder_point,0)",
     "needscost": "COALESCE(avg_cost,0)<=0",
     "needstarget":"COALESCE(target_price,0)<=0",
+    **IV.BUCKETS,   # nocost / negative / dupes: what makes the stock value wrong
 }
 
 @app.route("/api/products/catalog")
@@ -10145,6 +10277,10 @@ def api_products_catalog():
             like='%'+q+'%'
             qclause=" AND (LOWER(sku) LIKE ? OR LOWER(COALESCE(name,'')) LIKE ? OR COALESCE(barcode,'') LIKE ?)"
             qargs=[like,like,like]
+        # Category and unit-cost band narrow the list, the chip counts and the totals alike.
+        # Cost is admin-only, so for anyone else the cost band is ignored, not just hidden.
+        nsql,nargs=IV.narrow(request.args.get("cat"), request.args.get("band") if is_admin else "")
+        qclause+=nsql; qargs=qargs+nargs
         counts={"all":c.execute("SELECT COUNT(*) n FROM products WHERE "+base+qclause,qargs).fetchone()["n"]}
         for k,expr in _INV_BUCKETS.items():
             counts[k]=c.execute("SELECT COUNT(*) n FROM products WHERE "+base+" AND ("+expr+")"+qclause,qargs).fetchone()["n"]
@@ -10170,19 +10306,47 @@ def api_products_catalog():
             "margin":"CASE WHEN COALESCE(target_price,0)>0 THEN (COALESCE(target_price,0)-COALESCE(avg_cost,0))/target_price ELSE -1 END",
             "status":"COALESCE(on_hand,0)",
         }
+        if is_admin: _order_map["value"]=IV.VALUE_SORT
         if sort in _order_map:
             order="ORDER BY "+_order_map[sort]+(" ASC" if direction=="asc" else " DESC")+", LOWER(COALESCE(name,''))"
         else:
             order="ORDER BY updated_at DESC, name"
         rows=c.execute("SELECT * FROM products WHERE "+where+" "+order+" LIMIT ? OFFSET ?",
                        args+[per,(page-1)*per]).fetchall()
+        # Units and money for exactly the products this filter shows. Money is admin-only.
+        extra={"summary":IV.summary(c,where,args,is_admin)}
+        flow=IV.in_out(c,[r["sku"] for r in rows])
+        if request.args.get("flow")=="1": extra["flow"]=IV.flow(c,where,args,is_admin)
+        if request.args.get("meta")=="1":      # once per page load: the dropdown, and the stock-take check
+            extra["categories"]=IV.categories(c)
+            extra["waiting"]=IV.waiting_units(c)
+            extra["counted"]={"days":30,"products":IV.counted_since(c,30),
+                              "of":c.execute("SELECT COUNT(*) n FROM products WHERE "+base+" AND COALESCE(on_hand,0)>0").fetchone()["n"]}
     finally:
         c.close()
     items=[dict(r) for r in rows]
     for d in items:
         if not is_admin: d.pop("avg_cost",None)
+        d["came_in"],d["went_out"]=flow.get(d["sku"],(0,0))
     return jsonify({"ok":True,"items":items,"counts":counts,"filter":filt,"is_admin":is_admin,
-                    "page":page,"per":per,"pages":pages,"matched":matched,"shown":len(items)})
+                    "page":page,"per":per,"pages":pages,"matched":matched,"shown":len(items),**extra})
+
+@app.route("/api/inventory/invoices")
+@_admin_role_only
+def api_inventory_invoices():
+    """Every supplier invoice whose goods went into stock, line by line with what is left of each
+    now, and the ones whose goods are not in stock yet."""
+    c=sdb()
+    try: return jsonify({"ok":True,"invoices":IV.invoices(c),"waiting":IV.waiting(c)})
+    finally: c.close()
+
+@app.route("/api/inventory/past-orders")
+@_admin_role_only
+def api_inventory_past_orders():
+    """Read only: units that left the warehouse and were never taken off stock. Changes nothing."""
+    c=sdb()
+    try: _kit_ensure(c); return jsonify({"ok":True,**IV.past_orders(c,_part_num)})
+    finally: c.close()
 
 @app.route("/api/product/lookup/<code>")
 @req_role("admin","cs","worker","picker")
@@ -10253,7 +10417,15 @@ def api_product_save():
     is_admin=session.get("role")=="admin"
     now=datetime.now().isoformat(timespec='seconds')
     c=sdb()
-    exists=c.execute("SELECT on_hand,avg_cost FROM products WHERE sku=?",(sku,)).fetchone()
+    exists=c.execute("SELECT on_hand,avg_cost,barcode FROM products WHERE sku=?",(sku,)).fetchone()
+    # One barcode, one product: a scan can only ever find one of two. Say which product has it, so
+    # the screen can offer to combine them.
+    _nb=(d.get("barcode") or "").strip()
+    if _nb and not d.get("keep_both") and _nb!=((exists["barcode"] if exists else "") or "").strip():
+        o=c.execute("SELECT sku,name,COALESCE(on_hand,0) on_hand FROM products WHERE (barcode=? OR sku=?) AND sku<>? AND COALESCE(archived,0)=0",(_nb,_nb,sku)).fetchone()
+        if o:
+            c.close(); return jsonify({"ok":False,"error":"This barcode is already on \u201c%s\u201d."%(o["name"] or o["sku"]),
+                                       "same_as":dict(o),"can_combine":bool(is_admin and exists)})
     # Create the row if missing, then overwrite ONLY the identity fields actually present in this
     # request. A partial inline save (e.g. just a barcode, or just the cost) must never wipe the
     # name/category/barcode of an existing product (cycle-136 — the old upsert clobbered them).
@@ -10308,6 +10480,55 @@ def api_product_save():
                        "manual adjustment",session.get("user")))
     c.commit(); c.close()
     return jsonify({"ok":True,"sku":sku,"cogs_backfilled":cogs_backfilled})
+
+def _combine_products(c, keep, other, barcode, who):
+    """Two entries for one physical product become one: stock, history, matches, bundles, invoices
+    and returns of `other` move to `keep`; units add up and nothing is deducted or received. The
+    emptied entry is archived under a new SKU, so scanning the old code finds the product we kept."""
+    k=c.execute("SELECT * FROM products WHERE sku=?",(keep,)).fetchone()
+    o=c.execute("SELECT * FROM products WHERE sku=?",(other,)).fetchone()
+    _kit_ensure(c); _matchlog_ensure(c); _pack_ensure(c)
+    now=datetime.now().isoformat(timespec='seconds')
+    for table,col in (("show_product_map","product_sku"),("shipment_items","depleted_sku"),("live_sales","product_sku"),
+                      ("stock_moves","sku"),("supplier_sku_map","store_sku"),("po_items","sku"),("po_item_children","child_sku"),
+                      ("return_items","sku"),("live_match_log","product_sku"),("pack_scans","product_sku"),("products","parent_sku")):
+        c.execute("UPDATE %s SET %s=? WHERE %s=?"%(table,col,col),(keep,other))
+    # Tables keyed by product: add the units where both are there, otherwise move the row.
+    for table,keys,col,sums in (("show_kit",("import_label","sticker_sku","part"),"component_sku",("qty",)),
+                                ("item_kit_depletions",("item_id",),"sku",("qty",)),
+                                ("live_reconcile",("import_label",),"product_sku",("applied_extra","items_out"))):
+        same=" AND ".join("b.%s=%s.%s"%(x,table,x) for x in keys)
+        for x in sums:
+            c.execute("UPDATE {t} SET {x}={x}+COALESCE((SELECT b.{x} FROM {t} b WHERE {s} AND b.{c}=?),0) WHERE {c}=?".format(t=table,x=x,s=same,c=col),(other,keep))
+        c.execute("UPDATE OR IGNORE %s SET %s=? WHERE %s=?"%(table,col,col),(keep,other))
+        c.execute("DELETE FROM %s WHERE %s=?"%(table,col),(other,))
+    kq,oq,kc,oc=k["on_hand"] or 0,o["on_hand"] or 0,k["avg_cost"] or 0,o["avg_cost"] or 0
+    cost=(kq*kc+oq*oc)/(kq+oq) if (kq>0 and oq>0 and kc>0 and oc>0) else (kc or oc)
+    gone="COMBINED-%s-%s"%(other[:40],secrets.token_hex(2))
+    c.execute("UPDATE products SET sku=?,name=?,barcode=NULL,on_hand=0,archived=1,archived_at=?,archived_by=? WHERE sku=?",
+              (gone,"%s (combined into %s)"%((o["name"] or other)[:120],keep),now,who,other))
+    c.execute("""UPDATE products SET on_hand=?, avg_cost=?, barcode=?, updated_at=?,
+                   name=COALESCE(NULLIF(name,''),?), image_url=COALESCE(NULLIF(image_url,''),?), image_key=COALESCE(NULLIF(image_key,''),?),
+                   category=COALESCE(NULLIF(category,''),NULLIF(?,'Needs review')),
+                   target_price=CASE WHEN COALESCE(target_price,0)>0 THEN target_price ELSE ? END,
+                   retail_price=CASE WHEN COALESCE(retail_price,0)>0 THEN retail_price ELSE ? END WHERE sku=?""",
+              (kq+oq,round(cost,4),barcode or k["barcode"] or o["barcode"],now,o["name"],o["image_url"],o["image_key"],o["category"],
+               o["target_price"] or 0,o["retail_price"] or 0,keep))
+    return {"on_hand":kq+oq,"avg_cost":round(cost,4),"archived_as":gone}
+
+@app.route("/api/products/combine",methods=["POST"])
+@_admin_role_only
+def api_products_combine():
+    d=request.get_json() or {}
+    keep=(d.get("keep") or "").strip(); other=(d.get("other") or "").strip(); bc=(d.get("barcode") or "").strip()
+    c=sdb()
+    try:
+        found={r["sku"]:r["name"] for r in c.execute("SELECT sku,name FROM products WHERE sku IN (?,?) AND COALESCE(archived,0)=0",(keep,other)).fetchall()}
+        if keep==other or len(found)!=2: return jsonify({"ok":False,"error":"Pick two different products"}),400
+        r=_combine_products(c, keep, other, bc, session.get("name","")[:60]); c.commit()
+    finally: c.close()
+    alog("products.combine","%s (%s) into %s (%s), on hand %s"%(other,found[other],keep,found[keep],r["on_hand"]))
+    return jsonify({"ok":True,"sku":keep,**r})
 
 @app.route("/api/products/bulk",methods=["POST"])
 @req_role("admin","cs")
@@ -10674,7 +10895,7 @@ def api_products_export():
 @req_role("admin","cs")
 def api_inventory_export_by_show():
     """Inventory impact of one show (or all shows): for every real product, how many
-    units were ordered vs actually packed (deducted from stock), with cost and revenue.
+    units were ordered vs actually picked or packed (deducted from stock), with cost and revenue.
     Uses the show's sticker→product bindings to roll generic stickers up to products."""
     show=(request.args.get("show") or "").strip()
     is_admin=session.get("role")=="admin"
@@ -10683,7 +10904,7 @@ def api_inventory_export_by_show():
     if show:
         where+=" AND s.import_label=?"; params.append(show)
     items=c.execute("""SELECT s.import_label lbl, i.sku, i.product_name, i.quantity,
-                              COALESCE(i.revenue,0) rev, COALESCE(s.stock_depleted,0) dep, s.status
+                              COALESCE(i.revenue,0) rev, COALESCE(i.depleted_qty,0) dep, s.status
                        FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id """+where,params).fetchall()
     mrows=c.execute("SELECT import_label,sticker_sku,part,product_sku FROM show_product_map"
                     +(" WHERE import_label=?" if show else ""), ([show] if show else [])).fetchall()
@@ -10711,7 +10932,7 @@ def api_inventory_export_by_show():
         if r["dep"] or (r["status"] in ("packed","shipped")): g["packed"]+=q
         g["revenue"]+=r["rev"] or 0
     buf=io.StringIO(); w=csv.writer(buf)
-    hdr=["Show","SKU","Product","Units ordered","Units packed (deducted)","Revenue"]
+    hdr=["Show","SKU","Product","Units ordered","Units picked or packed (deducted)","Revenue"]
     if is_admin: hdr+=["Avg cost","COGS (packed)","Profit","Mapped"]
     else: hdr+=["Mapped"]
     w.writerow(hdr)
@@ -10851,10 +11072,8 @@ def api_products_import():
                         updated_at=excluded.updated_at""",
                   (sku,name or sku,barcode or None,category or None,now))
         if mode=="replace":
-            if cs!="":
-                c.execute("UPDATE products SET on_hand=?,avg_cost=? WHERE sku=?",(qty,round(cost,4),sku))
-            else:
-                c.execute("UPDATE products SET on_hand=? WHERE sku=?",(qty,sku))
+            _set_stock(c,sku,qty,"set by CSV import")
+            if cs!="": c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(round(cost,4),sku))
             if qty: stocked+=1
         else:
             if qty>0:
@@ -10965,10 +11184,8 @@ def api_products_import_apply():
                         updated_at=excluded.updated_at""",
                   (sku,name or sku,barcode or None,category or None,now))
         if mode=="replace":
-            if cost is not None:
-                c.execute("UPDATE products SET on_hand=?,avg_cost=? WHERE sku=?",(qty,round(float(cost),4),sku))
-            else:
-                c.execute("UPDATE products SET on_hand=? WHERE sku=?",(qty,sku))
+            _set_stock(c,sku,qty,"set by CSV import")
+            if cost is not None: c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(round(float(cost),4),sku))
             if qty: stocked+=1
         else:
             if qty>0:
@@ -11015,8 +11232,11 @@ def _ai_extract_line_items(f):
         block={"type":"image","source":{"type":"base64","media_type":media,"data":b64}}
     try:
         msg=anthropic_client.messages.create(
-            model="claude-haiku-4-5-20251001", max_tokens=3000,
+            model="claude-haiku-4-5-20251001", max_tokens=16000,   # ~70 tokens a line; 3000 cut invoices off at ~40 lines
             messages=[{"role":"user","content":[block,{"type":"text","text":prompt}]}])
+        if getattr(msg,"stop_reason","")=="max_tokens":             # never import part of an invoice in silence
+            print("PO extract: invoice too long for one read",flush=True)
+            return False, "This invoice is too long to read in one go, so nothing was added. Upload it in two parts."
         txt="".join(b.text for b in msg.content if getattr(b,"type","")=="text").strip()
         if txt.startswith("```"): txt=txt.strip("`").split("\n",1)[-1]
         items=_j.loads(txt)
@@ -11112,7 +11332,7 @@ def api_products_import_pdf_confirm():
     rows=d.get("items") or []
     now=datetime.now().isoformat(timespec='seconds')
     supplier=(d.get("supplier") or "").strip() or None
-    created=0; updated=0; stocked=0; mapped=0; skipped=0
+    created=0; updated=0; stocked=0; mapped=0; skipped=0; units=0; no_qty=[]; no_barcode=[]
     c=sdb()
     for it in rows:
         name=(it.get("name") or "").strip()
@@ -11130,6 +11350,9 @@ def api_products_import_pdf_confirm():
         if _bc and _looks_like_tracking(_bc): _bc=""
         if not _bc and re.fullmatch(r'\d{8,14}', store_sku or ''): _bc=store_sku
         _bc = _bc or None
+        # A barcode typed or scanned during the review can belong to a product we already have (often
+        # the one a picker's scan created): the goods go onto it, not onto a second product.
+        if not store_sku: store_sku=_po_match(c, ssku, (it.get("barcode") or "").strip())[0]
         if not store_sku: store_sku = _gen_sku()
         try: _tp=round(float(str(it.get("target_price") or 0).replace("$","").replace(",","")),2)
         except Exception: _tp=0.0
@@ -11145,14 +11368,15 @@ def api_products_import_pdf_confirm():
         if _tp>0: c.execute("UPDATE products SET target_price=? WHERE sku=?",(_tp,store_sku))
         if _rp>0: c.execute("UPDATE products SET retail_price=?, msrp_source='manual' WHERE sku=?",(_rp,store_sku))
         if mode=="replace":
-            if it.get("unit_cost") not in (None,""):
-                c.execute("UPDATE products SET on_hand=?,avg_cost=? WHERE sku=?",(qty,round(cost,4),store_sku))
-            else:
-                c.execute("UPDATE products SET on_hand=? WHERE sku=?",(qty,store_sku))
-            if qty: stocked+=1
+            _set_stock(c,store_sku,qty,"set to the invoice quantity")
+            if cost>0: c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(round(cost,4),store_sku))
+            if qty: stocked+=1; units+=qty
         else:
             if qty>0:
-                _receive_stock(c,store_sku,qty,cost,note="PDF PO import",name=name); stocked+=1
+                _receive_stock(c,store_sku,qty,cost,note="PDF PO import",name=name); stocked+=1; units+=qty
+        if qty<=0: no_qty.append(name or ssku or store_sku)
+        b=c.execute("SELECT barcode,name FROM products WHERE sku=?",(store_sku,)).fetchone()
+        if not re.fullmatch(r"\d{8,14}",(b["barcode"] or "").strip()): no_barcode.append(b["name"] or store_sku)
         created+=0 if existed else 1
         updated+=1 if existed else 0
         # Remember the supplier→store mapping for next time.
@@ -11166,7 +11390,8 @@ def api_products_import_pdf_confirm():
             mapped+=1
     c.commit(); c.close()
     return jsonify({"ok":True,"created":created,"updated":updated,"stocked":stocked,
-                    "mapped":mapped,"skipped":skipped,"mode":mode})
+                    "mapped":mapped,"skipped":skipped,"mode":mode,
+                    "units":units,"no_qty":no_qty[:50],"no_barcode":no_barcode[:50]})
 
 @app.route("/api/receive",methods=["POST"])
 @req_role("admin","cs")
@@ -11430,10 +11655,11 @@ def _receive_po_line(c, poid, it, sets_qty):
     if sets_qty<=0: return 0
     kids=_po_children(c, it["id"])
     if kids:
+        pieces=sum(max(1,int(ch["qty_each"] or 1)) for ch in kids)   # the line's cost is for the whole set
         for ch in kids:
             units=sets_qty*int(ch["qty_each"] or 1)
             if units>0 and (ch["child_sku"] or "").strip():
-                _receive_stock(c, ch["child_sku"], units, it["unit_cost"] or 0, po_id=poid,
+                _receive_stock(c, ch["child_sku"], units, (it["unit_cost"] or 0)/pieces, po_id=poid,
                                note="PO receive (set)", name=ch["child_name"])
     else:
         sku=(it["sku"] or "").strip()
@@ -11467,7 +11693,7 @@ def api_import_pdf_to_po():
         try: cost=float(str(it.get("unit_cost") or 0).replace("$","").replace(",",""))
         except Exception: cost=0.0
         if not (name or store_sku or ssku): continue
-        if not store_sku: store_sku=ssku or _gen_sku()
+        if not store_sku: store_sku=_po_match(c, ssku, (it.get("barcode") or "").strip())[0] or ssku or _gen_sku()
         # If the SKU is actually a manufacturer barcode (UPC/EAN, 8-14 digits), store it in the
         # barcode column TOO — not only as the SKU — so scanning it later finds the product.
         _bc = store_sku if re.fullmatch(r'\d{8,14}', store_sku or '') else None
@@ -11643,8 +11869,10 @@ def api_po_extract_invoice():
         block={"type":"image","source":{"type":"base64","media_type":media,"data":b64}}
     try:
         msg=anthropic_client.messages.create(
-            model="claude-haiku-4-5-20251001", max_tokens=2000,
+            model="claude-haiku-4-5-20251001", max_tokens=16000,
             messages=[{"role":"user","content":[block,{"type":"text","text":prompt}]}])
+        if getattr(msg,"stop_reason","")=="max_tokens":
+            return jsonify({"ok":False,"error":"This invoice is too long to read in one go. Upload it in two parts."})
         txt="".join(b.text for b in msg.content if getattr(b,"type","")=="text").strip()
         if txt.startswith("```"): txt=txt.strip("`").split("\n",1)[-1]
         import json as _j
@@ -11735,9 +11963,8 @@ def api_preshow_map():
         return jsonify({"ok":False,"error":"Product not found in catalog","not_found":True,
                         "code":code or product_sku})
     # Matching only LINKS a sticker to a real product — it does NOT touch stock.
-    # Inventory is deducted later, at PACK time (see _deplete_stock_for), so a box only
-    # leaves the catalog when it's actually packed. sold_qty here is informational: how
-    # many units this sticker sold this show, shown on the card.
+    # Inventory is deducted when the item is picked (see _deplete_stock_for). sold_qty here is
+    # informational: how many units this sticker sold this show, shown on the card.
     sold_qty=_sticker_sold_qty(c, show, sticker, part)
     _now=datetime.now().isoformat(timespec='seconds')
     c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_at,mapped_by)
@@ -11746,7 +11973,7 @@ def api_preshow_map():
                     product_sku=excluded.product_sku,
                     mapped_at=excluded.mapped_at,mapped_by=excluded.mapped_by""",
               (show,sticker,part,prod["sku"],_now,session.get("name","")[:60]))
-    # Catch-up: if boxes with this sticker were already packed (matched after packing),
+    # Catch-up: if items with this sticker were already picked or packed (matched afterwards),
     # take their stock off now — the match was the last of the two steps.
     _deplete_show_packed(c, show, sticker)
     c.commit()
@@ -11792,7 +12019,7 @@ def api_preshow_map_bulk():
     total_sold=0; done=[]
     for n in range(start,end+1):
         sticker=str(n)
-        # Link only — no stock change here (deducted at pack time). sold_qty is info.
+        # Link only — no stock change here (deducted when picked). sold_qty is info.
         sold_qty=_sticker_sold_qty(c, show, sticker, part)
         c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_at,mapped_by)
                      VALUES(?,?,?,?,0,?,?)
@@ -11846,6 +12073,7 @@ def api_preshow_unmap():
     if ex and ex["product_sku"]:
         c.execute("UPDATE products SET on_hand=on_hand+? WHERE sku=?",(ex["dq"],ex["product_sku"]))
     c.execute("DELETE FROM show_product_map WHERE import_label=? AND sticker_sku=? AND part=?",(show,sticker,part))
+    _deplete_show_packed(c, show, sticker)     # no product any more: what it took goes back
     c.commit(); c.close()
     return jsonify({"ok":True})
 
@@ -12005,8 +12233,8 @@ def api_live_cost_only():
     # Record the COGS once (idempotent: replace any prior cost-only row for this sticker).
     c.execute("DELETE FROM live_sales WHERE import_label=? AND sticker_sku=? AND part=? AND product_sku=?",
               (show,sticker,part,synth))
-    c.execute("""INSERT INTO live_sales(import_label,sticker_sku,part,product_sku,qty,unit_cost,unit_price,sold_at,sold_by)
-                 VALUES(?,?,?,?,?,?,?,?,?)""",(show,sticker,part,synth,qty,unit_cost,unit_price,now,who))
+    c.execute("""INSERT INTO live_sales(import_label,sticker_sku,part,product_sku,qty,unit_cost,unit_price,sold_at,sold_by,source)
+                 VALUES(?,?,?,?,?,?,?,?,?,'cleanup')""",(show,sticker,part,synth,qty,unit_cost,unit_price,now,who))
     _match_log(c, show, sticker, part, synth, "cost_only", who)
     c.commit(); c.close()
     return jsonify({"ok":True,"sticker":sticker,"part":part,"qty":qty,"unit_cost":unit_cost,
@@ -12041,31 +12269,6 @@ def _sticker_kit(c, label, sticker, part=0):
                                    (label, str(sticker), int(part or 0))).fetchall()]
     except Exception:
         return []
-
-def _deplete_kit_item(c, it, kit, base_qty, label, now, who):
-    """Take EVERY component of a bundle item off stock, once each. Idempotent via
-    item_kit_depletions (one row per item+component), so re-runs never double-deduct.
-    Marks the item depleted with a '**KIT**' sentinel so the single-product path and the
-    'already depleted' fast-path both leave it alone. Returns True (the item is a kit)."""
-    _kit_ensure(c); iid=it["id"]
-    for comp in kit:
-        csku=comp["sku"]; need=(base_qty or 1)*(comp.get("qty") or 1)
-        c.execute("SAVEPOINT dep_kit")
-        try:
-            claimed=c.execute("INSERT OR IGNORE INTO item_kit_depletions(item_id,sku,qty) VALUES(?,?,?)",
-                              (iid,csku,need)).rowcount
-            if claimed:
-                c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(need,csku))
-                _ac=c.execute("SELECT avg_cost FROM products WHERE sku=?",(csku,)).fetchone()
-                _record_stock_move(c, csku, -need, (_ac["avg_cost"] if _ac else 0) or 0,
-                                   "bundle sale packed ("+label+")", now, who)
-            c.execute("RELEASE dep_kit")
-        except Exception:
-            try: c.execute("ROLLBACK TO dep_kit"); c.execute("RELEASE dep_kit")
-            except Exception: pass
-    c.execute("UPDATE shipment_items SET depleted_qty=?, depleted_sku='**KIT**' WHERE id=? AND COALESCE(depleted_qty,0)=0",
-              (base_qty or 1, iid))
-    return True
 
 @app.route("/api/live/kit", methods=["GET"])
 @req_role("admin","cs","worker","picker","host")
@@ -12129,6 +12332,7 @@ def api_live_kit_remove():
     c.execute("DELETE FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?",
               (show,sticker,part,csku))
     _match_log(c, show, sticker, part, csku, "bundle-", session.get("name","")[:60])
+    _deplete_show_packed(c, show, sticker)     # the removed product goes back on the shelf
     c.commit(); comps=_sticker_kit(c, show, sticker, part); c.close()
     return jsonify({"ok":True,"components":comps})
 
@@ -12284,10 +12488,11 @@ def api_product_cleanup():
 # ── LIVE MODE — deplete stock in real time as the show sells ───────────────────
 def _show_is_live(c, label):
     """True if this show was run in Live Mode (has live-sale scans). Stock for such
-    shows is handled by the live scans + CSV reconcile, NOT by pack-time depletion."""
+    shows is handled by the live scans + CSV reconcile, NOT by picking and packing. Naming an item
+    afterwards in Cleanup does not make a show live."""
     if not label: return False
     try:
-        return bool(c.execute("SELECT 1 FROM live_sales WHERE import_label=? LIMIT 1",(label,)).fetchone())
+        return bool(c.execute("SELECT 1 FROM live_sales WHERE import_label=? AND COALESCE(source,'live')='live' LIMIT 1",(label,)).fetchone())
     except Exception:
         return False
 
@@ -12378,8 +12583,8 @@ def api_live_scan():
     c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(qty,prod["sku"]))
     c.execute("INSERT INTO stock_moves(sku,qty,unit_cost,note,moved_at,moved_by) VALUES(?,?,?,?,?,?)",
               (prod["sku"],-qty,cost,"live sale ("+show+")",now,who))
-    c.execute("""INSERT INTO live_sales(import_label,sticker_sku,part,product_sku,qty,unit_cost,unit_price,sold_at,sold_by)
-                 VALUES(?,?,?,?,?,?,?,?,?)""",(show,sticker,part,prod["sku"],qty,cost,price,now,who))
+    c.execute("""INSERT INTO live_sales(import_label,sticker_sku,part,product_sku,qty,unit_cost,unit_price,sold_at,sold_by,source)
+                 VALUES(?,?,?,?,?,?,?,?,?,'live')""",(show,sticker,part,prod["sku"],qty,cost,price,now,who))
     c.commit()
     oh=c.execute("SELECT on_hand FROM products WHERE sku=?",(prod["sku"],)).fetchone()["on_hand"]
     _is_admin=session.get("role")=="admin"
@@ -12470,28 +12675,33 @@ def api_live_sticker_photo_range():
     return jsonify({"ok":True,"count":len(stickers)})
 
 def _live_record_sale(c, show, sticker, part, sku, qty, price, who, cost=0):
-    """Bind a sticker to a product and record the live sale ONCE: deplete stock by qty, write the
-    stock move and the live_sales row. Keeps any existing sticker photo (the map upsert touches
-    product_sku, not photo_url). Shared by the no-barcode 'assign from photo' flow."""
-    now=datetime.now().isoformat(timespec='seconds')
+    """Bind a sticker to a product after the live and record its units and cost for the show's
+    profit. Stock: the order lines take it, for every unit already picked or packed now and for the
+    rest when they are. Only in a show that was scanned live does this row take the stock itself,
+    like a live scan. Keeps any existing sticker photo (the map upsert touches product_sku, not
+    photo_url). Shared by the no-barcode 'assign from photo' flow."""
+    now=datetime.now().isoformat(timespec='seconds'); live=_show_is_live(c, show)
     c.execute("""INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku,depleted_qty,mapped_at,mapped_by)
                  VALUES(?,?,?,?,0,?,?)
                  ON CONFLICT(import_label,sticker_sku,part) DO UPDATE SET
                     product_sku=excluded.product_sku,mapped_at=excluded.mapped_at,mapped_by=excluded.mapped_by""",
               (show,sticker,part,sku,now,who))
-    c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(qty,sku))
-    c.execute("INSERT INTO stock_moves(sku,qty,unit_cost,note,moved_at,moved_by) VALUES(?,?,?,?,?,?)",
-              (sku,-qty,cost,"live sale ("+show+")",now,who))
-    c.execute("""INSERT INTO live_sales(import_label,sticker_sku,part,product_sku,qty,unit_cost,unit_price,sold_at,sold_by)
-                 VALUES(?,?,?,?,?,?,?,?,?)""",(show,sticker,part,sku,qty,cost,price,now,who))
+    c.execute("""INSERT INTO live_sales(import_label,sticker_sku,part,product_sku,qty,unit_cost,unit_price,sold_at,sold_by,source)
+                 VALUES(?,?,?,?,?,?,?,?,?,?)""",(show,sticker,part,sku,qty,cost,price,now,who,"live" if live else "cleanup"))
+    if live:
+        c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(qty,sku))
+        c.execute("INSERT INTO stock_moves(sku,qty,unit_cost,note,moved_at,moved_by) VALUES(?,?,?,?,?,?)",
+                  (sku,-qty,cost,"live sale ("+show+")",now,who))
+    else:
+        _deplete_show_packed(c, show, sticker)
 
 @app.route("/api/live/sticker-assign",methods=["POST"])
 @req_role("admin","cs","worker","picker")
 def api_live_sticker_assign():
     """Give a no-barcode photographed sticker its product name + price (from the After-Live Cleanup
     screen). Finds the catalog product by exact name or creates a new one, binds the sticker, and
-    records the sale once (the sticker was sold in the live but never matched, so stock had not been
-    deducted for it yet). The product is the shared catalog entity, so the name/price now applies
+    records the sale once. Units already picked or packed come off stock now (nobody knew which
+    product they were until this moment). The product is the shared catalog entity, so the name/price now applies
     everywhere that product is used."""
     d=request.get_json() or {}
     show=(d.get("show") or "").strip()
@@ -12866,10 +13076,11 @@ def api_live_undo():
         row=c.execute("SELECT * FROM live_sales WHERE import_label=? ORDER BY id DESC LIMIT 1",(show,)).fetchone()
     if not row:
         c.close(); return jsonify({"ok":False,"error":"Nothing to undo"})
-    c.execute("UPDATE products SET on_hand=on_hand+? WHERE sku=?",(row["qty"],row["product_sku"]))
-    c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
-              (row["product_sku"],row["qty"],"live sale undo ("+show+")",
-               datetime.now().isoformat(timespec='seconds'),session.get("name","")[:60]))
+    if (row["source"] or "live")!="cleanup":       # a cleanup row took no stock itself
+        c.execute("UPDATE products SET on_hand=on_hand+? WHERE sku=?",(row["qty"],row["product_sku"]))
+        c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
+                  (row["product_sku"],row["qty"],"live sale undo ("+show+")",
+                   datetime.now().isoformat(timespec='seconds'),session.get("name","")[:60]))
     c.execute("DELETE FROM live_sales WHERE id=?",(row["id"],))
     c.commit()
     tot=_live_totals(c, show, session.get("role")=="admin")
@@ -12879,8 +13090,9 @@ def api_live_undo():
 def _reconcile_live_with_csv(c, label):
     """After the CSV import, make the live-mode stock match TikTok's truth. For each
     product: target = units actually sold per the CSV (via sticker→product bindings,
-    cancellations excluded); live already removed SUM(live_sales.qty); adjust on_hand by
-    the difference. Idempotent via live_reconcile.applied_extra."""
+    cancellations excluded); live already removed SUM(live_sales.qty), and order lines picked
+    before the show turned live removed theirs; adjust on_hand by the difference. Idempotent via
+    live_reconcile.applied_extra."""
     if not _show_is_live(c, label): return None
     # CSV sold units per product (through the bindings), cancellations excluded.
     exact,by_st=_ship_bindings(c, label)
@@ -12891,23 +13103,35 @@ def _reconcile_live_with_csv(c, label):
         psku=_resolve_item_product(exact,by_st,(it["sku"] or "").strip(),it["product_name"])
         if psku: csv_sold[psku]=csv_sold.get(psku,0)+(it["quantity"] or 0)
     live_by={r["product_sku"]:(r["u"] or 0) for r in c.execute(
-        "SELECT product_sku, SUM(qty) u FROM live_sales WHERE import_label=? GROUP BY product_sku",(label,)).fetchall()}
-    applied={r["product_sku"]:(r["applied_extra"] or 0) for r in c.execute(
-        "SELECT product_sku, applied_extra FROM live_reconcile WHERE import_label=?",(label,)).fetchall()}
+        "SELECT product_sku, SUM(qty) u FROM live_sales WHERE import_label=? AND COALESCE(source,'live')<>'cleanup' GROUP BY product_sku",(label,)).fetchall()}
+    seen={r["product_sku"]:r for r in c.execute(
+        "SELECT product_sku, applied_extra, items_out FROM live_reconcile WHERE import_label=?",(label,)).fetchall()}
+    applied={k:(r["applied_extra"] or 0) for k,r in seen.items()}
+    _kit_ensure(c)
+    by_lines={r["sku"]:r["u"] or 0 for r in c.execute("""
+        SELECT sku, SUM(u) u FROM (
+          SELECT i.depleted_sku sku, i.depleted_qty u FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+            WHERE s.import_label=? AND COALESCE(i.depleted_qty,0)>0 AND i.depleted_sku<>?
+          UNION ALL
+          SELECT k.sku, k.qty FROM item_kit_depletions k JOIN shipment_items i ON i.id=k.item_id
+            JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=?) GROUP BY sku""",(label,_KIT,label)).fetchall()}
     now=datetime.now().isoformat(timespec='seconds'); changed=0; total_delta=0
     skus=set(csv_sold)|set(live_by)|set(applied)
     for sku in skus:
+        if sku.startswith("NOBC-"): continue   # a typed cost, not a product
         target=csv_sold.get(sku,0); live=live_by.get(sku,0); prev=applied.get(sku,0)
-        need_extra=target-live                 # extra to remove beyond the live scans
+        # Trued up before the order lines were counted in: keep that show's own arithmetic.
+        lines=None if sku in seen and seen[sku]["items_out"] is None else by_lines.get(sku,0)
+        need_extra=target-live-(lines or 0)    # extra to remove beyond the live scans and the order lines
         delta=need_extra-prev                   # change since last reconcile
         if delta!=0:
             c.execute("UPDATE products SET on_hand=on_hand-? WHERE sku=?",(delta,sku))
             c.execute("INSERT INTO stock_moves(sku,qty,note,moved_at,moved_by) VALUES(?,?,?,?,?)",
                       (sku,-delta,"live reconcile ("+label+")",now,"reconcile"))
             changed+=1; total_delta+=delta
-        c.execute("""INSERT INTO live_reconcile(import_label,product_sku,applied_extra) VALUES(?,?,?)
-                     ON CONFLICT(import_label,product_sku) DO UPDATE SET applied_extra=excluded.applied_extra""",
-                  (label,sku,need_extra))
+        c.execute("""INSERT INTO live_reconcile(import_label,product_sku,applied_extra,items_out) VALUES(?,?,?,?)
+                     ON CONFLICT(import_label,product_sku) DO UPDATE SET applied_extra=excluded.applied_extra,items_out=excluded.items_out""",
+                  (label,sku,need_extra,lines))
     return {"products_adjusted":changed,"units_delta":total_delta}
 
 @app.route("/api/profit")
@@ -13351,16 +13575,6 @@ def packer_analytics_page():
 # ── PACKING PACE — boxes per packing hour by clock hour, before vs after a change (admin only) ──
 # Not in PAGES on purpose: a screen listed there can be granted to other roles in the access matrix.
 PACK_PACE_DEFAULT_SINCE="2026-12-30T11:20"   # the packers' daily count went live
-
-def _admin_role_only(f):
-    """Only a user who really holds the admin role. req_role("admin") also lets a Warehouse Manager
-    and access-matrix grants through, and these are numbers about individual packers."""
-    @wraps(f)
-    def d(*a,**k):
-        if "user" not in session: return _auth_fail()
-        if "admin" not in session_roles(): return _role_fail()
-        return f(*a,**k)
-    return d
 
 def _items_by_tracking(codes):
     """tracking number -> products in the box, for the given numbers only."""
@@ -19839,31 +20053,35 @@ def _wn_apply_order(c, order, label, ships=None, skus=None, overhead=30):
                       (ship_id, tracking, created_iso, new_status, label, ship_by, wn_status))
         # Rebuild ONLY this order's lines in this shipment, preserving floor progress (picked)
         # and inventory markers (depleted_*) so stock is deducted exactly once on re-pull.
-        prev = {}
-        for pr in c.execute("""SELECT sku, product_name, picked, picked_at, depleted_qty, depleted_sku
-                               FROM shipment_items WHERE shipment_id=? AND order_id=?""", (ship_id, oid)).fetchall():
-            prev[((pr["sku"] or "").strip(), (pr["product_name"] or "").strip())] = pr
+        def _names(it):
+            t = (it.get("title") or "").strip()
+            stk = (it.get("sticker") or "").strip() or _wn_sticker_from_title(t)
+            return t, ((it.get("sku") or "").strip() or stk or t)
+        prev = _keep_line_stock(c, c.execute("""SELECT id, sku, product_name, picked, picked_at, COALESCE(depleted_qty,0) dq, depleted_sku
+                               FROM shipment_items WHERE shipment_id=? AND order_id=?""", (ship_id, oid)).fetchall(),
+                                {k for it in lines for t, sk in [_names(it)] for k in ((sk.strip(), t), (t, t))},
+                                ex["status"] if ex else "", label)
         c.execute("DELETE FROM shipment_items WHERE shipment_id=? AND order_id=?", (ship_id, oid))
         for it in lines:
-            title = (it.get("title") or "").strip()
             # Pick by the physical sticker number (embedded in the Whatnot title as '#NNN'); the
             # real sku is used when a listing actually has one, else the sticker, else the title.
-            stk = (it.get("sticker") or "").strip() or _wn_sticker_from_title(title)
-            sku = (it.get("sku") or "").strip() or stk or title
+            title, sku = _names(it)
             qty = max(1, int(it.get("qty") or 1))
             w = (skus or {}).get(sku)
             # Preserve floor progress across a re-pull, including the one-time migration from the
             # old behaviour where the whole title was stored as the sku.
             p = prev.get((sku.strip(), title)) or prev.get((title, title))
             item_cancel = 1 if is_cancelled else 0
-            c.execute("""INSERT INTO shipment_items
+            new = c.execute("""INSERT INTO shipment_items
                          (shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
                           created_time, cancelled, cancel_reason, picked, picked_at, depleted_qty, depleted_sku)
                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                       (ship_id, oid, sku, title, qty, w, 0, order.get("created_at"),
                        item_cancel, (order.get("failure_reason") if item_cancel else None),
                        (p["picked"] if p else 0), (p["picked_at"] if p else None),
-                       (p["depleted_qty"] if p else 0), (p["depleted_sku"] if p else None)))
+                       (p["dq"] if p else 0), (p["depleted_sku"] if p else None)))
+            _carry_kit_stock(c, p, new.lastrowid)
+        if not (ex and ex["status"] in _OFF_SHELF): _restore_cancelled_item_stock(c, ship_id)
         try: _recompute_shipment_weight(c, ship_id, overhead=overhead)
         except Exception: pass
         written += 1
@@ -19959,7 +20177,7 @@ def _wn_show_set_name(org, show_id, name):
         else:
             c.execute("INSERT INTO whatnot_shows(show_id,label,custom_name) VALUES(?,?,?)", (str(show_id), name, name))
         if old and old != name:
-            for tbl in ("shipments", "show_state", "cleanup_state", "show_product_map", "live_sales", "live_reconcile"):
+            for tbl in ("shipments", "show_state", "cleanup_state", "show_product_map", "show_kit", "live_sales", "live_reconcile"):
                 try: c.execute("UPDATE %s SET import_label=? WHERE import_label=?" % tbl, (name, old))
                 except Exception: pass
         c.commit()
@@ -20649,7 +20867,7 @@ def _tt_room_set_name(org, room_id, name):
             c.execute("INSERT INTO tiktok_rooms(room_id, label, custom_name, named) VALUES(?,?,?,1)",
                       (str(room_id), name, name))
         if old and old!=name:
-            for tbl in ("shipments","show_state","cleanup_state","show_product_map","live_sales","live_reconcile"):
+            for tbl in ("shipments","show_state","cleanup_state","show_product_map","show_kit","live_sales","live_reconcile"):
                 try: c.execute("UPDATE %s SET import_label=? WHERE import_label=?"%tbl,(name, old))
                 except Exception: pass
         c.commit()
@@ -20709,7 +20927,7 @@ def _tt_room_label(c, order, room_id):
             newlbl="%s · %s"%(base[:70], _tt_daytime(st))
             if newlbl!=row["label"]:
                 c.execute("UPDATE shipments SET import_label=? WHERE import_label=? AND COALESCE(import_batch,'')='tiktok-api'",(newlbl,row["label"]))
-                for t in ("show_state","cleanup_state","show_product_map","live_sales","live_reconcile"):
+                for t in ("show_state","cleanup_state","show_product_map","show_kit","live_sales","live_reconcile"):
                     try: c.execute("UPDATE %s SET import_label=? WHERE import_label=?"%t,(newlbl,row["label"]))
                     except Exception: pass
             c.execute("UPDATE tiktok_rooms SET label=?,named=1 WHERE room_id=?",(newlbl,room_id))
@@ -20846,6 +21064,7 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None):
     # Migration: once a real package id appears, drop OUR earlier synthetic placeholder
     # (API-owned only) so the order isn't counted twice (pending TT-<id> → shipped PKG<id>).
     if pkg and ("TT-"+oid)!=ship_id:
+        _undeplete_stock_for(c, "TT-"+oid)     # its lines start over in the real package
         c.execute("DELETE FROM shipment_items WHERE shipment_id=?", ("TT-"+oid,))
         c.execute("DELETE FROM shipments WHERE shipment_id=? AND COALESCE(import_batch,'')='tiktok-api'", ("TT-"+oid,))
     # Reuse our own earlier shipment for this order if it exists under a different key.
@@ -20923,17 +21142,17 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None):
     # are combined into one shipping package (shared shipment_id), each refreshes just its
     # own lines and the package accumulates every buyer's products instead of the last
     # order overwriting the rest.
-    prev={}
-    for pr in c.execute("""SELECT sku, product_name, picked, picked_at, depleted_qty, depleted_sku
-                           FROM shipment_items WHERE shipment_id=? AND order_id=?""",(ship_id,oid)).fetchall():
-        prev[((pr["sku"] or "").strip(),(pr["product_name"] or "").strip())]=pr
+    prev=_keep_line_stock(c, c.execute("""SELECT id, sku, product_name, picked, picked_at, COALESCE(depleted_qty,0) dq, depleted_sku
+                           FROM shipment_items WHERE shipment_id=? AND order_id=?""",(ship_id,oid)).fetchall(),
+                          {((r["sku"] or "").strip(),(r["product_name"] or "").strip()) for r in rows},
+                          ex["status"] if ex else "", label)
     c.execute("DELETE FROM shipment_items WHERE shipment_id=? AND order_id=?",(ship_id,oid))
     for r in rows:
         sku=r["sku"]; qty=max(1,r["quantity"])
         w=sku_map.get(sku)
         _key=((sku or "").strip(),(r["product_name"] or "").strip()); p=prev.get(_key)
         item_cancel = 1 if (is_cancelled or r.get("cancelled_units",0)>=qty) else 0
-        c.execute("""INSERT INTO shipment_items
+        new=c.execute("""INSERT INTO shipment_items
                      (shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
                       created_time, buyer_state, buyer_city, cancelled, cancel_reason,
                       picked, picked_at, depleted_qty, depleted_sku)
@@ -20942,7 +21161,10 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None):
                    created_iso, state or None, city or None, item_cancel,
                    (order.get("cancel_reason") if item_cancel else None),
                    (p["picked"] if p else 0), (p["picked_at"] if p else None),
-                   (p["depleted_qty"] if p else 0), (p["depleted_sku"] if p else None)))
+                   (p["dq"] if p else 0), (p["depleted_sku"] if p else None)))
+        _carry_kit_stock(c, p, new.lastrowid)
+    # Cancelled before the box left: what was picked for it is back on the shelf.
+    if not (ex and ex["status"] in _OFF_SHELF): _restore_cancelled_item_stock(c, ship_id)
     _recompute_shipment_weight(c, ship_id, overhead=overhead)
     # Un-stick a stale cancellation: TikTok is the source of truth for the order lifecycle.
     # When TikTok reports this order ACTIVE (not cancelled) but we still hold it 'cancelled'

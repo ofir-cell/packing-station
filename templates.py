@@ -6374,7 +6374,7 @@ function pkUpload(blob,itemId){
 // ─── Bundle (kit) mode during picking (cycle-82): one sold sticker that is physically several
 // products. The picker taps 🧩 Bundle, scans each product into the sticker, then taps Done. The
 // first scan becomes the sticker's primary product + marks it picked (like a normal scan); extra
-// scans are stored as kit components so stock comes off every one at pack time.
+// scans are stored as kit components so stock comes off every one as it is scanned.
 var bundleItemId=null, bundleComps=[];
 function _pbRow(name,sku,primary,photo){
   var mark=primary?'★':(photo?'📷':'＋');
