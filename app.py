@@ -49,6 +49,8 @@ from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new r
 from templates_purchasing2 import PURCHASING2_HTML  # redesigned purchasing screen (new route, opt-in)
 from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before vs after a change (admin only)
 import pack_pace
+import show_money   # one live: sales, fees, reserve, bank, working time (admin only)
+from templates_show_money import SHOW_MONEY_PANEL
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
@@ -13407,6 +13409,88 @@ def pack_pace_page():
         since=(datetime.now()-timedelta(days=7)).strftime("%Y-%m-%dT00:00")
     return PACK_PACE_HTML.replace("__DEFSINCE__",since).replace("__NAVBAR__",_navbar("packpace")).replace("__NAVBAR_CSS__",_NAVBAR_CSS)
 
+# ── ONE LIVE: money and working time, on top of the show's shipment list (admin only) ──
+def _whatnot_stats_refresh(c, label):
+    """Whatnot's own figures for a show that was loaded from it, asked again at most every 6 hours."""
+    if STAGING_SAFE or not _wn_ready(): return
+    try: ids=[r["show_id"] for r in c.execute("SELECT show_id FROM whatnot_shows WHERE label=?",(label,)).fetchall()]
+    except sqlite3.OperationalError: return      # no Whatnot show was ever loaded here
+    for sid in ids[:3]:
+        r=c.execute("SELECT fetched_ts FROM whatnot_show_stats WHERE show_id=?",(sid,)).fetchone()
+        if r and time.time()-r["fetched_ts"]<6*3600: continue
+        sc,d=_wn_request("GET","/analytics/shows/%s"%sid,timeout=6)
+        if sc==200 and isinstance(d,dict): show_money.store_whatnot(c,sid,d,int(time.time())); c.commit()
+
+def _money_notice(org, platform, money, state):
+    """Why there are no fees on the screen, in one plain sentence ('' when there is nothing to say)."""
+    if money: return "The last update from TikTok failed, so these figures may be old." if state.get("error") and platform=="tiktok" else ""
+    if platform=="whatnot": return "Whatnot has no figures for this show yet. They come for shows loaded with Load a live."
+    c=pdb(); shops=[r["granted_scopes"] or "" for r in c.execute("SELECT granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
+    if not shops: return "No TikTok shop is connected, so fees, shipping cost and the reserve can't be shown."
+    if not any(show_money.SCOPE in s for s in shops):
+        return "TikTok has not given this app permission to read fees, shipping cost, payouts and the reserve yet."
+    if state.get("error"): return "The last update of fees and payouts from TikTok failed. It is tried again every 3 hours."
+    return "TikTok has no fees for this live's orders yet."
+
+@app.route("/api/show-money")
+@_admin_role_only
+def api_show_money():
+    label=(request.args.get("show") or "").strip()
+    if not label: return jsonify({"ok":False,"error":"show required"}),400
+    c=sdb()
+    try:
+        show_money.ensure(c); _whatnot_stats_refresh(c,label)
+        def log():
+            if os.path.exists(log_file()):
+                with open(log_file()) as f: yield from csv.DictReader(f,fieldnames=LOG_FIELDS)
+        d=show_money.build(c,label,log(),_tt_load_sessions(current_org()),_part_num,_parse_sale_dt)
+        state=show_money.state(c)
+    finally: c.close()
+    if not d: return jsonify({"ok":False,"error":"No such show"}),404
+    d["ok"]=True; d["notice"]=_money_notice(current_org(),d["platform"],d["money"],state)
+    return jsonify(d)
+
+def _money_sync_org(org):
+    """Read-only: bring TikTok's statements, estimates and live sessions of one company up to date."""
+    c=pdb(); shops=[dict(r) for r in c.execute("SELECT shop_id,granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
+    if any("shop_analytics" in (s["granted_scopes"] or "") for s in shops): _tt_pull_live_sessions(org,days=30)
+    for sh in shops:
+        if show_money.SCOPE not in (sh["granted_scopes"] or ""): continue
+        tok=_tt_valid_token(org,sh["shop_id"])
+        if not tok or not tok.get("access_token"): continue
+        tok=_tt_ensure_cipher(org,sh["shop_id"],tok)
+        def get(path,params):
+            if tok.get("shop_cipher"): params=dict(params,shop_cipher=tok["shop_cipher"])
+            return _tt_request("GET",TIKTOK_API_BASE+path,params=params,signed=True,access_token=tok["access_token"])
+        c=sdb(org)
+        try:
+            show_money.ensure(c)
+            try: show_money.sync(c,get,str(sh["shop_id"]),int(time.time())); err=""
+            except Exception as e: c.rollback(); err=str(e)[:200]; _tt_log("money sync failed for %s: %s"%(org,err))
+            show_money.state(c,error=err,synced=int(time.time())); c.commit()
+        finally: c.close()
+
+def _money_sync_loop():
+    # One gunicorn worker wins the file lock and runs it; the rest skip (same as the TikTok sweep).
+    try:
+        guard=open(os.path.join(DATA_DIR,".ttmoney.guard"),"a+")
+        fcntl.flock(guard.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except OSError: return
+    done={}
+    while True:
+        time.sleep(300)
+        try:
+            c=pdb(); orgs=c.execute("SELECT org_id, GROUP_CONCAT(COALESCE(granted_scopes,'')) sc FROM tiktok_shops WHERE active=1 GROUP BY org_id").fetchall(); c.close()
+            for o in orgs:
+                last=done.get(o["org_id"])      # every 3 hours, or soon after the shop is reconnected
+                if last and last[1]==o["sc"] and time.time()-last[0]<3*3600: continue
+                done[o["org_id"]]=(time.time(),o["sc"])
+                if not _tt_is_paused(o["org_id"]): _money_sync_org(o["org_id"])
+        except Exception as e: _tt_log("money loop error: %r"%e)
+
+if not STAGING_SAFE:
+    threading.Thread(target=_money_sync_loop,daemon=True).start()
+
 # Operations hub: (tab_key, tab_label, [ (icon, title, sublabel, url, admin_only), ... ])
 OPS_GROUPS = [
     ("shows", "🎬 Shows", [
@@ -13899,7 +13983,11 @@ def api_hosts_recent():
 @app.route("/admin/shipments")
 @req_role("admin","cs")
 def shipments_admin_page():
-    return (SHIPMENTS_ADMIN_HTML
+    page=SHIPMENTS_ADMIN_HTML
+    # One live is open and the user really is an admin: its money and working time go on top of the list.
+    if (request.args.get("show") or "").strip() and "admin" in session_roles():
+        page=page.replace('<div class="stats" id="stats"></div>',SHOW_MONEY_PANEL+'<div class="stats" id="stats"></div>',1)
+    return (page
         .replace("__ROLE__", session.get("role",""))
         .replace("__NAVBAR__", _navbar("shipments"))
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
@@ -21552,7 +21640,7 @@ def _tt_pull_live_sessions(org, days=30):
             return {"ok":False,"error":(res.get("message") or ("code "+str(res.get("code")))),
                     "code":res.get("code"),"raw":res}
         data=res.get("data") or {}
-        batch=(data.get("lives") or data.get("shop_lives") or data.get("list")
+        batch=(data.get("live_stream_sessions") or data.get("lives") or data.get("shop_lives") or data.get("list")
                or data.get("live_list") or data.get("sessions") or [])
         sessions.extend(batch)
         page_token=data.get("next_page_token") or ""

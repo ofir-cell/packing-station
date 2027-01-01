@@ -1,0 +1,392 @@
+"""One live, from sale to bank: what was sold, what it cost, where the money is now, and how long the work
+took (the admin section on top of a show's shipment list).
+
+No Flask and no network here: app.py passes a database connection and a `get(path, params)` callable
+that returns TikTok's JSON, so all of this can be tested on its own.
+
+Where the figures come from
+  * TikTok Shop Finance API, per order: daily statements (final figures) and the unsettled list
+    (TikTok's own estimates until an order settles). Needs the seller.finance.info permission.
+    An order belongs to a show through shipment_items.order_id, so renaming a show changes nothing.
+  * Whatnot: the one estimate it gives per show. It has no breakdown per order.
+  * Product cost: the Inventory average cost of the product each sticker was matched to.
+
+Money is kept in whole cents. Costs are negative, as TikTok sends them, so a show's figures add up.
+"""
+from datetime import datetime, timedelta
+
+import pack_pace
+
+SCOPE = "seller.finance.info"
+STATEMENTS = "/finance/202309/statements"
+STATEMENT_TX = "/finance/202501/statements/%s/statement_transactions"
+UNSETTLED = "/finance/202507/orders/unsettled"
+DAY = 86400
+FIRST_DAYS = 90          # how far back the first load goes
+RECHECK_DAYS = 45        # a payout can still change state this long after its statement
+KEEP_DAYS = 220          # the Shows board never goes back further than 180 days
+PARTS = ("commission", "creators", "promos", "ads", "other")
+MONEY = ("sales", "refunds", "shipping", "cust_ship") + PARTS + ("adjust", "net", "reserve")
+
+
+def cents(v):
+    if isinstance(v, dict):
+        v = v.get("amount") or v.get("value")
+    try:
+        return int(round(float(str(v if v is not None else 0).replace(",", "") or 0) * 100))
+    except ValueError:
+        return 0
+
+
+def _int(v):
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def ensure(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS money_tx(
+        id INTEGER PRIMARY KEY, shop TEXT, statement_id TEXT DEFAULT '', order_id TEXT DEFAULT '', kind TEXT,
+        est INTEGER DEFAULT 0, ts INTEGER DEFAULT 0, reserve_id TEXT DEFAULT '', release_ts INTEGER DEFAULT 0,
+        %s)""" % ",".join(m + " INTEGER DEFAULT 0" for m in MONEY))
+    c.execute("CREATE INDEX IF NOT EXISTS idx_money_tx_order ON money_tx(order_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_money_tx_stmt ON money_tx(statement_id)")
+    c.execute("""CREATE TABLE IF NOT EXISTS money_statements(
+        statement_id TEXT PRIMARY KEY, shop TEXT, ts INTEGER DEFAULT 0, settlement INTEGER DEFAULT 0,
+        status TEXT DEFAULT '', paid_ts INTEGER DEFAULT 0, loaded INTEGER DEFAULT 0, off INTEGER DEFAULT 0)""")
+    c.execute("CREATE TABLE IF NOT EXISTS money_state(k TEXT PRIMARY KEY, v TEXT)")
+    c.execute("""CREATE TABLE IF NOT EXISTS whatnot_show_stats(
+        show_id TEXT PRIMARY KEY, sales INTEGER DEFAULT 0, earnings INTEGER, minutes INTEGER DEFAULT 0,
+        viewers INTEGER DEFAULT 0, peak INTEGER DEFAULT 0, fetched_ts INTEGER DEFAULT 0)""")
+
+
+def state(c, **put):
+    for k, v in put.items():
+        c.execute("INSERT INTO money_state(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
+    return {r[0]: r[1] for r in c.execute("SELECT k,v FROM money_state").fetchall()}
+
+
+# ── reading one TikTok transaction ──
+
+def _part(name):
+    """Which line of the screen a TikTok fee belongs to."""
+    if "gmv_max" in name or "ads" in name.split("_"):
+        return "ads"
+    if "affiliate" in name:
+        return "creators"
+    if any(w in name for w in ("promotion", "campaign", "cofund", "seller_growth", "specials")):
+        return "promos"
+    if any(w in name for w in ("commission", "referral", "transaction_fee", "administration")):
+        return "commission"
+    return "other"
+
+
+def parse(tx, est=False):
+    """One transaction -> a money_tx row. Whatever a fee is called, the parts always add up to
+    TikTok's own total: a fee this code doesn't know lands in `other`."""
+    pre = "est_" if est else ""
+    kind = str(tx.get("type") or "ORDER").upper()
+    row = dict.fromkeys(MONEY, 0)
+    row.update(kind=kind, est=int(est), reserve_id="", release_ts=0, ts=_int(tx.get("order_create_time")),
+               order_id=str(tx.get("order_id") or tx.get("adjustment_order_id") or tx.get("associated_order_id") or ""))
+    if kind == "RESERVE":
+        row.update(reserve=cents(tx.get("reserve_amount")), reserve_id=str(tx.get("reserve_id") or ""),
+                   release_ts=_int(tx.get("estimated_release_time")))
+        return row
+    rev = cents(tx.get(pre + "revenue_amount"))
+    b = tx.get("revenue_breakdown") or {}
+    row["refunds"] = cents(b.get("refund_subtotal_before_discount_amount")) + cents(b.get("seller_discount_refund_amount"))
+    row["sales"] = rev - row["refunds"]
+    row["shipping"] = cents(tx.get(pre + "shipping_cost_amount"))      # ours to bear, after what the buyer paid
+    row["cust_ship"] = abs(cents((tx.get("shipping_cost_breakdown") or {}).get("customer_paid_shipping_fee_amount")))
+    fees, f = cents(tx.get(pre + "fee_tax_amount")), tx.get("fee_tax_breakdown") or {}
+    for group in (f.get("fee"), f.get("tax")):
+        for name, v in (group or {}).items():
+            if name.endswith(("_amount", "_fee")) and not isinstance(v, (dict, list)):
+                row[_part(name)] += cents(v)
+    row["other"] += fees - sum(row[p] for p in PARTS)
+    row["net"] = cents(tx.get(pre + "settlement_amount"))
+    row["adjust"] = row["net"] - rev - row["shipping"] - fees
+    return row
+
+
+# ── loading ──
+
+class Refused(Exception):
+    pass
+
+
+def _pages(get, path, params, key, cap):
+    token, out = "", []
+    for _ in range(cap):
+        res = get(path, dict(params, **({"page_token": token} if token else {})))
+        if res.get("code"):
+            raise Refused("%s %s" % (res.get("code"), str(res.get("message") or "")[:160]))
+        d = res.get("data") or {}
+        out.append(d)
+        token = d.get("next_page_token") or ""
+        if not token:
+            return [x for p in out for x in (p.get(key) or [])], out[0]
+    raise Refused("too many pages from " + path)      # half a list must never replace a whole one
+
+
+def _insert(c, shop, statement_id, rows):
+    cols = ("shop", "statement_id", "order_id", "kind", "est", "ts", "reserve_id", "release_ts") + MONEY
+    c.executemany("INSERT INTO money_tx(%s) VALUES(%s)" % (",".join(cols), ",".join("?" * len(cols))),
+                  [tuple({"shop": shop, "statement_id": statement_id, **r}[k] for k in cols) for r in rows])
+
+
+def sync(c, get, shop, now):
+    """Bring one shop's figures up to date. Every write is a whole statement or the whole estimate
+    list, committed at once, so the screen never adds up half of one."""
+    ensure(c)
+    first = not c.execute("SELECT 1 FROM money_statements WHERE shop=? LIMIT 1", (shop,)).fetchone()
+    days = FIRST_DAYS if first else RECHECK_DAYS
+    sts, _ = _pages(get, STATEMENTS, {"page_size": 100, "sort_field": "statement_time", "sort_order": "DESC",
+                                      "statement_time_ge": now - days * DAY, "statement_time_lt": now + DAY}, "statements", 20)
+    for s in sts:
+        sid = str(s.get("id") or "")
+        if not sid:
+            continue
+        old = c.execute("SELECT settlement,loaded FROM money_statements WHERE statement_id=?", (sid,)).fetchone()
+        amount = cents(s.get("settlement_amount"))
+        vals = (_int(s.get("statement_time")), amount, str(s.get("payment_status") or "").upper(), _int(s.get("payment_time")))
+        if old and old[1] and old[0] == amount:
+            c.execute("UPDATE money_statements SET ts=?,settlement=?,status=?,paid_ts=? WHERE statement_id=?", vals + (sid,))
+            c.commit()
+            continue
+        txs, head = _pages(get, STATEMENT_TX % sid, {"page_size": 100, "sort_field": "order_create_time", "sort_order": "ASC"},
+                           "transactions", 400)
+        rows = [parse(t) for t in txs]
+        total = head.get("total_settlement_amount")
+        off = 0 if total is None else cents(total) - sum(r["net"] for r in rows)
+        c.execute("DELETE FROM money_tx WHERE statement_id=?", (sid,))
+        _insert(c, shop, sid, rows)
+        c.execute("""INSERT INTO money_statements(statement_id,shop,ts,settlement,status,paid_ts,loaded,off) VALUES(?,?,?,?,?,?,1,?)
+                     ON CONFLICT(statement_id) DO UPDATE SET ts=excluded.ts,settlement=excluded.settlement,status=excluded.status,
+                       paid_ts=excluded.paid_ts,loaded=1,off=excluded.off""", (sid, shop) + vals + (off,))
+        c.commit()
+    uns, _ = _pages(get, UNSETTLED, {"page_size": 100, "sort_field": "order_create_time", "sort_order": "DESC",
+                                     "search_time_ge": now - FIRST_DAYS * DAY, "search_time_lt": now + DAY}, "transactions", 1000)
+    c.execute("DELETE FROM money_tx WHERE shop=? AND est=1", (shop,))
+    _insert(c, shop, "", [parse(t, est=True) for t in uns])
+    c.execute("DELETE FROM money_tx WHERE ts>0 AND ts<?", (now - KEEP_DAYS * DAY,))
+    c.commit()
+
+
+def store_whatnot(c, show_id, d, now):
+    """Keep Whatnot's per-show figures. earnings stays NULL while Whatnot is still working them out."""
+    ready = str(d.get("calculation_status") or "GENERATED").upper() == "GENERATED" and d.get("estimated_earnings")
+    c.execute("INSERT OR REPLACE INTO whatnot_show_stats(show_id,sales,earnings,minutes,viewers,peak,fetched_ts) VALUES(?,?,?,?,?,?,?)",
+              (show_id, cents(d.get("sales")), cents(d.get("estimated_earnings")) if ready else None, _int(d.get("stream_minutes")),
+               _int(d.get("distinct_viewers_count")), _int(d.get("max_concurrent_viewers")), now))
+
+
+# ── one show ──
+
+_ORDERS = "SELECT DISTINCT i.order_id FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=? AND COALESCE(i.order_id,'')<>''"
+# TikTok can list an order as unsettled for a moment after it settled: the final figure wins.
+_LIVE_TX = "NOT (m.est=1 AND m.kind='ORDER' AND EXISTS(SELECT 1 FROM money_tx f WHERE f.order_id=m.order_id AND f.est=0 AND f.kind='ORDER'))"
+
+
+def tiktok_money(c, label):
+    """The show's money from TikTok, or None when TikTok has nothing for its orders yet."""
+    rows = c.execute("SELECT m.*, COALESCE(st.status,'') pay FROM money_tx m LEFT JOIN money_statements st ON st.statement_id=m.statement_id "
+                     "WHERE m.order_id IN (" + _ORDERS + ") AND " + _LIVE_TX, (label,)).fetchall()
+    if not rows:
+        return None
+    lines = {k: sum(r[k] for r in rows) for k in MONEY if k not in ("net", "reserve")}
+    est = {k: sum(r[k] for r in rows if r["est"]) for k in MONEY if k not in ("net", "reserve")}
+    final = [r for r in rows if not r["est"]]
+    paid = sum(r["net"] + r["reserve"] for r in final if r["pay"] == "PAID")
+    onway = sum(r["net"] + r["reserve"] for r in final if r["pay"] != "PAID")
+    holds = {}
+    for r in final:
+        if r["kind"] == "RESERVE":
+            h = holds.setdefault(r["reserve_id"] or r["order_id"], [0, 0])
+            h[0] -= r["reserve"]
+            h[1] = max(h[1], r["release_ts"])
+    back = [h[1] for h in holds.values() if h[0] > 0 and h[1]]
+    done = {r["order_id"] for r in final if r["kind"] == "ORDER"}
+    waiting = {r["order_id"] for r in rows if r["est"] and r["kind"] == "ORDER"}
+    sold = {r[0] for r in c.execute(_ORDERS + " AND COALESCE(i.cancelled,0)=0 AND COALESCE(i.revenue,0)>0", (label,)).fetchall()}
+    return {"source": "tiktok", "lines": lines, "est_lines": est, "left": sum(r["net"] for r in rows),
+            "paid": paid, "onway": onway, "reserve": -sum(r["reserve"] for r in final),
+            "reserve_from": min(back) if back else 0, "reserve_to": max(back) if back else 0,
+            "estimate": sum(r["net"] for r in rows if r["est"]),
+            "orders": {"settled": len(done), "estimated": len(waiting - done), "missing": len(sold - done - waiting)}}
+
+
+def whatnot_money(c, label):
+    r = c.execute("SELECT SUM(w.sales) s, SUM(w.earnings) e, SUM(w.minutes) m, SUM(w.viewers) v, MAX(w.peak) p, "
+                  "SUM(w.earnings IS NULL) waiting, COUNT(*) n FROM whatnot_show_stats w "
+                  "JOIN whatnot_shows x ON x.show_id=w.show_id WHERE x.label=?", (label,)).fetchone()
+    if not r or not r["n"]:
+        return None
+    out = {"source": "whatnot", "minutes": r["m"] or 0, "viewers": r["v"] or 0, "peak": r["p"] or 0, "left": None}
+    if not r["waiting"]:
+        out.update(left=r["e"], lines={"sales": r["s"], "other": r["e"] - r["s"]}, estimate=r["e"])
+    return out
+
+
+def product_cost(c, label, part_num):
+    """Cost of what was sold in the show (not cancelled; giveaways count, they cost money too).
+    A unit is `known` when its sticker is matched to a product that has a cost."""
+    binds, loose = {}, {}
+    for m in c.execute("SELECT sticker_sku,part,product_sku FROM show_product_map WHERE import_label=?", (label,)).fetchall():
+        s = (m["sticker_sku"] or "").strip()
+        binds[(s, m["part"])] = m["product_sku"]
+        if m["product_sku"]:
+            loose.setdefault(s, set()).add(m["product_sku"])
+    costs = {p["sku"]: p["avg_cost"] or 0 for p in c.execute(
+        "SELECT sku,avg_cost FROM products WHERE sku IN (SELECT product_sku FROM show_product_map WHERE import_label=?)", (label,)).fetchall()}
+    total = units = known = 0
+    for r in c.execute("SELECT i.sku,i.product_name,i.quantity FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id "
+                       "WHERE s.import_label=? AND COALESCE(i.cancelled,0)=0 AND COALESCE(s.status,'')<>'cancelled'", (label,)).fetchall():
+        s, q = (r["sku"] or "").strip(), r["quantity"] or 0
+        one = loose.get(s) or ()
+        p = binds.get((s, part_num(r["product_name"] or ""))) or (next(iter(one)) if len(one) == 1 else None)
+        units += q
+        if p and costs.get(p, 0) > 0:
+            known += q
+            total += q * costs[p]
+    return {"cents": int(round(total * 100)), "units": units, "known": known}
+
+
+def counts(c, label):
+    """Boxes of the show. Cancelled boxes and giveaway-only orders still marked as such are not work to do, so
+    they are left out of the percentages. Rounded down: 100% means every box."""
+    n = {r[0]: r[1] for r in c.execute("SELECT COALESCE(status,''),COUNT(*) FROM shipments WHERE import_label=? GROUP BY 1", (label,))}
+    todo = sum(n.values()) - n.get("cancelled", 0) - n.get("giveaway", 0)
+    packed = n.get("packed", 0) + n.get("shipped", 0)
+    picked = packed + n.get("picked", 0)
+    return {"boxes": todo, "picked": picked, "packed": packed,
+            "pct_picked": 100 * picked // todo if todo else None, "pct_packed": 100 * packed // todo if todo else None}
+
+
+def sold(c, label):
+    """What the system itself knows at once, before TikTok settles anything."""
+    r = c.execute("""SELECT SUM(CASE WHEN x=0 THEN rev ELSE 0 END) rev, SUM(CASE WHEN x=1 THEN rev ELSE 0 END) lost,
+                            COUNT(DISTINCT CASE WHEN x=0 AND rev>0 THEN oid END) orders, COUNT(DISTINCT CASE WHEN x=1 THEN oid END) gone
+        FROM (SELECT COALESCE(i.revenue,0) rev, COALESCE(NULLIF(i.order_id,''),i.shipment_id) oid,
+                     CASE WHEN COALESCE(i.cancelled,0)=1 OR s.status='cancelled' THEN 1 ELSE 0 END x
+              FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=?)""", (label,)).fetchone()
+    ship = c.execute("SELECT SUM(COALESCE(shipping_fee,0)) FROM shipments WHERE import_label=? AND COALESCE(status,'')<>'cancelled'", (label,)).fetchone()[0]
+    return {"cents": cents(r["rev"]), "orders": r["orders"], "cancelled_cents": cents(r["lost"]), "cancelled_orders": r["gone"],
+            "cust_ship": cents(ship)}
+
+
+PICK_ACTS = ("item_picked", "item_scanned", "item_photo", "item_skipped_nobarcode", "picked")
+
+
+def pick_time(c, label):
+    """Net picking time, all pickers added up: for each step of a pick, the time since the same person's
+    previous step, unless that gap is a break (same limit as packing). Steps on other shows and packing
+    are read too, so time spent on them is never counted here. An order somebody only looked at doesn't count."""
+    span = c.execute("""SELECT MIN(e.at),MAX(e.at) FROM order_events e JOIN shipments s ON s.shipment_id=e.shipment_id
+                        WHERE s.import_label=? AND e.action IN (%s)""" % ",".join("?" * len(PICK_ACTS)), (label,) + PICK_ACTS).fetchone()
+    if not span[0]:
+        return None
+    mine = {r[0] for r in c.execute("SELECT shipment_id FROM shipments WHERE import_label=?", (label,))}
+    lo = (datetime.fromisoformat(span[0]) - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    ev = c.execute("SELECT shipment_id sid,at,COALESCE(actor,'') who,action FROM order_events WHERE at BETWEEN ? AND ? AND action IN (%s) "
+                   "ORDER BY who,at,id" % ",".join("?" * (len(PICK_ACTS) + 3)),
+                   (lo, span[1]) + PICK_ACTS + ("opened", "pack_started", "packed")).fetchall()
+    worked = {(e["who"], e["sid"]) for e in ev if e["action"] in PICK_ACTS}
+    sec, people, boxes, prev = 0, set(), set(), None
+    for e in ev:
+        if e["action"] == "opened" and (e["who"], e["sid"]) not in worked:
+            continue
+        at = datetime.fromisoformat(e["at"])
+        if e["sid"] in mine and e["action"] not in ("pack_started", "packed"):
+            gap = (at - prev[1]).total_seconds() if prev and prev[0] == e["who"] else 0
+            sec += gap if gap <= pack_pace.BREAK_SEC else 0
+            people.add(e["who"])
+            if e["action"] in PICK_ACTS:
+                boxes.add(e["sid"])
+        prev = (e["who"], at)
+    return {"sec": round(sec), "boxes": len(boxes), "sec_per_box": round(sec / len(boxes)) if boxes else None, "pickers": len(people)}
+
+
+def pack_time(events, codes):
+    """Net packing time: the hours packers really spent on this show's boxes, all packers added up,
+    breaks left out. Same rule as the Packing Pace screen (see pack_pace.boxes)."""
+    ev = [e for e in events if e["trk"] in codes]
+    if not ev:
+        return None
+    n, sec = sum(e["box"] for e in ev), sum(e["sec"] for e in ev)
+    return {"sec": round(sec), "boxes": n, "sec_per_box": round(sec / n) if n else None,
+            "packers": len({e["worker"] for e in ev}), "days": len({e["at"].date() for e in ev}),
+            "first": min(e["at"] for e in ev), "last": max(e["at"] for e in ev)}
+
+
+def log_rows(rows, since):
+    lo = since.strftime("%Y-%m-%d")
+    return pack_pace.boxes(r for r in rows if (r.get("date") or "") >= lo and (r.get("date") or "")[:2] == "20")
+
+
+def live_window(times, sessions, rooms, whatnot_min=0):
+    """When the show was on air. Exact from TikTok's session list (same room id, or a session that covers
+    most of the sales); Whatnot gives the minutes; otherwise first to last sale, which is a little short."""
+    first, last = (min(times), max(times)) if times else (None, None)
+    hit = [s for s in sessions if s["id"] in rooms and s["end"] > s["start"]]
+    if not hit and times:
+        a, b = first.timestamp(), last.timestamp()
+        over = lambda s: min(b, s["end"]) - max(a, s["start"])
+        best = max((s for s in sessions if s["end"] > s["start"]), key=over, default=None)
+        if best and b > a and over(best) >= .6 * (b - a):
+            hit = [best]
+    if hit:
+        s, e = min(h["start"] for h in hit), max(h["end"] for h in hit)
+        return {"sec": sum(h["end"] - h["start"] for h in hit), "source": "tiktok", "ids": [h["id"] for h in hit],
+                "start": datetime.fromtimestamp(s), "end": datetime.fromtimestamp(e)}
+    if whatnot_min:
+        return {"sec": whatnot_min * 60, "source": "whatnot", "ids": [], "start": first, "end": last}
+    if times and last > first:
+        return {"sec": int((last - first).total_seconds()), "source": "sales", "ids": [], "start": first, "end": last}
+    return None
+
+
+def profit(money, cost):
+    """Left after the platform, less product cost. `exact` only when every unit has a cost and every
+    order has figures; while a cost is missing the real profit can only be lower (`at_most`)."""
+    if not money or money.get("left") is None or not cost["units"]:
+        return None
+    gap = cost["units"] - cost["known"]
+    return {"cents": money["left"] - cost["cents"], "missing_units": gap, "at_most": gap > 0,
+            "final": gap == 0 and not money.get("estimate") and not (money.get("orders") or {}).get("missing")}
+
+
+def build(c, label, log=(), sessions=(), part_num=lambda n: 0, parse_time=lambda s: None):
+    """Everything the admin section shows for one live, or None when there is no such show."""
+    ensure(c)
+    s = c.execute("SELECT MIN(imported_at) at, MAX(platform) platform, COUNT(*) n FROM shipments WHERE import_label=?", (label,)).fetchone()
+    if not s["n"]:
+        return None
+    times = [t for t in (parse_time(r[0]) for r in c.execute(
+        "SELECT DISTINCT i.created_time FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=? "
+        "AND COALESCE(i.created_time,'')<>''", (label,)).fetchall()) if t]
+    def ask(q):
+        try:
+            return c.execute(q, (label,)).fetchall()
+        except Exception:       # a company that never used that platform has no such table
+            return []
+    wn = whatnot_money(c, label) if ask("SELECT 1 FROM whatnot_shows WHERE label=? LIMIT 1") else None
+    money = tiktok_money(c, label) or (wn if wn and wn["left"] is not None else None)
+    live = live_window(times, sessions, {str(r[0]) for r in ask("SELECT room_id FROM tiktok_rooms WHERE label=?")}, (wn or {}).get("minutes", 0))
+    codes = {x for r in c.execute("SELECT tracking_code,shipment_id FROM shipments WHERE import_label=?", (label,)) for x in r if x}
+    since = min(times) if times else datetime.fromisoformat(str(s["at"])[:19])
+    pack = pack_time(log_rows(log, since - timedelta(days=1)), codes)
+    cost = product_cost(c, label, part_num)
+    boxes, sale = counts(c, label), sold(c, label)
+    after = None
+    if live and live["end"] and pack and boxes["boxes"] and boxes["packed"] == boxes["boxes"] and pack["last"] > live["end"]:
+        after = int((pack["last"] - live["end"]).total_seconds())
+    back = ask("SELECT COUNT(*) FROM return_cases WHERE import_label=? AND COALESCE(voided,0)=0")
+    d = {"show": label, "platform": s["platform"], "sold": sale, "boxes": boxes, "live": live, "pick": pick_time(c, label), "pack": pack,
+         "money": money, "cost": cost, "profit": profit(money, cost), "last_box_after": after, "returns": back[0][0] if back else 0}
+    for part, keys in ((live, ("start", "end")), (pack, ("first", "last"))):
+        for k in keys if part else ():
+            part[k] = part[k].isoformat(timespec="minutes") if part[k] else None
+    return d

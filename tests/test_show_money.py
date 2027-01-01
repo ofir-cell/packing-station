@@ -1,0 +1,409 @@
+"""One live: the arithmetic (show_money.py), what TikTok sends, who may see it, and the real page in a real Chrome."""
+import csv, json, os, shutil, sqlite3, subprocess, tempfile, threading, time, uuid
+from datetime import datetime, timedelta
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
+
+import pytest
+
+import show_money as M
+
+T0 = datetime(2026, 5, 4, 19, 0)
+TS = int(T0.timestamp())
+
+
+@pytest.fixture
+def db():
+    c = sqlite3.connect(":memory:"); c.row_factory = sqlite3.Row
+    c.executescript("""
+      CREATE TABLE shipments(shipment_id TEXT PRIMARY KEY, tracking_code, status, import_label, imported_at, platform, shipping_fee);
+      CREATE TABLE shipment_items(id INTEGER PRIMARY KEY, shipment_id, order_id, sku, product_name, quantity, revenue, cancelled, created_time);
+      CREATE TABLE products(sku, avg_cost); CREATE TABLE show_product_map(import_label, sticker_sku, part, product_sku);
+      CREATE TABLE order_events(id INTEGER PRIMARY KEY, shipment_id, at, actor, action);""")
+    M.ensure(c)
+    return c
+
+
+def _ship(c, sid, label="L1", status="pending", oid=None, rev=10, fee=0, qty=1, sku="1", cancelled=0, at=T0, platform="tiktok"):
+    c.execute("INSERT OR IGNORE INTO shipments(shipment_id,tracking_code,status,import_label,imported_at,platform,shipping_fee) VALUES(?,?,?,?,?,?,?)",
+              (sid, "TRK" + sid, status, label, "2026-05-04 23:00:00", platform, fee))
+    c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time) VALUES(?,?,?,?,?,?,?,?)",
+              (sid, oid or "O" + sid, sku, "Thing", qty, rev, cancelled, at.isoformat() if at else None))
+
+
+def _order(oid, sale=100, ship=-5, fee=-6, aff=-2, promo=-3, refund=0, net=None, est=False, cust=4, **k):
+    p = "est_" if est else ""
+    total = fee + aff + promo - 1       # one dollar of a fee whose name this code has never seen
+    d = {"type": "ORDER", "id": "T" + oid, "order_id": oid, "order_create_time": TS,
+         p + "revenue_amount": str(sale + refund), p + "shipping_cost_amount": str(ship), p + "fee_tax_amount": str(total),
+         p + "settlement_amount": str(sale + refund + ship + total if net is None else net),
+         "revenue_breakdown": {"refund_subtotal_before_discount_amount": str(refund)},
+         "shipping_cost_breakdown": {"customer_paid_shipping_fee_amount": str(cust)},
+         "fee_tax_breakdown": {"fee": {"referral_fee_amount": str(fee), "affiliate_commission_amount": str(aff),
+                                       "smart_promotion_fee_amount": str(promo), "brand_new_thing_amount": "-1"}, "tax": {}}}
+    d.update(k)
+    return d
+
+
+def _hold(oid, amount, rid=None, release=TS + 30 * M.DAY):
+    return {"type": "RESERVE", "associated_order_id": oid, "reserve_id": rid or "R" + oid, "reserve_amount": str(amount),
+            "reserve_status": "COLLECTED" if amount < 0 else "RELEASED", "estimated_release_time": release}
+
+
+class TikTok:
+    """Answers like the Finance API, two rows a page, and remembers what was asked."""
+    def __init__(self, statements, unsettled=()):
+        self.statements, self.unsettled, self.calls, self.fail = statements, list(unsettled), [], None
+
+    def __call__(self, path, params):
+        self.calls.append(path)
+        if self.fail and self.fail in path:
+            return {"code": 105005, "message": "no permission"}
+        if path == M.STATEMENTS:
+            return {"code": 0, "data": {"statements": [{k: v for k, v in s.items() if k != "tx"} for s in self.statements]}}
+        rows = self.unsettled if path == M.UNSETTLED else [s for s in self.statements if s["id"] in path][0]["tx"]
+        i = int(params.get("page_token") or 0)
+        d = {"transactions": rows[i:i + 2], "next_page_token": str(i + 2) if i + 2 < len(rows) else ""}
+        if path != M.UNSETTLED:
+            d["total_settlement_amount"] = str(sum(float(t.get("settlement_amount") or 0) for t in rows))
+        return {"code": 0, "data": d}
+
+
+def _st(sid, tx, status="PAID"):
+    return {"id": sid, "statement_time": TS + 5 * M.DAY, "payment_status": status, "tx": tx,
+            "settlement_amount": str(sum(float(t.get("settlement_amount") or 0) for t in tx))}
+
+
+def test_every_cent_lands_on_one_line():
+    r = M.parse(_order("1", refund=-20))
+    assert (r["sales"], r["refunds"], r["shipping"], r["cust_ship"]) == (10000, -2000, -500, 400)
+    assert (r["commission"], r["creators"], r["promos"], r["ads"], r["other"]) == (-600, -200, -300, 0, -100)
+    assert r["net"] == r["sales"] + r["refunds"] + r["shipping"] + sum(r[p] for p in M.PARTS) + r["adjust"]
+    adj = M.parse({"type": "CHARGE_BACK", "adjustment_order_id": "9", "adjustment_amount": "-7", "settlement_amount": "-7"})
+    assert adj["order_id"] == "9" and adj["net"] == adj["adjust"] == -700
+    assert M.parse(_hold("1", -12.5))["reserve"] == -1250 and M.parse(_hold("1", -12.5))["net"] == 0
+    assert [M._part(n) for n in ("gmv_max_ad_fee_amount", "affiliate_ads_commission_amount", "campaign_period_fee_sp_amount", "platform_commission_amount")] \
+        == ["ads", "ads", "promos", "commission"]
+
+
+def test_where_the_money_is_adds_up(db):
+    for i in "1234":
+        _ship(db, i, rev=100)
+    _ship(db, "x", label="L2", rev=100)
+    tt = TikTok([_st("S1", [_order("O1"), _hold("O1", -20), _order("Ox"), _hold("Ox", -50)]),
+                 _st("S2", [_order("O2"), _hold("O2", -10, release=TS + 40 * M.DAY)], "PROCESSING")],
+                [_order("O3", est=True), _order("O1", est=True)])       # O1 still listed as unsettled after it settled
+    M.sync(db, tt, "shop", TS + 6 * M.DAY)
+    m = M.tiktok_money(db, "L1")
+    assert m["left"] == 3 * 8300 and m["estimate"] == 8300
+    assert (m["paid"], m["onway"], m["reserve"]) == (6300, 7300, 3000)
+    assert m["paid"] + m["onway"] + m["reserve"] + m["estimate"] == m["left"]
+    assert m["orders"] == {"settled": 2, "estimated": 1, "missing": 1}
+    assert (m["reserve_from"], m["reserve_to"]) == (TS + 30 * M.DAY, TS + 40 * M.DAY)
+    assert M.tiktok_money(db, "nope") is None
+
+
+def test_a_released_hold_moves_to_the_bank_and_reloading_changes_nothing(db):
+    _ship(db, "1", rev=100)
+    tt = TikTok([_st("S1", [_order("O1"), _hold("O1", -20)])])
+    M.sync(db, tt, "shop", TS + 6 * M.DAY)
+    tt.statements.append(_st("S9", [_hold("O1", 20)]))
+    for _ in range(2):
+        M.sync(db, tt, "shop", TS + 36 * M.DAY)
+    m = M.tiktok_money(db, "L1")
+    assert (m["paid"], m["reserve"], m["reserve_to"]) == (8300, 0, 0)
+    assert sum("S1" in p for p in tt.calls) == 1                       # a loaded statement is not downloaded again
+    assert db.execute("SELECT SUM(off) FROM money_statements").fetchone()[0] == 0
+
+
+def test_a_payout_that_arrives_later(db):
+    _ship(db, "1", rev=100); tt = TikTok([_st("S1", [_order("O1")], "PROCESSING")])
+    M.sync(db, tt, "shop", TS); assert M.tiktok_money(db, "L1")["onway"] == 8300
+    tt.statements[0]["payment_status"] = "PAID"
+    M.sync(db, tt, "shop", TS); assert M.tiktok_money(db, "L1")["paid"] == 8300
+
+
+def test_a_refused_call_keeps_the_old_estimates(db):
+    _ship(db, "1", rev=100); tt = TikTok([], [_order("O1", est=True), _order("O2", est=True), _order("O3", est=True)])
+    M.sync(db, tt, "shop", TS); tt.fail = "unsettled"
+    with pytest.raises(M.Refused):
+        M.sync(db, tt, "shop", TS)
+    db.rollback()
+    assert M.tiktok_money(db, "L1")["estimate"] == 8300
+
+
+def test_profit_is_only_called_profit_when_every_unit_has_a_cost(db):
+    _ship(db, "1", rev=100, sku="7", qty=2); _ship(db, "2", rev=100, sku="8"); _ship(db, "3", sku="7", cancelled=1)
+    db.execute("INSERT INTO show_product_map VALUES('L1','7',3,'P7')"); db.execute("INSERT INTO products VALUES('P7',12.5)")
+    M.sync(db, TikTok([_st("S1", [_order("O1"), _order("O2")])]), "shop", TS)
+    part = lambda n: 0
+    cost = M.product_cost(db, "L1", part); assert cost == {"cents": 2500, "units": 3, "known": 2}
+    p = M.profit(M.tiktok_money(db, "L1"), cost)
+    assert p == {"cents": 16600 - 2500, "missing_units": 1, "at_most": True, "final": False}
+    db.execute("INSERT INTO show_product_map VALUES('L1','8',0,'P8')"); db.execute("INSERT INTO products VALUES('P8',1)")
+    p = M.profit(M.tiktok_money(db, "L1"), M.product_cost(db, "L1", part))
+    assert p["final"] and p["cents"] == 16600 - 2600
+
+
+def test_sold_cancelled_and_progress(db):
+    _ship(db, "1", status="packed", rev=100, fee=4); _ship(db, "2", status="shipped", rev=50); _ship(db, "3", status="picked", rev=10)
+    _ship(db, "4", rev=30); _ship(db, "5", status="cancelled", rev=70, fee=9, cancelled=1); _ship(db, "6", status="giveaway", rev=0)
+    s = M.sold(db, "L1")
+    assert (s["cents"], s["orders"], s["cancelled_cents"], s["cancelled_orders"], s["cust_ship"]) == (19000, 4, 7000, 1, 400)
+    assert M.counts(db, "L1") == {"boxes": 4, "picked": 3, "packed": 2, "pct_picked": 75, "pct_packed": 50}
+    assert M.counts(db, "nope")["pct_packed"] is None
+
+
+def _ev(c, who, sid, action, minute):
+    c.execute("INSERT INTO order_events(shipment_id,at,actor,action) VALUES(?,?,?,?)",
+              (sid, (datetime(2026, 5, 5, 14) + timedelta(minutes=minute)).strftime("%Y-%m-%d %H:%M:%S"), who, action))
+
+
+def test_net_picking_time(db):
+    for i in "123":
+        _ship(db, i)
+    _ship(db, "x", label="L2")
+    for m, sid, act in ((0, "1", "opened"), (2, "1", "item_scanned"), (3, "1", "picked"), (4, "2", "opened"), (6, "2", "picked"),
+                        (9, "x", "opened"), (10, "x", "picked"),             # 4 minutes on another show
+                        (12, "3", "pack_started"), (14, "3", "packed"),      # packing is not picking
+                        (60, "3", "opened"), (61, "3", "picked")):           # after a break
+        _ev(db, "Ann", sid, act, m)
+    _ev(db, "Bob", "1", "opened", 1); _ev(db, "Bob", "2", "opened", 2)       # only looked
+    p = M.pick_time(db, "L1")
+    assert p == {"sec": 7 * 60, "boxes": 3, "sec_per_box": 140, "pickers": 1}
+    assert M.pick_time(db, "L2")["sec"] == 4 * 60 and M.pick_time(db, "nope") is None
+
+
+def _log(worker, trk, at, dur=40):
+    return {"tracking_number": trk, "station": "S1", "date": at.strftime("%Y-%m-%d"), "time": at.strftime("%H:%M:%S"),
+            "duration_seconds": str(dur), "video_file": "", "photo_file": "", "worker": worker}
+
+
+def test_net_packing_time_adds_up_packers_and_days():
+    d = datetime(2026, 5, 5, 9)
+    rows = [_log("Ann", "TRK1", d), _log("Ann", "other", d + timedelta(minutes=2)), _log("Ann", "TRK2", d + timedelta(minutes=5)),
+            _log("Bob", "TRK3", d), _log("Bob", "TRK4", d + timedelta(hours=3)), _log("Ann", "TRK5", d + timedelta(days=1))]
+    p = M.pack_time(M.log_rows([dict.fromkeys(rows[0], "date")] + rows, d), {"TRK1", "TRK2", "TRK3", "TRK4", "TRK5"})
+    assert p["sec"] == 40 + 180 + 40 + 40 + 40 and (p["boxes"], p["packers"], p["days"]) == (5, 2, 2)
+    assert M.pack_time(M.log_rows(rows, d), {"zzz"}) is None
+
+
+def test_live_length_prefers_tiktok_then_whatnot_then_sales():
+    sales = [T0 + timedelta(minutes=m) for m in (10, 60, 170)]
+    s = lambda i, a, b: {"id": i, "start": TS + a * 60, "end": TS + b * 60}
+    assert M.live_window(sales, [s("7", 0, 180), s("8", 300, 400)], {"8"})["sec"] == 100 * 60        # the same room wins
+    w = M.live_window(sales, [s("7", 0, 180)], set()); assert (w["sec"], w["source"]) == (10800, "tiktok")
+    w = M.live_window(sales, [s("7", 150, 400)], set(), 190); assert (w["sec"], w["source"]) == (190 * 60, "whatnot")
+    w = M.live_window(sales, [], set()); assert (w["sec"], w["source"]) == (160 * 60, "sales")
+    assert M.live_window([], [], set()) is None
+
+
+def test_whatnot_show(db):
+    db.execute("CREATE TABLE whatnot_shows(show_id,label)"); db.execute("INSERT INTO whatnot_shows VALUES('w','L1')")
+    _ship(db, "1", rev=100, platform="whatnot")
+    wait = {"sales": {"amount": "100.00"}, "calculation_status": "PENDING", "estimated_earnings": None, "stream_minutes": 90}
+    M.store_whatnot(db, "w", wait, TS); assert M.build(db, "L1")["money"] is None
+    M.store_whatnot(db, "w", dict(wait, calculation_status="GENERATED", estimated_earnings={"amount": "70.50"}), TS)
+    d = M.build(db, "L1")
+    assert d["money"]["left"] == 7050 and d["money"]["lines"]["other"] == -2950 and d["live"]["sec"] == 5400
+    assert M.build(db, "nope") is None
+
+
+# ── the server ──
+
+PANEL = b'id="lm"'
+
+
+def _as(client, appmod, role, extra=(), org=None):
+    org = org or appmod.DEFAULT_ORG
+    with appmod.update_json(appmod.USERS_FILE) as users:      # the server re-reads the role on every request
+        users["sm-" + role] = {"password": "x", "role": role, "name": "U " + role, "extra_roles": list(extra), "org": org}
+    with client.session_transaction() as s:
+        s.clear(); s.update(user="sm-" + role, name="U " + role, role=role, roles=[role, *extra], org=org)
+    client.set_cookie("csrf_token", "tok")
+    return client
+
+
+def _real(c, label, n=3, **k):
+    """A show in the real tables."""
+    for i in range(n):
+        sid = label + str(i)
+        c.execute("INSERT INTO shipments(shipment_id,tracking_code,status,import_label,platform,shipping_fee) VALUES(?,?,?,?,?,?)",
+                  (sid, "TRK" + sid, k.get("status", "pending"), label, k.get("platform", "tiktok"), 4))
+        c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time) VALUES(?,?,?,?,?,?,0,?)",
+                  (sid, "O" + sid, "1", "Thing", 1, 100, (T0 + timedelta(minutes=30 * i)).isoformat()))
+
+
+@pytest.fixture
+def show(sdb):
+    label = "SM" + uuid.uuid4().hex[:8]; c = sdb(); _real(c, label); c.commit(); c.close()
+    return label
+
+
+@pytest.mark.parametrize("role", ["manager", "cs", "host", "worker", "picker", "assistant"])
+def test_only_admin_gets_the_money(appmod, client, show, role, monkeypatch):
+    c = _as(client, appmod, role)
+    for grant in (False, True):
+        if grant: monkeypatch.setattr(appmod, "_page_granted", lambda *a, **k: True)
+        r = c.get("/api/show-money?show=" + show)
+        assert r.status_code == 403 and b"sold" not in r.data
+        page = c.get("/admin/shipments?show=" + show)
+        assert PANEL not in page.data and b"show-money" not in page.data
+        if role in ("manager", "cs"): assert page.status_code == 200 and b'id="listWrap"' in page.data
+    assert not [p for p in appmod.PAGES if "show-money" in p[1]]
+
+
+def test_signed_out(client, show):
+    assert client.get("/api/show-money?show=" + show).status_code in (301, 302, 401)
+
+
+def test_admin_opens_one_live(admin, show):
+    assert PANEL not in admin.get("/admin/shipments").data                       # no live chosen: the page is as before
+    page = admin.get("/admin/shipments?show=" + show).data
+    assert PANEL in page and page.index(PANEL) < page.index(b'id="stats"') < page.index(b'id="listWrap"')
+    d = admin.get("/api/show-money?show=" + show).get_json()
+    assert d["sold"]["cents"] == 30000 and d["sold"]["cust_ship"] == 1200 and d["live"]["sec"] == 3600 and d["money"] is None
+    assert "No TikTok shop" in d["notice"] or "permission" in d["notice"]
+    assert admin.get("/api/show-money?show=nope-" + show).status_code == 404
+    assert admin.get("/api/show-money").status_code == 400
+
+
+def test_another_company_sees_nothing(appmod, client, show):
+    org = "sm" + uuid.uuid4().hex[:8]; os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
+    c = _as(client, appmod, "admin", org=org)
+    assert c.get("/api/show-money?show=" + show).status_code == 404
+
+
+def _shop(appmod, org, scopes):
+    c = appmod.pdb()
+    c.execute("INSERT OR REPLACE INTO tiktok_shops(org_id,shop_id,shop_cipher,access_token,access_expire_at,granted_scopes,active) VALUES(?,?,?,?,?,?,1)",
+              (org, "sh-" + org, "cipher", "tok", int(time.time()) + 90000, scopes)); c.commit(); c.close()
+
+
+def test_sync_asks_tiktok_only_with_permission_and_only_reads(appmod, monkeypatch):
+    org = "sm" + uuid.uuid4().hex[:8]; os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
+    c = appmod.sdb(org); _real(c, "Live A"); c.commit(); c.close()
+    tt = TikTok([_st("S" + org, [_order("OLive A0"), _hold("OLive A0", -20)])], [_order("OLive A1", est=True)]); seen = []
+    def fake(method, url, params=None, signed=False, access_token=None, **k):
+        seen.append((method, params.get("shop_cipher"), signed)); path = url[len(appmod.TIKTOK_API_BASE):]
+        if "shop_lives" in path:
+            return {"code": 0, "data": {"live_stream_sessions": [{"id": "77", "title": "May", "start_time": str(TS - 600), "end_time": str(TS + 7200)}]}}
+        return tt(path, params)
+    monkeypatch.setattr(appmod, "_tt_request", fake)
+    _shop(appmod, org, "seller.order.info"); appmod._money_sync_org(org); assert not seen
+    _shop(appmod, org, "seller.finance.info,data.shop_analytics.public.read"); appmod._money_sync_org(org)
+    assert seen and all(s == ("GET", "cipher", True) for s in seen)
+    assert [s["id"] for s in appmod._tt_load_sessions(org)] == ["77"]           # TikTok's own field name for the list of lives
+    c = appmod.sdb(org); m = M.build(c, "Live A", sessions=appmod._tt_load_sessions(org), parse_time=appmod._parse_sale_dt)
+    assert m["money"]["left"] == 16600 and m["live"]["sec"] == 7800 and M.state(c)["error"] == ""
+    c.execute("UPDATE shipments SET import_label='New name'"); c.commit()       # renaming a show keeps its money
+    assert M.tiktok_money(c, "New name")["left"] == 16600; c.close()
+    tt.fail = "statements"; appmod._money_sync_org(org)
+    c = appmod.sdb(org); assert "105005" in M.state(c)["error"]; c.close()
+    c = appmod.pdb(); c.execute("DELETE FROM tiktok_shops WHERE org_id=?", (org,)); c.commit(); c.close()
+
+
+# ── the real page in a real Chrome (GitHub's runners have it) ──
+CHROME = shutil.which("google-chrome") or shutil.which("google-chrome-stable")
+SHOT = os.environ.get("SHOW_SHOT_DIR")      # set it to also save pictures of the page
+
+DRIVER = """<script>(async function(){
+  var out={},t=Date.now(),wait=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
+  while(!(document.querySelector('.lm .g')&&document.querySelector('#listWrap tr.row'))&&Date.now()-t<15000)await wait(50);
+  out.text=(document.getElementById('lmOut')||{}).innerText;out.rows=document.querySelectorAll('#listWrap tr.row').length;
+  out.wide=document.documentElement.scrollWidth-innerWidth;
+  out.cut=[].filter.call(document.querySelectorAll('.lm .b,.lm .r,.lm .v'),function(e){return e.scrollWidth>e.clientWidth+1}).map(function(e){return e.innerText});
+  await fetch('/__result',{method:'POST',body:JSON.stringify(out)});
+})()</script>"""
+
+
+class _Quiet(WSGIRequestHandler):
+    def log_message(self, *a): pass
+
+
+def _serve(A, org, url, result):
+    def app(env, start):
+        if env["PATH_INFO"] == "/__go":
+            u = dict(user="sm-chrome", name="Admin", role="admin", roles=["admin"], org=org)
+            cookie = A.app.session_interface.get_signing_serializer(A.app).dumps(u)
+            start("302 Found", [("Location", url + "&" + env.get("QUERY_STRING", "")), ("Set-Cookie", "%s=%s; Path=/" % (A.app.config["SESSION_COOKIE_NAME"], cookie))])
+            return [b""]
+        if env["PATH_INFO"] == "/__result":
+            result.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"])))); start("200 OK", []); return [b""]
+        if "drive=1" not in env.get("QUERY_STRING", ""): return A.app(env, start)
+        head = {}
+        body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", DRIVER.encode() + b"</body>", 1)
+        start(head["s"], [(k, v) for k, v in head["h"] if k.lower() != "content-length"] + [("Content-Length", str(len(body)))])
+        return [body]
+    srv = WSGIServer(("127.0.0.1", 0), _Quiet); srv.set_app(app)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _chrome(url, size, *extra, until=None):
+    prof = tempfile.mkdtemp(prefix="chr-")
+    p = subprocess.Popen([CHROME, "--headless=new", "--no-sandbox", "--no-first-run", "--disable-gpu", "--hide-scrollbars",
+                          "--window-size=%d,%d" % size, "--user-data-dir=" + prof, *extra, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        t1 = time.time()
+        while time.time() - t1 < 60 and not (until() if until else p.poll() is not None): time.sleep(.1)
+    finally:
+        p.terminate(); p.wait(15); shutil.rmtree(prof, ignore_errors=True)
+
+
+LIVE = "Sample live · May 04"
+
+
+@pytest.fixture
+def company(appmod):
+    """A company of its own with one made-up live, so other tests' data is not on the screen."""
+    org = "sm" + uuid.uuid4().hex[:8]
+    with appmod.update_json(appmod.USERS_FILE) as users:
+        users["sm-chrome"] = {"password": "x", "role": "admin", "name": "Admin", "org": org}
+    os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
+    c = appmod.sdb(org); log, paid, way, uns = [], [], [], []
+    for i in range(240):
+        sid, oid = "PKG%04d" % i, "ORD%04d" % i; gone = i % 24 == 23; rev = 18 + i * 7 % 35
+        st = "cancelled" if gone else "packed" if i < 196 else "picked" if i < 220 else "pending"
+        c.execute("INSERT INTO shipments(shipment_id,tracking_code,status,import_label,platform,shipping_fee,buyer_name) VALUES(?,?,?,?,?,?,?)",
+                  (sid, "TRK" + sid, st, LIVE, "tiktok", 3.99, "Sample buyer %d" % i))
+        c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time) VALUES(?,?,?,?,1,?,?,?)",
+                  (sid, oid, str(i % 12), "Sample product", rev, int(gone), (T0 + timedelta(seconds=55 * i)).isoformat()))
+        if gone: continue
+        o = _order(oid, sale=rev, ship=-4.6, fee=round(-.06 * rev, 2), aff=0, promo=round(-.04 * rev, 2), est=i >= 150)
+        (paid if i < 90 else way if i < 150 else uns).append(o)
+        if i < 150: (paid if i < 90 else way).append(_hold(oid, round(-.1 * rev, 2), release=TS + (34 + i // 60) * M.DAY))
+        at = datetime(2026, 5, 5, 14) + timedelta(seconds=75 * (i // 2))
+        if st in ("packed", "picked"):
+            for k, act in ((0, "opened"), (50, "item_scanned"), (65, "picked")):
+                c.execute("INSERT INTO order_events(shipment_id,at,actor,action) VALUES(?,?,?,?)",
+                          (sid, (at + timedelta(seconds=k)).strftime("%Y-%m-%d %H:%M:%S"), "Picker %d" % (i % 2), act))
+        if st == "packed": log.append(_log("Packer %d" % (i % 3), "TRK" + sid, datetime(2026, 5, 5, 11) + timedelta(seconds=95 * (i // 3))))
+    for s in range(12):
+        c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,0,?)", (LIVE, str(s), "P%d" % s))
+        c.execute("INSERT INTO products(sku,name,avg_cost) VALUES(?,?,?)", ("P%d" % s, "Sample", 0 if s == 11 else 6 + s / 2))
+    M.ensure(c); M.sync(c, TikTok([_st("A" + org, paid), _st("B" + org, way, "PROCESSING")], uns), "shop", TS + 6 * M.DAY)
+    c.commit(); c.close()
+    with open(appmod.log_file(org), "a", newline="") as f: csv.DictWriter(f, fieldnames=appmod.LOG_FIELDS).writerows(log)
+    appmod._tt_store_session(org, {"id": "1", "title": "x", "start_time": TS - 300, "end_time": TS + 13500})
+    yield org
+    with appmod.update_json(appmod.USERS_FILE) as users: users.pop("sm-chrome", None)
+
+
+@pytest.mark.skipif(not CHROME, reason="needs Google Chrome")
+@pytest.mark.parametrize("size", [(1366, 1150), (500, 2300)])
+def test_the_page_in_a_browser(appmod, company, size):
+    from urllib.parse import quote
+    res = []; srv = _serve(appmod, company, "/admin/shipments?show=" + quote(LIVE), res)
+    try:
+        _chrome("http://localhost:%d/__go?drive=1" % srv.server_port, size, until=lambda: res)
+        if SHOT:
+            _chrome("http://localhost:%d/__go?pic=1" % srv.server_port, size, "--virtual-time-budget=8000",
+                    "--screenshot=" + os.path.join(SHOT, "show-%d.png" % size[0]))
+    finally: srv.shutdown()
+    assert res, "the page never answered"
+    r = res[0]; t = r["text"]
+    order = ["Sold", "Commissions and fees", "Shipping", "Customers paid", "We paid", "Cancellations", "Picked", "Packed",
+             "Live length", "Net working time", "In TikTok\u2019s reserve", "What is left", "Where that money is"]
+    at = [t.find(x) for x in order]; assert -1 not in at and at == sorted(at), (order, at, t)
+    assert "3 h 50 min" in t and "Profit, at most" in t and r["rows"] == 240
+    assert r["wide"] <= 0 and not r["cut"], r
