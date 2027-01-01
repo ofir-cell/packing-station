@@ -678,6 +678,6 @@ $('iImport').addEventListener('click',function(){
     $('iFile').value='';$('iMsg').textContent='';$('iResult').textContent='';load(true);
   }).catch(function(){$('iImport').disabled=false;toast('Network error',true);});
 });
-load(true);
+load(true);if(ISADMIN&&location.hash==='#invoices')openInvoices();
 </script>
 </body></html>'''

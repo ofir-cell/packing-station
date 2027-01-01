@@ -226,7 +226,7 @@ def _serve(A, org, result):
         if env["PATH_INFO"] == "/__go":
             u = dict(user="iv-admin", name="Ofir", role="admin", roles=["admin"], org=org)
             cookie = A.app.session_interface.get_signing_serializer(A.app).dumps(u)
-            start("302 Found", [("Location", "/admin/inventory2?" + env.get("QUERY_STRING", "")),
+            start("302 Found", [("Location", "/admin/inventory2?" + env.get("QUERY_STRING", "") + ("#invoices" if "inv=1" in env.get("QUERY_STRING", "") else "")),
                                 ("Set-Cookie", "%s=%s; Path=/" % (A.app.config["SESSION_COOKIE_NAME"], cookie))])
             return [b""]
         if env["PATH_INFO"] == "/__result":
@@ -263,6 +263,7 @@ def own_company(appmod):
     p.execute("INSERT INTO organizations(org_id,company_name,plan,active,internal) VALUES(?,?,'pro',1,1)", (org, "Sample Beauty"))
     p.commit(); p.close()
     os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
+    c = appmod.sdb(org); c.execute("INSERT INTO settings(key,value) VALUES('stock_model','packtime_v3')"); c.commit(); c.close()    # not a first boot
     yield org, lambda: appmod.sdb(org)
     with appmod.update_json(appmod.USERS_FILE) as users: users.pop("iv-admin", None)
     p = appmod.pdb(); p.execute("DELETE FROM organizations WHERE org_id=?", (org,)); p.commit(); p.close()
@@ -309,12 +310,18 @@ def test_take_pictures(appmod, own_company):
                 if i % 9 == 0: cost = 0
                 if i % 11 == 0: oh = -rnd.randint(2, 30)
                 _add(c, "1%05d" % i, oh, cost, round((cost or 9) * 2.1), round((cost or 9) * 3.4), cat if i % 13 else "",
-                     nm, "8%011d" % (i * 7919) if i % 40 else "800000000001", sh)
+                     nm, ("SUP-%d" % i if i % 23 == 0 else "8%011d" % (i * 7919)) if i % 40 else "800000000001", sh)
+                out = rnd.randint(20, 160); fixed = rnd.choice([0, 0, 0, -2, 3])
+                day = "2026-12-%02d 15:%02d:%02d" % (2 + i // 12, 10 + i // 12, (i % 12) // 4)
+                _moves(c, ("1%05d" % i, max(oh, 0) + out - fixed - (rnd.randint(2, 9) if oh < 0 else 0), "PDF PO import", cost, None, day, "Dana"),
+                       ("1%05d" % i, -out, "sale picked (Sample show)"), *([("1%05d" % i, fixed, "manual adjustment")] if fixed else []))
+    c.execute("INSERT INTO purchase_orders(id,status,supplier,created_at) VALUES(1,'awaiting_approval','Sample Supplier','2026-12-27 19:51:56')")
+    c.execute("INSERT INTO po_items(po_id,sku,qty_ordered) VALUES(1,'100001',144)")
     c.commit(); c.close()
     srv = _serve(appmod, org, [])
     try:
-        for name, size in (("desktop", (1366, 1180)), ("phone", (500, 1500))):
-            _chrome("http://localhost:%d/__go" % srv.server_port, size, "--virtual-time-budget=6000",
+        for name, size, q in (("desktop", (1366, 1180), ""), ("phone", (500, 1700), ""), ("invoices", (1366, 760), "inv=1")):
+            _chrome("http://localhost:%d/__go?%s" % (srv.server_port, q), size, "--virtual-time-budget=6000",
                     "--screenshot=" + os.path.join(SHOT, name + ".png"))
             assert os.path.exists(os.path.join(SHOT, name + ".png"))
     finally: srv.shutdown()
