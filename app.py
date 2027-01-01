@@ -21434,12 +21434,14 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
         w=sku_map.get(sku)
         _key=((sku or "").strip(),(r["product_name"] or "").strip()); p=prev.get(_key)
         item_cancel = 1 if (is_cancelled or r.get("cancelled_units",0)>=qty) else 0
+        # The line keeps its id: a picker may have it open, and its stock history hangs on it.
+        keep_id=p["id"] if p and not c.execute("SELECT 1 FROM shipment_items WHERE id=?",(p["id"],)).fetchone() else None
         new=c.execute("""INSERT INTO shipment_items
-                     (shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
+                     (id, shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
                       created_time, buyer_state, buyer_city, cancelled, cancel_reason,
                       picked, picked_at, depleted_qty, depleted_sku)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                  (ship_id, oid, sku, r["product_name"], qty, w, r.get("revenue",0) or 0,
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  (keep_id, ship_id, oid, sku, r["product_name"], qty, w, r.get("revenue",0) or 0,
                    created_iso, state or None, city or None, item_cancel,
                    (order.get("cancel_reason") if item_cancel else None),
                    (p["picked"] if p else 0), (p["picked_at"] if p else None),
@@ -22364,7 +22366,6 @@ def _tt_pull_core(org, days=30, room_id=None, open_new=True):
     for o in orders:
         oid=str(o.get("id") or "")
         if not oid: continue
-        o.setdefault("shop_id",str(shop_id))   # two shops can be live at the same time
         agg={}
         for li in (o.get("line_items") or []):
             key=(li.get("seller_sku") or "", str(li.get("sku_id") or ""), li.get("product_name") or "")

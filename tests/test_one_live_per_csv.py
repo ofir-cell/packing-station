@@ -460,7 +460,8 @@ def test_the_canceled_file_finds_its_live_by_itself(appmod, shop, up):
 
 def test_a_cancellations_show_from_before_joins_its_live(appmod, shop, up):
     orders, dead = _real_live(appmod, shop); c = appmod.sdb(appmod.DEFAULT_ORG)
-    for t in ("shipments", "shipment_items"): c.execute("DELETE FROM %s WHERE shipment_id LIKE ?" % t, ("%" + shop.t,))
+    for t, k in (("shipments", "shipment_id"), ("shipment_items", "shipment_id"), ("tiktok_seen", "order_id"), ("tiktok_rooms", "room_id")):
+        c.execute("DELETE FROM %s WHERE %s LIKE ?" % (t, k), ("%" + shop.t,))
     c.commit(); c.close()                                                                # no API at all
     assert up(dead, label="Old cancellations " + shop.t, kind="tiktok_cancel")["label"] == "Old cancellations " + shop.t
     assert up([orders, dead])["ok"]; _one_live(appmod, shop)
