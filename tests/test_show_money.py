@@ -133,6 +133,23 @@ def test_a_refused_call_keeps_the_old_estimates(db):
     assert M.tiktok_money(db, "L1")["estimate"] == 8300
 
 
+def test_one_error_at_tiktok_does_not_stop_the_whole_load(db, monkeypatch):
+    waits = []; monkeypatch.setattr(M.time, "sleep", waits.append)
+    _ship(db, "1", rev=100); _ship(db, "2", rev=100); _ship(db, "3", rev=100)
+    tt = TikTok([_st("S1", [_order("O1"), _order("O2"), _order("O3")])]); bad = []
+    def get(path, params):
+        if "S1" in path and params.get("page_token") and len(bad) < 2:
+            bad.append(path); return {"code": 2000012809, "message": "RPCError"}
+        return tt(path, params)
+    M.sync(db, get, "shop", TS)
+    assert waits == [2, 5] and M.tiktok_money(db, "L1")["left"] == 3 * 8300      # and no page is counted twice
+    waits.clear(); tt.fail = "unsettled"                                       # no permission: asking again is no use
+    with pytest.raises(M.Refused): M.sync(db, tt, "shop", TS)
+    assert not waits
+    with pytest.raises(M.Refused): M.sync(db, lambda *a: {"code": 5, "message": "down"}, "shop", TS)
+    assert waits == list(M.AGAIN)
+
+
 def test_the_money_of_one_live_alone(db):
     _ship(db, "1", rev=100); _ship(db, "2", rev=100); _ship(db, "x", label="L2", rev=100, at=T0 - timedelta(days=5))
     old = _order("Ox", est=True, order_create_time=TS - 5 * M.DAY)
@@ -499,7 +516,7 @@ def test_sync_asks_tiktok_only_with_permission_and_only_reads(appmod, monkeypatc
     assert appmod._money_sync_org(org) is False and not seen
     appmod._tt_set_paused(org, False); monkeypatch.undo(); monkeypatch.setattr(appmod, "_tt_request", fake)
     assert rows() == before                                                     # no show was created, renamed or changed
-    tt.fail = "statements"; appmod._money_sync_org(org)
+    tt.fail = "statements"; assert appmod._money_sync_org(org) is None
     c = appmod.sdb(org); assert "105005" in M.state(c)["error"]; c.close()
     c = appmod.pdb(); c.execute("DELETE FROM tiktok_shops WHERE org_id=?", (org,)); c.commit(); c.close()
 
