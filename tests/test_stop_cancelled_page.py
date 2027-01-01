@@ -28,7 +28,7 @@ DRIVER = """<script>(async function(){
 @pytest.mark.skipif(not B.CHROME, reason="needs Google Chrome")
 @pytest.mark.parametrize("path,size", [("/__go?drive=1", (1366, 1150)), ("/__phone", (600, 2100))])
 def test_the_card_works_from_count_to_put_back(appmod, shop, load, monkeypatch, path, size):
-    A = appmod; _real_live(A, shop); assert load()["ok"]; c = A.sdb(A.DEFAULT_ORG); A.follow.ensure(c); c.execute("DELETE FROM follow_log"); c.execute("DELETE FROM follow_wait"); c.commit(); c.close()
+    A = appmod; A._tt_follow_switch(A.DEFAULT_ORG, False); _real_live(A, shop); assert load()["ok"]; c = A.sdb(A.DEFAULT_ORG); A.follow.ensure(c); c.execute("DELETE FROM follow_log"); c.execute("DELETE FROM follow_wait"); c.commit(); c.close()
     for o in ("a1", "b"): shop.orders[o + shop.t]["status"] = "CANCELLED"
     before = _where(A, shop); monkeypatch.setattr(B, "DRIVER", DRIVER.replace("__ID__", "b" + shop.t).replace("__ID2__", "a1" + shop.t))
     with A.update_json(A.USERS_FILE) as users: users["sm-chrome"] = {"password": "x", "role": "admin", "name": "Admin", "org": A.DEFAULT_ORG}
