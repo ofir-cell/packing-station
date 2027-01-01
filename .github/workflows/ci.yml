@@ -33,17 +33,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest pytest-timeout
 
-      - name: Tests
-        env:
-          SHOW_SHOT_DIR: ${{ runner.temp }}
-        run: python -m pytest -q --timeout=600 tests
+      - name: This screen (temporary)
+        run: python -m pytest -q -rP --timeout=300 tests/test_show_money.py
 
-      - name: Pictures (temporary)
+      - name: Tests
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: show-pictures
-          path: ${{ runner.temp }}/*.png
+        run: python -m pytest -q --timeout=600 tests
 
       - name: Inline JS syntax check
         run: python check_js.py
