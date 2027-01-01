@@ -157,9 +157,3 @@ def test_paused_or_off_asks_nothing(appmod, shop, load, follow, monkeypatch):
     A = appmod; _loaded(A, shop, load); shop.orders["b" + shop.t]["status"] = "CANCELLED"
     monkeypatch.setattr(A, "_tt_is_paused", lambda org: True); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0
     monkeypatch.setattr(A, "_tt_is_paused", lambda org: False); A._tt_follow_switch(A.DEFAULT_ORG, False); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0
-
-
-def test_customer_service_can_load_but_sees_no_money(appmod, shop, load, client):
-    _real_live(appmod, shop); _as(appmod, client, "cs"); d = load(); assert d["ok"] and "sales" not in d and d["orders"] == 7
-    assert client.post("/api/tiktok/follow", json={"on": True}, headers={"X-CSRF-Token": "tok"}).status_code == 403
-    _as(appmod, client, "picker"); assert client.post("/api/tiktok/pull-live", json={"room_id": "x"}, headers={"X-CSRF-Token": "tok"}).status_code == 403

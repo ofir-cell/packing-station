@@ -22882,7 +22882,7 @@ def api_tiktok_pull():
     return jsonify(_tt_pull_core(org, days, False))   # nothing opens: a live opens with its CSV
 
 @app.route("/api/tiktok/pull-live", methods=["POST"])
-@req_role("admin","cs")
+@_admin_role_only
 def api_tiktok_pull_live():
     """Load one live (see _tt_load_live). room_id is any one of its parts; first and last say where to look."""
     org=current_org() or DEFAULT_ORG
@@ -22892,12 +22892,10 @@ def api_tiktok_pull_live():
     def num(k,dflt):
         try: return int(d.get(k) or dflt)
         except (TypeError,ValueError): return dflt
-    got=_tt_load_live(org, room_id, num("first",0), num("last",0), (d.get("custom_name") or "").strip()[:80], session.get("name","") or "", num("days",45))
-    if "admin" not in session_roles(): got.pop("sales",None)      # money is for the admin
-    return jsonify(got)
+    return jsonify(_tt_load_live(org, room_id, num("first",0), num("last",0), (d.get("custom_name") or "").strip()[:80], session.get("name","") or "", num("days",45)))
 
 @app.route("/api/tiktok/load-money", methods=["POST"])
-@req_role("admin","cs")
+@_admin_role_only
 def api_tiktok_load_money():
     """The last step of the same press on Load: fees, shipping cost, payouts and the reserve of this live."""
     label=((request.get_json(silent=True) or {}).get("show") or "").strip()
@@ -22933,7 +22931,7 @@ def _tt_scan_rooms(org, days=7, page="", since=0, have=()):
     return {"ok":True,"shop":row["shop_name"] or row["shop_id"],"lives":out,"rooms":rooms,"page":page,"since":since,"window_days":days}
 
 @app.route("/api/tiktok/rooms", methods=["GET","POST"])
-@req_role("admin","cs")
+@_admin_role_only
 def api_tiktok_rooms():
     """List recent lives for the "Choose a live" screen (read-only; no warehouse changes)."""
     org=current_org() or DEFAULT_ORG; d=request.get_json(silent=True) or {}
@@ -24601,7 +24599,7 @@ document.getElementById('dvRefresh').onclick=function(){var b=this;b.disabled=tr
                 .replace("var IS_STAGING=false","var IS_STAGING="+("true" if IS_STAGING else "false")))
 
 @app.route("/tiktok/lives")
-@req_role("admin","cs")
+@_admin_role_only
 def tiktok_lives_page():
     """Selection-only TikTok screen for customer service: list recent LIVE sessions, pick one,
     pull just that live's orders into the warehouse, and (optionally) give the live a name.
@@ -24666,7 +24664,7 @@ function pull(row){
   post('/api/tiktok/pull-live',{room_id:row.getAttribute('data-room'),first:+row.getAttribute('data-first'),last:+row.getAttribute('data-last'),custom_name:row.querySelector('.rn').value.trim()}).then(function(d){
     lock(false);
     if(!d.ok){say('<b>⚠️ Not loaded</b><br>'+esc(d.error||'Failed')+((d.numbers||[]).length?'<div class="meta">'+d.numbers.map(esc).join(', ')+'</div>':''),true);return;}
-    say('<b>✓ '+esc(d.show)+' is ready</b><br>'+d.orders+' orders in '+d.boxes+' boxes · '+(d.sales===undefined?'':money(d.sales)+' · ')+d.cancelled+' cancelled · '+d.labels+' boxes with a label'+
+    say('<b>✓ '+esc(d.show)+' is ready</b><br>'+d.orders+' orders in '+d.boxes+' boxes · '+money(d.sales)+' · '+d.cancelled+' cancelled · '+d.labels+' boxes with a label'+
       '<div class="meta" style="margin-top:6px">'+d.parts.map(function(p){return (p.missing||p.twice.length?'':'✓ ')+esc(p.part)+': '+p.orders+' sold, '+p.cancelled+' cancelled, items 1 to '+p.top+(p.missing||p.twice.length?'':', none missing');}).join('<br>')+
       '<br>'+(d['new']?d['new']+' new order(s)':'No new orders')+(d.updated?' · '+d.updated+' were here already and are up to date':'')+(d.combined?' · '+d.combined+' boxes hold more than one order':'')+'</div>'+
       d.notes.map(function(n){return '<div style="margin-top:8px">'+esc(n.text)+'.'+(n.rows.length?'<div class="meta" style="max-height:90px;overflow:auto">'+n.rows.map(esc).join(', ')+'</div>':'')+'</div>';}).join('')+
