@@ -20,7 +20,7 @@ HEAD = ["Order ID", "Order Status", "Cancel Reason", "Package ID", "Tracking ID"
 class Shop:
     """A seller's TikTok: orders by id, served by the order search and the order detail calls."""
     def __init__(self, A, monkeypatch):
-        self.A, self.t, self.orders, self.since, self.fail = A, uuid.uuid4().hex[:6], {}, [], False
+        self.A, self.t, self.orders, self.since, self.asked, self.fail = A, uuid.uuid4().hex[:6], {}, [], [], False
         self.id = "SHOP-" + self.t
         self.start = int(time.time()) - 3 * 3600
         c = A.pdb(); self.others = [r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE active=1")]
@@ -36,12 +36,12 @@ class Shop:
 
     def request(self, method, url, params=None, body=None, **kw):
         if url.endswith("/orders/search"):
-            self.since.append((body or {}).get("update_time_ge"))
+            b = body or {}; self.since.append(b.get("update_time_ge")); self.asked.append(b)
             if self.fail: return {"code": 1, "message": "down"}
-            rows = list(self.orders.values()); i = int((params or {}).get("page_token") or 0)
+            rows = [o for o in self.orders.values() if b.get("create_time_ge", 0) <= o["create_time"] < b.get("create_time_lt", 9e12)]; i = int((params or {}).get("page_token") or 0)
             return {"code": 0, "data": {"orders": rows[i:i + 3], "next_page_token": str(i + 3) if i + 3 < len(rows) else "", "total_count": len(rows)}}
-        if "/orders" in url and (params or {}).get("ids") in self.orders:
-            return {"code": 0, "data": {"orders": [self.orders[params["ids"]]]}}
+        if "/orders" in url and (params or {}).get("ids"):
+            return {"code": 1, "message": "down"} if self.fail else {"code": 0, "data": {"orders": [self.orders[x] for x in params["ids"].split(",") if x in self.orders]}}
         return {"code": 0, "data": {}}
 
     def sell(self, oid, part, pkg=None, sku=None, price=10, buyer=None, at=None, status="AWAITING_SHIPMENT", room=None, qty=1):
@@ -91,7 +91,8 @@ def _as(A, client, role):
 @pytest.fixture
 def up(admin, shop):
     def go(data, label=None, **form):
-        r = admin.post("/api/shipments/import", data=dict({"label": label or "Live " + shop.t, "force": "1", "file": (io.BytesIO(data), "x.csv")}, **form),
+        files = [(io.BytesIO(d), "x%d.csv" % i) for i, d in enumerate(data if isinstance(data, list) else [data])]
+        r = admin.post("/api/shipments/import", data=dict({"label": label or "Live " + shop.t, "force": "1", "file": files}, **form),
                        headers=admin.csrf, content_type="multipart/form-data")
         assert r.status_code == 200, r.status_code
         return r.get_json()
@@ -378,3 +379,93 @@ def test_package_changed_by_tiktok_moves_the_order_instead_of_copying_it(appmod,
     oid = shop.sell("c", 1, pkg="C1"); _old_part_shows(appmod, shop)
     shop.orders[oid]["packages"] = [{"id": "C2" + shop.t}]; shop.sweep()
     assert [x[0] for x in _where(appmod, shop)["c"]] == ["C2"]
+
+
+# ── one live as TikTok really gives it: two files, labels bought since, half of it here already ───
+def _real_live(A, shop):
+    """Half a live is here from the API, one box per order. Since then TikTok put orders of one buyer in one
+    package, more was sold, and winners who never paid were cancelled. The file's clock is hours behind."""
+    for n in range(4): shop.sell("a%d" % n, 1 + n % 2, room="R" + shop.t, buyer="amy")
+    shop.sell("b", 1, room="R" + shop.t); shop.sell("dead", 1, room="R" + shop.t, status="CANCELLED")
+    gift = shop.sell("gift", 1, room="", price=0, buyer="amy"); shop.orders[gift]["line_items"][0].update(is_gift=True, product_name="Free sample")
+    A._tt_materialize_orders(A.DEFAULT_ORG, list(shop.orders.values()))
+    for o in ("a0", "a1", "a2", "gift"): shop.orders[o + shop.t]["packages"] = [{"id": "ALL" + shop.t}]
+    shop.sell("new", 2, room="R" + shop.t); shop.sell("dead2", 2, room="R" + shop.t, status="CANCELLED")
+    shop.orders["dead2" + shop.t]["packages"] = []
+    for o in shop.orders.values():
+        if o["status"] != "CANCELLED": o["status"] = "AWAITING_COLLECTION"; o["tracking_number"] = "94" + o["packages"][0]["id"]
+    dead = [o for o in shop.orders if o.startswith("dead")]
+    gone = {o: {"Order Status": "Canceled", "Package ID": "", "Tracking ID": ""} for o in dead}
+    return shop.csv([o for o in shop.orders if o not in dead]), shop.csv(dead, **gone)
+
+
+def _one_live(A, shop, label=None):
+    w = _where(A, shop)
+    assert {v[0][1] for v in w.values()} == {label or "Live " + shop.t} and all(len(v) == 1 for v in w.values()) and len(w) == 9
+    assert w["a0"][0][0] == w["a1"][0][0] == w["a2"][0][0] == w["gift"][0][0] == "ALL" and w["dead2"][0][3] == w["dead"][0][3] == 1
+    return w
+
+
+def test_checking_one_live_works_while_the_api_is_off_and_opens_nothing(appmod, shop, up, monkeypatch):
+    A = appmod; files = _real_live(A, shop); other = shop.sell("other", 1, room="RO" + shop.t, at=shop.start - 86400)
+    monkeypatch.setattr(A, "_tt_autosync_on", lambda: False); monkeypatch.setattr(A, "_tt_is_paused", lambda org: True)
+    d = up(list(files), check_only="1", ask="1", force="")
+    assert d["check_only"] and d["check"]["fresh"] and d["check"]["issues"] == [] and d["check"]["matched"] == 7 and d["check"]["cancelled"] == 2
+    assert [(p["file"], p["tiktok"]) for p in d["check"]["parts"]] == [(3, 3), (3, 3)]        # two parts in one live room
+    w = _where(A, shop); assert "new" not in w and "Live " + shop.t not in {v[0][1] for v in w.values()}
+    assert all("create_time_lt" in b for b in shop.asked) and not _q(A, "SELECT 1 FROM tiktok_seen WHERE order_id=?", other)   # only this live
+    d = up(list(files)); assert d["ok"] and not d["joined"]["accepted"]
+    w = _one_live(A, shop); assert w["gift"][0][2] == w["new"][0][2] == "pending"
+    r = _q(A, "SELECT s.show_start st, i.created_time ct, x.tracking_code t FROM show_state s, shipment_items i JOIN shipments x ON x.shipment_id=i.shipment_id WHERE s.import_label=? AND i.order_id=?", "Live " + shop.t, "a0" + shop.t)
+    first = A.datetime.fromtimestamp(shop.orders["a0" + shop.t]["create_time"]).isoformat(timespec="seconds")
+    assert r == [{"st": first, "ct": first, "t": "94ALL" + shop.t}]                               # the system's clock, not the file's
+
+
+def test_the_same_through_the_running_sync(appmod, shop, up):
+    files = _real_live(appmod, shop); shop.sweep(); assert "new" not in _where(appmod, shop)
+    for _ in range(2): assert up(list(files))["ok"]
+    shop.sweep(); _one_live(appmod, shop)
+
+
+def test_if_tiktok_does_not_answer_nothing_is_imported(appmod, shop, up):
+    files = _real_live(appmod, shop); before = _where(appmod, shop); shop.fail = True
+    d = up(list(files), check_only="1", ask="1")
+    assert d["ok"] is False and "check" not in d and "TikTok" in d["error"] and _where(appmod, shop) == before
+
+
+def test_boxes_worked_on_before_the_files_stay_as_they_are(appmod, shop, up):
+    A = appmod; files = _real_live(A, shop)
+    c = A.sdb(A.DEFAULT_ORG)
+    c.execute("UPDATE shipments SET status='packed', packed_at='x' WHERE shipment_id=?", ("Pa0" + shop.t,))
+    c.execute("UPDATE shipments SET status='picked' WHERE shipment_id=?", ("Pa1" + shop.t,))
+    c.execute("UPDATE shipment_items SET picked=1, picked_at='x', depleted_qty=1, depleted_sku='S' WHERE order_id IN (?,?)", ("a0" + shop.t, "a1" + shop.t)); c.commit(); c.close()
+    lines = "SELECT id, picked, depleted_qty FROM shipment_items WHERE order_id IN (?,?) ORDER BY id"; was = _q(A, lines, "a0" + shop.t, "a1" + shop.t)
+    d = up(list(files), check_only="1", ask="1"); assert _kinds(d) == {"boxes": 1}
+    d = up(list(files), accept=d["check"]["key"]); assert d["ok"]
+    w = _where(A, shop)
+    assert w["a0"] == [("Pa0", "Live " + shop.t, "packed", 0)] and w["a1"][0][:3] == ("ALL", "Live " + shop.t, "pending") and w["a1"][0][0] == w["a2"][0][0]
+    assert _q(A, lines, "a0" + shop.t, "a1" + shop.t) == was
+    assert _q(A, "SELECT shipment_id s FROM shipments WHERE tracking_code=?", "94ALL" + shop.t) == [{"s": "ALL" + shop.t}]   # the label goes with the box still to pack
+
+
+def test_the_canceled_file_finds_its_live_by_itself(appmod, shop, up):
+    orders, dead = _real_live(appmod, shop); shop.sweep(); assert up(orders)["ok"]
+    d = up(dead, label="Live %s cancellations" % shop.t, kind="tiktok_cancel")
+    assert d["ok"] and d["label"] == "Live " + shop.t; _one_live(appmod, shop)
+
+
+def test_a_cancellations_show_from_before_joins_its_live(appmod, shop, up):
+    orders, dead = _real_live(appmod, shop); c = appmod.sdb(appmod.DEFAULT_ORG)
+    for t in ("shipments", "shipment_items"): c.execute("DELETE FROM %s WHERE shipment_id LIKE ?" % t, ("%" + shop.t,))
+    c.commit(); c.close()                                                                # no API at all
+    assert up(dead, label="Old cancellations " + shop.t, kind="tiktok_cancel")["label"] == "Old cancellations " + shop.t
+    assert up([orders, dead])["ok"]; _one_live(appmod, shop)
+
+
+def test_moving_the_start_point_does_not_end_a_pause(appmod, admin, monkeypatch):
+    monkeypatch.setattr(appmod, "_tt_set_cutover", lambda org, ts: ts)
+    appmod._tt_set_paused(appmod.DEFAULT_ORG, True)
+    try:
+        assert admin.post("/api/tiktok/cutover", json={"now": True}, headers=admin.csrf).get_json()["paused"] is True
+        assert appmod._tt_is_paused(appmod.DEFAULT_ORG)
+    finally: appmod._tt_set_paused(appmod.DEFAULT_ORG, False)

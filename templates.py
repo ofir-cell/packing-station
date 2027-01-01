@@ -4150,11 +4150,13 @@ __NAVBAR__
     </div>
     <div class="fld">
       <label id="modalLabel">CSV file <span class="req-star">*</span></label>
-      <input type="file" id="csvFile" accept=".csv">
+      <input type="file" id="csvFile" accept=".csv" multiple>
+      <div class="fld-hint" id="twoFiles">One live is two files at TikTok, To ship and Canceled. Choose both together and they become one live.</div>
     </div>
     <div class="modal-result" id="modalResult"></div>
     <div class="modal-actions">
       <button class="btn-cancel" id="cancelImport">Cancel</button>
+      <button class="btn-cancel" id="doCheck" style="display:none" title="Asks TikTok only for the orders of this live and compares. Opens nothing.">Check against TikTok</button>
       <button class="btn-submit" id="doImport">Import</button>
     </div>
   </div>
@@ -4341,8 +4343,10 @@ function renderTable(){
 }
 
 // Admin only: how many TikTok orders wait for the CSV of their live. The server refuses anyone else.
+var IS_ADMIN=false;
 function loadWaiting(){
   fetch('/api/tiktok/waiting').then(function(r){return r.ok?r.json():null}).then(function(w){
+    IS_ADMIN=!!(w&&w.ok);
     var el=document.getElementById('ttWaiting');if(!el)return;
     el.style.display=(w&&w.ok&&w.orders)?'block':'none';
     if(w&&w.ok&&w.orders)el.textContent=w.orders+' TikTok order(s) wait for a CSV, since '+w.since_text+(w.late?' · '+w.late+' of them came after the CSV of their live':'');
@@ -4379,6 +4383,10 @@ document.querySelectorAll('.import-btn[data-kind]').forEach(function(btn){
     document.getElementById('modalSub').textContent=ctx.sub;
     document.getElementById('modalLabel').firstChild.nodeValue=ctx.label+' ';
     document.getElementById('csvFile').value='';
+    var tt=IMPORT_KIND==='tiktok_orders';
+    document.getElementById('csvFile').multiple=tt;
+    document.getElementById('twoFiles').style.display=tt?'':'none';
+    document.getElementById('doCheck').style.display=(tt&&IS_ADMIN)?'':'none';
     document.getElementById('modalResult').className='modal-result';
     document.getElementById('modalResult').innerHTML='';
     // Pull recent show names (last 5 days) for the autocomplete dropdown.
@@ -4431,34 +4439,37 @@ function checkRows(x){
 function checkParts(c){
   if(!c.parts||!c.parts.length)return '';
   return '<div style="margin-top:8px;font-size:12px;color:#4b5563">'+c.parts.map(function(p){
-    return '<div>'+(p.missing?'⚠️ ':'✓ ')+escapeHtml(p.part)+' · '+escapeHtml(p.start)+' · '+p.file+' of '+p.tiktok+' orders in the file</div>';
+    return '<div>'+(p.missing?'⚠️ ':'✓ ')+escapeHtml(p.part)+' · '+escapeHtml(p.start)+' · '+p.file+' of '+p.tiktok+' orders in the file'+(p.cancelled?' · '+p.cancelled+' cancelled':'')+'</div>';
   }).join('')+'</div>';
 }
 
-function runImport(force,accept){
-  var f=document.getElementById('csvFile').files[0];
+function runImport(force,accept,check){
+  var fs=document.getElementById('csvFile').files,f=fs[0];
   var label=document.getElementById('showName').value.trim();
   var res=document.getElementById('modalResult');
   if(!label){res.className='modal-result err show';res.textContent='Show name is required';document.getElementById('showName').focus();return}
   if(!f){res.className='modal-result err show';res.textContent='Pick a CSV file';return}
-  var fd=new FormData();fd.append('file',f);fd.append('label',label);fd.append('kind',IMPORT_KIND);
+  var fd=new FormData();for(var i=0;i<fs.length;i++)fd.append('file',fs[i]);
+  fd.append('label',label);fd.append('kind',IMPORT_KIND);
   var ss=document.getElementById('showStart');if(ss&&ss.value)fd.append('show_start',ss.value);
   var hn=document.getElementById('hostName');if(hn&&hn.value.trim())fd.append('host',hn.value.trim());
   if(force)fd.append('force','1');
   if(accept)fd.append('accept',accept);
-  var btn=document.getElementById('doImport');btn.disabled=true;btn.textContent='Importing…';
-  res.className='modal-result show';res.textContent='Importing… large shows can take up to a minute, please wait.';
+  if(check){fd.append('check_only','1');fd.append('ask','1');}
+  var btn=document.getElementById('doImport');btn.disabled=true;btn.textContent=check?'Checking…':'Importing…';
+  var chk=document.getElementById('doCheck');chk.disabled=true;
+  res.className='modal-result show';res.textContent=check?'Asking TikTok for this live… this can take a minute, please wait.':'Importing… large shows can take up to a minute, please wait.';
   fetch('/api/shipments/import',{method:'POST',body:fd}).then(function(r){
     if(!r.ok)throw new Error('HTTP '+r.status);return r.json();
   }).then(function(d){
-    btn.disabled=false;btn.textContent='Import';
+    btn.disabled=false;btn.textContent='Import';chk.disabled=false;
     if(d.ok){
       res.className='modal-result show';
       if(d.format==='cancellation'){
         // A cancellations file returns its OWN counts — show those, not the orders-import summary
         // (otherwise every number reads "undefined" and you can't tell it worked).
         var matched=(d.orders_matched_existing||0), added=(d.orders_inserted_as_cancelled||0);
-        res.innerHTML='<b>✓ Cancellations applied</b><br>'+
+        res.innerHTML='<b>✓ Cancellations applied'+(d.label_typed&&d.label!==d.label_typed?' to '+escapeHtml(d.label)+', the live these orders belong to':'')+'</b><br>'+
           '<b>'+matched+'</b> matched existing orders · <b>'+added+'</b> added as cancelled<br>'+
           '<b>'+(d.shipments_recomputed||0)+'</b> shipments updated'+
           ((matched+added)===0?'<br><span style="opacity:.85">⚠️ Nothing matched — check this is the right show name and cancellations file.</span>':'<br><span style="opacity:.85">These items are flagged so workers won\\'t pack them.</span>');
@@ -4479,14 +4490,16 @@ function runImport(force,accept){
     }
     if(d.check){
       // The file and TikTok differ: show exactly where, and let the admin decide. Nothing was imported.
-      res.className='modal-result err show';
-      res.innerHTML='<b>⚠️ This file does not match what TikTok sent</b><br>Nothing was imported yet.'+checkParts(d.check)+
+      var same=!d.check.issues.length;
+      res.className='modal-result show'+(same?'':' err');
+      res.innerHTML=(same?'<b>✓ The file matches TikTok</b><br>'+d.check.matched+' orders, compared by order number'+(d.check.cancelled?', and '+d.check.cancelled+' cancelled':'')+'. Nothing was imported yet.'
+        :'<b>⚠️ This file does not match what TikTok sent</b><br>Nothing was imported yet.')+checkParts(d.check)+
         d.check.issues.map(checkRows).join('')+
         (d.check.notes.length?'<div style="margin-top:12px;opacity:.85">Good to know</div>'+d.check.notes.map(checkRows).join(''):'')+'<br>'+
-        (d.can_accept?'<button id="chkYes" class="btn btn-p" style="padding:8px 16px">Open the live by the file anyway</button> ':'<b>Only the admin can open a live that does not match.</b> ')+
+        (d.can_accept?'<button id="chkYes" class="btn btn-p" style="padding:8px 16px">'+(same?'Open the live':'Open the live by the file anyway')+'</button> ':'<b>Only the admin can open a live that does not match.</b> ')+
         '<button id="chkNo" class="btn btn-s" style="padding:8px 16px">Cancel</button>';
       var yes=document.getElementById('chkYes');
-      if(yes)yes.addEventListener('click',function(){runImport(force,d.check.key)});
+      if(yes)yes.addEventListener('click',function(){runImport(force,same?'':d.check.key)});
       document.getElementById('chkNo').addEventListener('click',function(){
         res.className='modal-result';res.innerHTML='';document.getElementById('csvFile').value='';
       });
@@ -4510,13 +4523,14 @@ function runImport(force,accept){
     res.className='modal-result err show';
     res.innerHTML='<b>Import failed:</b> '+(d.error||'unknown error');
   }).catch(function(e){
-    btn.disabled=false;btn.textContent='Import';
+    btn.disabled=false;btn.textContent='Import';chk.disabled=false;
     res.className='modal-result err show';
-    res.innerHTML='<b>Import interrupted</b> ('+escapeHtml(String(e.message||e))+'). The file may be very large or the connection dropped — part of it may have imported. Refresh and check the list, or try again.';
+    res.innerHTML='<b>'+(check?'Check':'Import')+' interrupted</b> ('+escapeHtml(String(e.message||e))+'). The file may be very large or the connection dropped — part of it may have imported. Refresh and check the list, or try again.';
     loadShipments();
   });
 }
 document.getElementById('doImport').addEventListener('click',function(){runImport(false)});
+document.getElementById('doCheck').addEventListener('click',function(){runImport(false,'',true)});
 
 loadShipments();
 </script>

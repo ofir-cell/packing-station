@@ -6890,7 +6890,9 @@ def api_shipments_import():
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"ok": False, "error": "Pick a CSV file"})
-    if not f.filename.lower().endswith(".csv"):
+    # TikTok gives one live as two files, To ship and Canceled. Both can come in one upload.
+    files = [x for x in request.files.getlist("file") if x and x.filename]
+    if not all(x.filename.lower().endswith(".csv") for x in files):
         return jsonify({"ok": False, "error": "Must be a .csv file"})
     label = (request.form.get("label") or "").strip()
     if not label:
@@ -6901,20 +6903,22 @@ def api_shipments_import():
     # this show (a sale at 00:30 still belongs to the show that began the night before).
     show_start_raw = (request.form.get("show_start") or "").strip()
     try:
-        raw = f.stream.read().decode("utf-8-sig", errors="replace")
+        raws = [x.stream.read().decode("utf-8-sig", errors="replace") for x in files]
     except Exception as e:
         return jsonify({"ok": False, "error": "Could not read file: " + str(e)})
+    raw = raws[0]
+    check_only = request.form.get("check_only") == "1"   # compare with TikTok and write nothing
     # ── Duplicate-file guard ──────────────────────────────────────────
     # Hash the file contents. If this exact file was imported before, stop and tell
     # the user when/where — unless they explicitly confirm (force=1).
-    file_hash = hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+    hashes = [hashlib.sha256(x.encode("utf-8", "replace")).hexdigest() for x in raws]
     force_dup = str(request.form.get("force") or "").lower() in ("1", "true", "yes")
-    if not force_dup:
+    if not force_dup and not check_only:
         _c = sdb()
         prev = _c.execute("""SELECT filename,label,platform,imported_at,imported_by,
                                     shipments_new,shipments_updated
-                             FROM import_files WHERE file_hash=? ORDER BY id DESC LIMIT 1""",
-                          (file_hash,)).fetchone()
+                             FROM import_files WHERE file_hash IN (%s) ORDER BY id DESC LIMIT 1""" % ",".join("?" * len(hashes)),
+                          hashes).fetchone()
         _c.close()
         if prev:
             p = dict(prev)
@@ -6935,6 +6939,11 @@ def api_shipments_import():
                         "Columns found in your file: " + cols})
 
     rows = list(reader)
+    for x in raws[1:]:
+        more = csv.DictReader(io.StringIO(x))
+        if fmt != "tiktok" or _detect_csv_format(more.fieldnames) != "tiktok":
+            return jsonify({"ok": False, "error": "Only the TikTok files of one live can be uploaded together."})
+        rows += list(more)
     if not rows:
         return jsonify({"ok": False, "error": "CSV is empty"})
 
@@ -6947,13 +6956,15 @@ def api_shipments_import():
         # old no-package check wrongly rejected real cancel files. The user picking
         # the Cancellations dialog (kind=tiktok_cancel) forces this path too.
         cancel_count = sum(1 for n in norm if n["status"].lower().startswith("cancel"))
-        explicit_cancel = (request.form.get("kind") == "tiktok_cancel")
+        explicit_cancel = (request.form.get("kind") == "tiktok_cancel" and len(files) == 1)
         ratio = cancel_count / len(norm)
         # Trust the user's explicit choice (they picked the Cancellations upload) even if our
         # status parsing under-counts — otherwise a real cancel file falls through to the normal
         # path and its cancellations are dropped, forcing a confusing second upload.
         is_cancel_file = explicit_cancel or (ratio > 0.8)
         if is_cancel_file:
+            if check_only:
+                return jsonify({"ok": False, "error": "This is only the Canceled file. Choose the To ship file too, then check."})
             return _process_cancel_file(norm, "tiktok", label)
         platform = "tiktok"
     else:
@@ -6979,6 +6990,9 @@ def api_shipments_import():
             if _nm: _survivor_stickers.add(_nm)
     for n in norm:
         pkg = n["package_id"]
+        if not pkg and len(files) > 1 and n["order_id"] and n["status"].lower().startswith("cancel"):
+            cancelled_inline.append(n)     # from the Canceled file: most were never paid, so they have no package
+            continue
         if not pkg:
             skipped += 1
             continue
@@ -7035,25 +7049,40 @@ def api_shipments_import():
     joined = None; elsewhere = {}; _dead = set()
     if platform == "tiktok":
         _tt_rooms_ensure(c); c.commit()
-        _fresh = _tt_fresh(current_org() or DEFAULT_ORG)
+        _csv = live_compare.read_csv(norm); _org = current_org() or DEFAULT_ORG
+        _boss = "admin" in session_roles()   # only the admin may open a live that doesn't match
+        if request.form.get("ask") == "1" and _boss:
+            _asked = _tt_ask_live(_org, [n["order_id"] for n in sorted(norm, key=lambda n: _parse_dt(n["created_time"]) or datetime.min) if n["order_id"]])
+            if _asked.get("error"):
+                c.close(); return jsonify({"ok": False, "error": _asked["error"]})
+        _fresh = live_compare.asked(c, _csv, time.time() - 1800) or _tt_fresh(_org)
+        if check_only and not live_compare.known(c, _csv):
+            c.close(); return jsonify({"ok": False, "error": "TikTok has not sent any order of this file, so there is nothing to compare with."})
         c.execute("BEGIN IMMEDIATE")   # nobody changes a box between the check and the join
         try:
-            _csv = live_compare.read_csv(norm)
             if live_compare.known(c, _csv):
                 plan = live_compare.compare(c, _csv, label)
                 chk = live_compare.check(c, _csv, plan, _fresh)
-                _boss = "admin" in session_roles()   # only the admin may open a live that doesn't match
                 if not _boss:                        # others see what kind of difference, not the hidden orders
                     for _i in chk["issues"] + chk["notes"]: _i["rows"] = []
-                if chk["issues"] and not (_boss and (request.form.get("accept") or "") == chk["key"]):
+                if check_only or (chk["issues"] and not (_boss and (request.form.get("accept") or "") == chk["key"])):
                     c.rollback(); c.close()
-                    return jsonify({"ok": False, "check": chk, "label": label, "can_accept": _boss,
-                                    "error": "The file and TikTok don't show the same orders. Nothing was imported."})
+                    return jsonify({"ok": False, "check": chk, "label": label, "can_accept": _boss, "check_only": check_only,
+                                    "error": "Compared with TikTok. Nothing was imported." if check_only else
+                                             "The file and TikTok don't show the same orders. Nothing was imported."})
                 fixed = live_compare.apply(c, plan, session.get("name", "")[:60], datetime.now().isoformat(timespec="seconds"),
                                            weigh=lambda _c, b: _recompute_shipment_weight(_c, b, overhead=_overhead), event=_oev)
                 live_compare.bind(c, _csv, label, datetime.now().isoformat(timespec="seconds"), fixed["from_shows"])
                 elsewhere = live_compare.elsewhere(c, _csv)
                 _dead = {o["id"] for o in live_compare.news(c, _csv) if o.get("status") == "CANCELLED"}
+                # TikTok's clock is the system's; the file's clock is the seller's time zone.
+                _sold = live_compare.sold_at(c, _csv)
+                _first = min((d for d in (_parse_dt(n.get("created_time")) for n in norm) if d), default=None)
+                _typed = _parse_dt(show_start_raw)
+                if _sold and (not _typed or (_first and abs((_typed - _first).total_seconds()) < 60)):
+                    show_start_raw = min(_sold.values())      # not typed by hand: the form fills in the file's time
+                for n in norm:
+                    if n["order_id"] in _sold: n["created_time"] = _sold[n["order_id"]]; n["created_at"] = n["created_time"][:10]
                 joined = dict(chk, accepted=bool(chk["issues"]), fixed=fixed)
             c.commit()
         except Exception:
@@ -7139,6 +7168,10 @@ def api_shipments_import():
             # Reprint can open them without an API (only Whatnot rows set these; TikTok → None).
             lbl_url = next((n.get("label_url") for n in group if (n.get("label_url") or "").strip()), None)
             mfst_url = next((n.get("manifest_url") for n in group if (n.get("manifest_url") or "").strip()), None)
+            if joined and tracking:   # a tracking number is on one box: the one the file says
+                for r in c.execute("SELECT shipment_id FROM shipments WHERE tracking_code=? AND shipment_id<>?", (tracking, pkg_id)).fetchall():
+                    if r["shipment_id"] in by_pkg: tracking = None
+                    else: c.execute("UPDATE shipments SET tracking_code=NULL WHERE shipment_id=?", (r["shipment_id"],))
             existing = c.execute("SELECT shipment_id FROM shipments WHERE shipment_id=?", (pkg_id,)).fetchone()
             if existing:
                 c.execute("""UPDATE shipments
@@ -7183,6 +7216,8 @@ def api_shipments_import():
                 for n in group:
                     if n["sku"]: unique_skus.add(n["sku"])
                 items_inserted += _join_box_lines(c, pkg_id, group, sku_map, _dead, owner_label)
+                # A free sample in a box of its own ships with a label like any order, when a file says so.
+                if not is_gv: c.execute("UPDATE shipments SET status='pending' WHERE shipment_id=? AND status='giveaway'", (pkg_id,))
                 _recompute_shipment_weight(c, pkg_id, overhead=_overhead)
                 continue
             prev_picked = {}
@@ -7245,6 +7280,8 @@ def api_shipments_import():
         _cx_matched = _cx_inserted = 0
         if cancelled_inline:
             _cx_matched, _cx_inserted, _cx_aff = _apply_cancel_rows(c, cancelled_inline, platform, label, import_batch)
+            for n in cancelled_inline if platform == "tiktok" else []:   # came earlier as a "cancellations" show of their own
+                c.execute("UPDATE shipments SET import_label=? WHERE shipment_id=? AND import_label<>?", (label, "cancel_" + n["order_id"], label))
         # A box this file lists as To Ship has active products: if an earlier (buggy) partial
         # cancellation flipped it to 'cancelled', put it back so the packer can pack it.
         for _pid in by_pkg:
@@ -7276,10 +7313,11 @@ def api_shipments_import():
     # Remember this file so an identical re-upload is caught next time.
     try:
         _c = sdb()
-        _c.execute("""INSERT INTO import_files(file_hash,filename,label,platform,rows,
+        for _h, _f in zip(hashes, files):
+            _c.execute("""INSERT INTO import_files(file_hash,filename,label,platform,rows,
                                                shipments_new,shipments_updated,imported_by)
                       VALUES(?,?,?,?,?,?,?,?)""",
-                   (file_hash, f.filename[:120], label, platform, len(norm),
+                   (_h, _f.filename[:120], label, platform, len(norm),
                     inserted, updated, session.get("name","")[:60]))
         _c.commit(); _c.close()
     except Exception as e:
@@ -7448,6 +7486,25 @@ def _restore_cancelled_item_stock(c, shipment_id):
                         (shipment_id,)).fetchall():
         _put_line_back(c, it, note, _stock_actor("cancel"))
 
+def _cancel_home(c, rows):
+    """The live a Canceled file belongs to, when the system already has it: the show most of its orders
+    are in, or whose part TikTok says they were sold in, or else the only show that sold the same listings
+    (a listing's name carries its date and part). None: not sure, so the name that was typed is used."""
+    _tt_rooms_ensure(c)
+    votes = {}; ids = {n["order_id"] for n in rows if n.get("order_id")}
+    for oid in ids:
+        r = c.execute("""SELECT s.import_label l FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                         WHERE i.order_id=? AND s.shipment_id<>? LIMIT 1""", (oid, "cancel_" + oid)).fetchone() or c.execute(
+                      """SELECT r.label l FROM tiktok_seen t JOIN tiktok_rooms r ON r.room_id=t.room_id
+                         WHERE t.order_id=? AND EXISTS(SELECT 1 FROM shipments s WHERE s.import_label=r.label)""", (oid,)).fetchone()
+        if r and r["l"]: votes[r["l"]] = votes.get(r["l"], 0) + 1
+    best = max(votes, key=votes.get) if votes else None
+    if best and votes[best] * 2 > len(ids): return best
+    names = {(n.get("product_name") or "").strip() for n in rows if re.search(r"\bpart\s*\d", n.get("product_name") or "", re.I)}
+    shows = {r["l"] for nm in names for r in c.execute("""SELECT DISTINCT s.import_label l FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id
+                                                          WHERE i.product_name=? AND COALESCE(i.cancelled,0)=0""", (nm,)).fetchall()}
+    return shows.pop() if len(shows) == 1 and not votes else None
+
 def _process_cancel_file(norm_rows, source, label):
     """A pure cancellation file from TikTok lists orders that were canceled BEFORE the
     To-Ship export. They never enter the normal shipment flow, so we (a) try to update
@@ -7455,6 +7512,7 @@ def _process_cancel_file(norm_rows, source, label):
     reconciliation screen can find them. Both code paths are idempotent."""
     c = sdb()
     import_batch = "cancel_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+    typed = label; label = (_cancel_home(c, norm_rows) if source == "tiktok" else None) or label
     matched_existing, inserted_new, affected_ships = _apply_cancel_rows(c, norm_rows, source, label, import_batch, authoritative=True)
     c.commit(); c.close()
     return jsonify({
@@ -7463,6 +7521,7 @@ def _process_cancel_file(norm_rows, source, label):
         "source": source,
         "label": label,
         "import_batch": import_batch,
+        "label_typed": typed,
         "orders_matched_existing": matched_existing,
         "orders_inserted_as_cancelled": inserted_new,
         "shipments_recomputed": len(affected_ships),
@@ -20933,6 +20992,8 @@ def _tt_rooms_ensure(c):
         part TEXT, units INTEGER, dead_units INTEGER, cents INTEGER, news TEXT)""")
     c.execute("CREATE INDEX IF NOT EXISTS idx_tt_seen_room ON tiktok_seen(room_id)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_tt_seen_ct ON tiktok_seen(create_time)")
+    # Time spans a person asked TikTok for, so the comparison knows it has every order of them.
+    c.execute("CREATE TABLE IF NOT EXISTS tiktok_asked(since INTEGER, until INTEGER, at INTEGER)")
 
 TT_TO_SHIP=("AWAITING_SHIPMENT","PARTIALLY_SHIPPING","AWAITING_COLLECTION","ON_HOLD")
 TT_SEEN_KEEP_DAYS=180
@@ -21296,8 +21357,9 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
     # Reuse our own earlier shipment for this order if it exists under a different key.
     if exo and exo["shipment_id"]!=ship_id and not (pkg and exo["shipment_id"]=="TT-"+oid):
         _to=c.execute("SELECT status FROM shipments WHERE shipment_id=?",(ship_id,)).fetchone()
-        if ship_id.startswith("TT-") or exo["status"] not in ("pending","picked") or exo["hold"] or (_to and _to["status"] in ("packed","shipped")):
+        if ship_id.startswith("TT-") or exo["status"] not in ("pending","picked","giveaway") or exo["hold"] or (_to and _to["status"] in ("packed","shipped")):
             ship_id=exo["shipment_id"]
+            if pkg: order=dict(order,tracking_number="")   # that label is for the other package
         else:
             # TikTok put the order in another package (combined). Move it, or it would be in two boxes.
             live_compare._rebox(c, {"order":oid,"box":exo["shipment_id"],"to":ship_id,"tracking":""}, _tt_own_show(c, oid) or label)
@@ -21323,8 +21385,12 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
     # all-gift order → giveaway; else cancelled → cancelled; else keep local packed/shipped
     all_gift = rows and all(r["is_gift"] for r in rows)
     ex=c.execute("SELECT shipment_id, status FROM shipments WHERE shipment_id=?",(ship_id,)).fetchone()
-    if is_cancelled: new_status="cancelled"
-    elif all_gift: new_status="giveaway"
+    if tracking and c.execute("SELECT 1 FROM shipments WHERE tracking_code=? AND shipment_id<>?",(tracking,ship_id)).fetchone(): tracking=None
+    # A free item that rides along in a paid box doesn't make the box a giveaway.
+    paid_too=all_gift and c.execute("SELECT 1 FROM shipment_items WHERE shipment_id=? AND order_id<>? AND COALESCE(cancelled,0)=0 AND COALESCE(revenue,0)>0 LIMIT 1",(ship_id,oid)).fetchone()
+    others=is_cancelled and c.execute("SELECT 1 FROM shipment_items WHERE shipment_id=? AND order_id<>? AND COALESCE(cancelled,0)=0 LIMIT 1",(ship_id,oid)).fetchone()
+    if is_cancelled: new_status="cancelled" if not others else ex["status"]
+    elif all_gift and not paid_too: new_status="giveaway"
     else: new_status="pending"
     # Never undo warehouse progress or a human decision. Only a real TikTok cancellation may
     # override a local status; picked / issue / packed / shipped / cancelled are kept as-is
@@ -21516,6 +21582,45 @@ def _tt_fresh(org):
     try: shops=[r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]
     finally: c.close()
     return bool(shops) and all(_tt_swept_at(org,s)>time.time()-1800 for s in shops)
+
+def _tt_ask_live(org, oids):
+    """Ask TikTok for the orders of ONE live, without switching anything on: when the first and last orders
+    of its file were sold, and then every order sold between them (and up to 45 minutes around). They are
+    kept hidden like all others; orders already in the system are brought up to date. Nothing opens.
+    A person's deliberate act, so it works while the automatic updates are off or paused."""
+    _c=pdb()
+    try: shops=[r["shop_id"] for r in _c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1 ORDER BY updated_at DESC",(org,)).fetchall()]
+    finally: _c.close()
+    if not shops: return {"error":"No TikTok shop is connected."}
+    ends=list(dict.fromkeys(oids[:25]+oids[-25:])); err=""
+    for shop in shops:
+        try:
+            got=_tt_shop_call(org, shop, "GET", TT_PATH_ORDERS, params={"ids":",".join(ends)}).get("orders") or []
+            times=[int(o.get("create_time") or 0) for o in got if _tt_room_id(o)] or [int(o.get("create_time") or 0) for o in got]
+            times=[t for t in times if t]
+            if not times: continue
+            lo,hi=min(times)-live_compare.NEXT_PART-60,max(times)+live_compare.NEXT_PART+60
+            page="";n=0;ids=set()
+            for _ in range(150):
+                p={"page_size":100,"sort_field":"create_time","sort_order":"ASC"}
+                if page: p["page_token"]=page
+                d=_tt_shop_call(org, shop, "POST", "/order/{v}/orders/search", params=p, body={"create_time_ge":lo,"create_time_lt":hi})
+                rows=d.get("orders") or []; n+=len(rows); ids|={str(o.get("id")) for o in rows}
+                if _tt_take_page(org, shop, rows)[1]: return {"error":"The system was busy. Please try again in a minute."}
+                page=d.get("next_page_token") or ""
+                if not page: break
+            else: return {"error":"TikTok sent more orders than one live can have. Nothing was compared."}
+            rest=[o for o in dict.fromkeys(oids) if o not in ids]     # sold at another time, e.g. a sample
+            for i in range(0,min(len(rest),1000),50):
+                rows=_tt_shop_call(org, shop, "GET", TT_PATH_ORDERS, params={"ids":",".join(rest[i:i+50])}).get("orders") or []
+                n+=len(rows); _tt_take_page(org, shop, rows)
+            sc=sdb(org)
+            try: sc.execute("INSERT INTO tiktok_asked(since,until,at) VALUES(?,?,?)",(lo,hi,int(time.time()))); sc.commit()
+            finally: sc.close()
+            _tt_log("asked for one live: %d order(s) for %s"%(n,org))
+            return {"ok":True,"orders":n}
+        except TTError as e: err=str(e)
+    return {"error":"TikTok did not give these orders. "+(err or "None of the connected shops has them.")}
 
 def _tt_take_page(org, shop_id, orders):
     """Take in one page of orders. Returns (new or changed, left for the next sweep)."""
@@ -21926,9 +22031,7 @@ def api_tiktok_cutover():
         except Exception: ts=0
         if not ts: ts=int(time.time())   # default: now
         ts=_tt_set_cutover(org, ts)
-        # "Start from now" means turn ingestion ON. If it was paused, resume it — otherwise
-        # setting the cutover does nothing and the live keeps getting skipped by the sweep.
-        if paused: paused=_tt_set_paused(org, False)
+        # Only the start point moves. A pause stays a pause until someone presses Resume.
     return jsonify({"ok":True,"cutover":ts,"paused":bool(paused),
                     "cutover_human":(datetime.fromtimestamp(ts).strftime("%b %d, %Y %-I:%M %p") if ts else "")})
 
@@ -23761,7 +23864,7 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
   <div class="row" style="margin-top:14px;border-top:1px solid #f0f1f4;padding-top:14px">
     <span class="lbl">Start from</span>
     <span id="cutState" class="mut">—</span>
-    <button id="cutBtn" class="btn g" style="background:#dcfce7;color:#166534">▶ Start API ingestion from now</button>
+    <button id="cutBtn" class="btn g" style="background:#dcfce7;color:#166534">▶ Set start to now</button>
     <button id="cutClear" class="btn g" style="display:none">Clear</button>
   </div>
   <div class="mut" id="cutMsg" style="margin-top:6px">Sets a cutover point: only orders created from that moment on are taken from TikTok.</div>
@@ -23879,8 +23982,8 @@ fetch('/api/tiktok/part-shows').then(function(r){return r.ok?r.json():null}).the
   document.getElementById('partList').appendChild(t);
 }).catch(function(){});
 function applyPause(p){_paused=p;var st=document.getElementById('ingState');var b=document.getElementById('pauseBtn');
-  if(p){st.className='pill off';st.textContent='⏸ Paused';b.textContent='▶ Resume ingestion';b.style.background='#dcfce7';b.style.color='#166534';}
-  else{st.className=_auto?'pill ok':'pill off';st.textContent=_auto?'● On — orders wait, hidden, for their CSV':'Automatic updates are switched off on the server';b.textContent='⏸ Pause ingestion';b.style.background='#fef3c7';b.style.color='#92400e';}}
+  if(p){st.className='pill off';st.textContent='⏸ Paused here'+(_auto?'':' · automatic updates are also switched off on the server');b.textContent='▶ Resume ingestion';b.style.background='#dcfce7';b.style.color='#166534';}
+  else{st.className=_auto?'pill ok':'pill off';st.textContent=_auto?'● On — orders wait, hidden, for their CSV':'○ Not running — not paused here, but automatic updates are switched off on the server';b.textContent='⏸ Pause ingestion';b.style.background='#fef3c7';b.style.color='#92400e';}}
 document.getElementById('pauseBtn').onclick=function(){var b=this;b.disabled=true;
   fetch('/api/tiktok/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({paused:!_paused})})
    .then(function(r){return r.json();}).then(function(d){b.disabled=false;if(d&&d.ok)applyPause(!!d.paused);})
@@ -23888,15 +23991,15 @@ document.getElementById('pauseBtn').onclick=function(){var b=this;b.disabled=tru
 var _cutover=0;
 function applyCutover(ts){_cutover=ts||0;var st=document.getElementById('cutState'),cb=document.getElementById('cutBtn'),cc=document.getElementById('cutClear');
   if(_cutover){var dt=new Date(_cutover*1000);st.innerHTML='<b style="color:#166534">● from '+dt.toLocaleString()+'</b> — older orders ignored';cb.textContent='↻ Reset start to now';cc.style.display='';}
-  else{st.textContent='not set — the API would build every order it pulls';cb.textContent='▶ Start API ingestion from now';cc.style.display='none';}}
+  else{st.textContent='not set — every recent order is taken';cb.textContent='▶ Set start to now';cc.style.display='none';}}
 document.getElementById('cutBtn').onclick=function(){var b=this;b.disabled=true;
-  if(_cutover && !confirm('Move the start point to NOW? Orders created before now will no longer build shows.')){b.disabled=false;return;}
+  if(_cutover && !confirm('Move the start point to NOW? Orders created before now will no longer be taken from TikTok.')){b.disabled=false;return;}
   fetch('/api/tiktok/cutover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({now:true})})
-   .then(function(r){return r.json();}).then(function(d){b.disabled=false;if(d&&d.ok){applyCutover(d.cutover);if(d.paused===false)applyPause(false);}
-     document.getElementById('cutMsg').innerHTML='<span style="color:#166534">✓ Ingestion is ON. From now on, only orders created after '+esc(d.cutover_human||'')+' will build shows.</span>';})
+   .then(function(r){return r.json();}).then(function(d){b.disabled=false;if(d&&d.ok){applyCutover(d.cutover);applyPause(!!d.paused);}
+     document.getElementById('cutMsg').innerHTML='<span style="color:#166534">✓ Only orders created after '+esc(d.cutover_human||'')+' are taken from now on.</span>'+(d.paused?' Still paused.':'');})
    .catch(function(){b.disabled=false;});};
 document.getElementById('cutClear').onclick=function(){var b=this;b.disabled=true;
-  if(!confirm('Clear the start point? The API will then build every order it pulls, including old history.')){b.disabled=false;return;}
+  if(!confirm('Clear the start point? Every recent order is then taken from TikTok.')){b.disabled=false;return;}
   fetch('/api/tiktok/cutover',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({clear:true})})
    .then(function(r){return r.json();}).then(function(d){b.disabled=false;if(d&&d.ok)applyCutover(0);})
    .catch(function(){b.disabled=false;});};

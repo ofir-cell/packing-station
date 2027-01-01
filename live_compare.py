@@ -90,6 +90,8 @@ def compare(c, csv, show):
         bs = have.get(oid, [])
         if not o["live"]:                       # cancelled at the marketplace
             for b in bs:
+                if b["show"] != show and not [x for x in holds.get(b["box"], ()) if x not in csv]:
+                    moved.setdefault(b["box"], {"box": b["box"], "show": b["show"], "status": b["status"], "orders": []})["orders"].append(oid)
                 if b["dead"] >= b["lines"]: continue
                 if b["status"] in CLOSED: by_hand(oid, b, "Cancelled in the file, but the box is already %s" % b["status"])
                 else: act["cancels"].append({"order": oid, "box": b["box"], "show": b["show"], "status": b["status"]})
@@ -192,6 +194,17 @@ def known(c, csv):
     return bool(_seen(c, csv)) or any(h["api"] for h in _homes(c, csv).values())
 
 
+def asked(c, csv, after):
+    """Did a person ask TikTok for the whole time span of this live since then?"""
+    t = [s["create_time"] for s in _seen(c, csv).values() if s["create_time"] and s["room_id"]]
+    return bool(t) and bool(c.execute("SELECT 1 FROM tiktok_asked WHERE at>=? AND since<=? AND until>? LIMIT 1", (after, min(t) - NEXT_PART, max(t) + NEXT_PART)).fetchone())
+
+
+def sold_at(c, csv):
+    """{order_id: when it was sold, in the system's time}"""
+    return {o: datetime.fromtimestamp(s["create_time"]).isoformat(timespec="seconds") for o, s in _seen(c, csv).items() if s["create_time"]}
+
+
 def _when(ts):
     return datetime.fromtimestamp(ts).strftime("%b %d, %-I:%M %p") if ts else ""
 
@@ -208,7 +221,7 @@ def check(c, csv, plan, fresh=True):
         issues.append({"kind": kind, "title": title, "count": len(rows), "rows": rows[:MAX_ROWS]})
     def note(kind, title, rows): notes.append({"kind": kind, "title": title, "count": len(rows), "rows": rows[:MAX_ROWS]})
     live = {oid for oid, o in csv.items() if o["live"]}
-    sent = [s for s in seen.values() if s["create_time"]]
+    sent = [s for s in seen.values() if s["create_time"] and s["room_id"]]     # a sample can be ordered hours after the live
     first, last = (min(s["create_time"] for s in sent), max(s["create_time"] for s in sent)) if sent else (0, 0)
     shops = {s["shop_id"] for s in seen.values()}
 
@@ -222,15 +235,21 @@ def check(c, csv, plan, fresh=True):
         rows = [dict(r) for r in rows if r["order_id"] not in csv]
         h = _homes(c, [r["order_id"] for r in rows])
         return [r for r in rows if not (r["order_id"] in h and (h[r["order_id"]]["csv_show"] or h[r["order_id"]]["show"] == show))]
-    absent = []
+    absent, unpaid = [], []
     for room, mine in sorted(rooms.items(), key=lambda kv: min(s["create_time"] or 0 for s in kv[1])):
         every = c.execute("SELECT order_id, status, part, create_time FROM tiktok_seen WHERE room_id=? ORDER BY create_time", (room,)).fetchall()
-        name = next((s["part"] for s in mine if _part(s["part"])), mine[0]["part"]) or "Part"
-        out = outside(every)
-        gone = [r for r in out if r["status"] in TO_SHIP]
-        held += [{"order": r["order_id"], "part": name} for r in out if r["status"] == "ON_HOLD"]
-        absent += [{"order": r["order_id"], "part": name, "sold": _when(r["create_time"])} for r in gone]
-        parts.append({"part": name, "start": _when(every[0]["create_time"]), "file": len(mine), "tiktok": len(mine) + len(gone), "missing": len(gone)})
+        out = outside(every); shelf = {}
+        for r in every: shelf.setdefault(_part(r["part"]), []).append(r)
+        # TikTok may keep several parts in one live room, or give each part a room of its own.
+        for no, rs in sorted(shelf.items(), key=lambda kv: kv[1][0]["create_time"] or 0):
+            name = rs[0]["part"] or "Part"
+            gone = [r for r in out if r["status"] in TO_SHIP and _part(r["part"]) == no]
+            held += [{"order": r["order_id"], "part": name} for r in out if r["status"] == "ON_HOLD" and _part(r["part"]) == no]
+            absent += [{"order": r["order_id"], "part": name, "sold": _when(r["create_time"])} for r in gone]
+            n = sum(1 for r in rs if r["order_id"] in live)
+            parts.append({"part": name, "start": _when(rs[0]["create_time"]), "file": n, "tiktok": n + len(gone), "missing": len(gone),
+                          "cancelled": sum(1 for r in rs if r["status"] == "CANCELLED")})
+        unpaid += [{"order": r["order_id"]} for r in every if r["status"] == "CANCELLED" and r["order_id"] not in csv and r["order_id"] not in _homes(c, [r["order_id"]])]
     if absent: issue("not_in_file", "On TikTok and still to ship, but not in the file", absent)
 
     # 2. A whole part that is not in the file, although it ran during this live or right next to it.
@@ -284,13 +303,15 @@ def check(c, csv, plan, fresh=True):
 
     if not fresh: note("not_fresh", "TikTok's orders are not up to date right now, so missing orders were not checked", [])
     if cancelled: note("cancelled", "Cancelled on TikTok after the file was made: they will not be packed", cancelled)
+    if unpaid: note("cancelled_missing", "Cancelled on TikTok, but in neither file. Add the Canceled file to see their items in cleanup", unpaid)
     if held: note("on_hold", "Still on hold at TikTok, so not in the file yet", held)
     apis = [s for s in plan["shows"] if s["show"] not in other and s["show"] != show]
     if apis: note("joined", "Separate shows that are joined into this one", [{"show": s["show"], "boxes": s["boxes"], "left": s["left"]} for s in apis])
     if plan["surplus"]: note("surplus", "In this show, but not in this file: they stay", [{"order": x["order"], "status": x["status"]} for x in plan["surplus"]])
     if plan["split_buyers"]: note("split_buyers", "Buyers with more than one box in this live", [{"buyer": b["buyer"], "boxes": len(b["boxes"])} for b in plan["split_buyers"]])
     key = hashlib.sha1(json.dumps([plan["key"], issues], sort_keys=True).encode()).hexdigest()[:16]
-    return {"orders": len(live), "matched": len(live) - len(lost), "parts": parts, "issues": issues, "notes": notes, "fresh": fresh, "key": key}
+    return {"orders": len(live), "matched": len(live) - len(lost), "parts": parts, "issues": issues, "notes": notes, "fresh": fresh, "key": key,
+            "cancelled": len(csv) - len(live)}
 
 
 def bind(c, csv, show, now, emptied=()):
@@ -305,6 +326,9 @@ def bind(c, csv, show, now, emptied=()):
         if n * 2 >= r["n"]:
             c.execute("""INSERT INTO tiktok_rooms(room_id,label,custom_name,start_ts,named) VALUES(?,?,?,?,1)
                          ON CONFLICT(room_id) DO UPDATE SET label=excluded.label, custom_name=excluded.custom_name, named=1""", (room, show, show, r["t"] or 0))
+    for old in emptied:            # cancelled orders are all that is left of a show the API made: they come along
+        if not c.execute("SELECT 1 FROM shipments WHERE import_label=? AND (status<>'cancelled' OR COALESCE(import_batch,'')<>'tiktok-api')", (old,)).fetchone():
+            c.execute("UPDATE shipments SET import_label=? WHERE import_label=?", (show, old))
     for old in emptied:            # a part's own show that has no box left
         if not c.execute("SELECT 1 FROM shipments WHERE import_label=?", (old,)).fetchone():
             c.execute("UPDATE tiktok_rooms SET label=?, custom_name=? WHERE label=?", (show, show, old))
