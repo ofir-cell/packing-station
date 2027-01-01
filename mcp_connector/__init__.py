@@ -17,20 +17,23 @@ workspace, so two companies are two separate connectors and can never mix.
 Wiring: app.py calls ``init_mcp(app, ...)`` once. Nothing here changes an existing route,
 template or table; it adds two tables of its own (hashed sign-in tokens) to platform.db.
 """
+import fcntl
 import json
 import os
 import re
+import tempfile
 import time
 from html import escape
 from urllib.parse import urlencode, urlparse
 
 from flask import Blueprint, Response, jsonify, redirect, request, session
 
-from . import core, shopify
+from . import core, inventory, shopify
 from .oauth import SCOPE, OAuthError, Server
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 CALLS_PER_HOUR = 600
+AT_ONCE = 2                  # questions running together, of the app's 4 workers; the packing stations keep the rest
 _ORG = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,63}$")
 # These two are called by Claude's servers with no cookie, so CSRF does not apply to them.
 CSRF_EXEMPT_PREFIXES = ("/mcp/", "/oauth/mcp/token", "/oauth/mcp/register")
@@ -45,6 +48,18 @@ button,a.btn{font:600 15px inherit;border-radius:10px;padding:10px 18px;border:1
 color:#1a2130;cursor:pointer;text-decoration:none;display:inline-block}button.go{background:#4f46e5;color:#fff;border-color:#4f46e5}
 table{width:100%%;border-collapse:collapse}td,th{text-align:left;padding:8px 6px;border-bottom:1px solid #e4e7ec;font-size:13px}
 form{display:inline}</style></head><body><main>%(body)s</main></body></html>"""
+
+
+def _slot():
+    """One of AT_ONCE places, shared by all workers through file locks (a crashed worker frees its own)."""
+    for n in range(AT_ONCE):
+        f = open(os.path.join(tempfile.gettempdir(), "mcp-connector-%d.lock" % n), "a")
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            f.close()
+    return None
 
 
 def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_2fa, org_access, org_name,
@@ -162,7 +177,8 @@ def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_
             r = page("Connect to Claude",
                      "<h1>Let %s read %s?</h1><p>It will be able to look up, but never change:</p><ul>"
                      "<li>Lives, sales, orders and cancellations</li><li>Picking and packing progress, and who packed</li>"
-                     "<li>Links to packing videos, which still need a sign-in here</li>%s</ul>"
+                     "<li>Links to packing videos, which still need a sign-in here</li>"
+                     "<li>Products, stock, purchase costs, supplier invoices and every pick scan</li>%s</ul>"
                      "<p>It never sees buyers' names, usernames or addresses.</p>"
                      "<p class=muted>The approval goes to <b>%s</b>. Signed in as %s. You can disconnect any time at "
                      "/admin/claude-connector.</p><form method=post action=/oauth/mcp/authorize>%s"
@@ -247,12 +263,13 @@ def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_
             asked = params.get("protocolVersion")
             return rpc(id_, {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
                              "capabilities": {"tools": {}},
-                             "instructions": core.INSTRUCTIONS + (shopify.INSTRUCTIONS if store else ""),
+                             "instructions": core.INSTRUCTIONS + inventory.INSTRUCTIONS
+                             + (shopify.INSTRUCTIONS if store else ""),
                              "serverInfo": {"name": "live-ops-hub", "title": org_name(org), "version": "1.0.0"}})
         if method == "ping":
             return rpc(id_, {})
         if method == "tools/list":
-            return rpc(id_, {"tools": core.TOOLS + (shopify.TOOLS if store else [])})
+            return rpc(id_, {"tools": core.TOOLS + inventory.TOOLS + (shopify.TOOLS if store else [])})
         if method != "tools/call":
             return rpc(id_, error={"code": -32601, "message": "Method not found"})
 
@@ -262,12 +279,16 @@ def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_
         if not rate_ok("mcp:%s" % grant["id"], limit=CALLS_PER_HOUR, window=3600):
             return answer("Too many questions this hour. Try again later.", True)
         name = params.get("name")
+        slot = _slot()
+        if not slot:
+            return answer("Two questions are already running. Ask again when they are answered, one at a time.", True)
         try:
             if store and isinstance(name, str) and name in shopify.NAMES:
                 out = shopify.call_tool(shopify.Store(store), name, params.get("arguments"))
             else:
+                tools = inventory if isinstance(name, str) and name in inventory.NAMES else core
                 with reader(org) as rd:
-                    out = core.call_tool(rd, name, params.get("arguments"))
+                    out = tools.call_tool(rd, name, params.get("arguments"))
         except KeyError:
             return rpc(id_, error={"code": -32602, "message": "Unknown tool"})
         except core.ToolError as e:
@@ -275,6 +296,8 @@ def init_mcp(app, *, pdb, secret_key, get_user, user_roles, user_binding, needs_
         except Exception as e:                    # details go to the log, never to the caller
             print("mcp tool %s failed for %s: %r" % (name, org, e), flush=True)
             return answer("The app could not answer that right now.", True)
+        finally:
+            slot.close()                          # also gives the place back
         audit(grant["username"], "claude.read", org, str(name))
         return answer(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
 

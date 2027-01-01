@@ -119,7 +119,7 @@ def test_connect_and_ask(on):
                   headers={"Authorization": "Bearer " + t["access_token"]})
     assert r.status_code == 202 and not r.data
     tools = _rpc(anon, org, t["access_token"], "tools/list").get_json()["result"]["tools"]
-    assert len(tools) == 7 and all(x["annotations"]["readOnlyHint"] for x in tools)
+    assert len(tools) == 15 and all(x["annotations"]["readOnlyHint"] for x in tools)
     label = "MCP live " + uuid.uuid4().hex[:6]
     c = on.sdb(org)
     sid = "mcp-" + uuid.uuid4().hex[:8]
@@ -130,7 +130,12 @@ def test_connect_and_ask(on):
     c.commit(); c.close()
     # every tool runs against the app's real tables, and none shows the buyer
     for tool, args in (("get_overview", {}), ("list_lives", {}), ("get_live", {"live": label}), ("get_daily_results", {}),
-                       ("list_orders_to_ship", {}), ("find_order", {"code": sid}), ("get_tiktok_activity", {})):
+                       ("list_orders_to_ship", {}), ("find_order", {"code": sid}), ("get_tiktok_activity", {}),
+                       # the stock questions, rows and totals, against the real tables
+                       ("get_inventory_summary", {}), ("list_inventory_products", {}), ("list_stock_moves", {}),
+                       ("list_stock_moves", {"group_by": "live"}), ("list_supplier_invoices", {}), ("list_picks", {}),
+                       ("list_picks", {"group_by": "live"}), ("list_scanned_products", {}), ("list_scanned_products", {"group_by": "product"}),
+                       ("list_packed_lines", {}), ("list_packed_lines", {"group_by": "product"}), ("list_inventory_changes", {})):
         res = _rpc(anon, org, t["access_token"], "tools/call", {"name": tool, "arguments": args}).get_json()["result"]
         assert res["isError"] is False, (tool, res)
         assert "Zelda" not in res["content"][0]["text"] and "Secret Lane" not in res["content"][0]["text"], tool
@@ -297,3 +302,58 @@ def test_shopify_tools_show_only_in_the_workspace_they_were_set_for(on, monkeypa
     res = _rpc(anon, org, t["access_token"], "tools/call", {"name": "get_shopify_sales", "arguments": {}}).get_json()["result"]
     assert res["isError"] and "not installed" in res["content"][0]["text"]
     assert "Shopify" in _admin(on).get("/oauth/mcp/authorize", query_string=p).get_data(as_text=True)
+
+
+# ── stock: what the app itself wrote ─────────────────────────────────────────────
+def test_stock_answers_follow_what_the_app_recorded(on, admin):
+    org = on.DEFAULT_ORG
+    from mcp_connector import inventory
+    for name in ("", None, "Lip", "Lip part 3", "Mask Part12", "PART  7 x"):
+        assert inventory.part_num(name) == on._part_num(name)
+    tag = uuid.uuid4().hex[:8]
+    label, code = "Stock live " + tag, str(10 ** 11 + int(tag, 16) % 10 ** 11)
+    r = admin.post("/api/products/import-pdf/confirm", headers=admin.csrf, json={"mode": "add", "items": [
+        {"name": "Cream " + tag, "barcode": code, "qty": 5, "unit_cost": 3}]}).get_json()
+    assert r["ok"] and r["units"] == 5
+    c = on.sdb(org)
+    c.execute("INSERT INTO shipments(shipment_id,status,platform,import_label) VALUES(?,'pending','tiktok',?)", ("st-" + tag, label))
+    ids = [c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity) VALUES(?,?,?,?,1)",
+                     ("st-" + tag, "O" + tag, str(n), "Item")).lastrowid for n in (1, 2)]
+    c.commit(); c.close()
+    assert admin.post("/api/pick/item/%d/scan" % ids[0], headers=admin.csrf, json={"code": code}).get_json()["ok"]
+    assert admin.post("/api/pick/item/%d/skip" % ids[1], headers=admin.csrf, json={}).get_json()["ok"]
+    _, anon, _, t = _connect(on)
+
+    def ask(tool, **args):
+        res = _rpc(anon, org, t["access_token"], "tools/call", {"name": tool, "arguments": args}).get_json()["result"]
+        assert res["isError"] is False, res
+        out = json.loads(res["content"][0]["text"])
+        return out, [dict(zip(out["columns"], x)) for x in out.get("rows", [])]
+    _, p = ask("list_inventory_products", search=code)
+    assert [(x["units"], x["avg_cost"], x["came_in"], x["went_out"], x["stickers_scanned"]) for x in p] == [(4, 3.0, 5, 1, 1)]
+    _, m = ask("list_stock_moves", product=code)
+    assert [(x["reason"], x["units"], x["live"]) for x in m] == [("sold_at_pick", -1, label), ("supplier_invoice", 5, None)]
+    _, inv = ask("list_supplier_invoices")
+    assert any(x["state"] == "in_stock" and x["units"] >= 5 for x in inv)
+    _, k = ask("list_picks", live=label)
+    assert [x["kind"] for x in k] == ["no_barcode_skip", "scanned"]
+    _, s = ask("list_scanned_products", live=label)
+    assert [(x["kind"], x["sku"]) for x in s] == [("scanned", p[0]["sku"])]
+    c = on.sdb(org); c.execute("UPDATE shipments SET status='packed', packed_at=datetime('now') WHERE shipment_id=?", ("st-" + tag,)); c.commit(); c.close()
+    packed, _ = ask("list_packed_lines", live=label)
+    assert packed["totals"]["taken_off"]["units"] == 1 and packed["totals"]["no_product"]["units"] == 1
+
+
+def test_only_two_questions_run_at_once(on):
+    import mcp_connector as m
+    _, anon, _, t = _connect(on)
+    held = [m._slot(), m._slot()]
+    try:
+        assert all(held) and m._slot() is None
+        res = _rpc(anon, on.DEFAULT_ORG, t["access_token"], "tools/call", {"name": "get_overview"}).get_json()["result"]
+        assert res["isError"] and "already running" in res["content"][0]["text"]
+    finally:
+        for f in held:
+            f.close()
+    res = _rpc(anon, on.DEFAULT_ORG, t["access_token"], "tools/call", {"name": "get_overview"}).get_json()["result"]
+    assert not res["isError"]

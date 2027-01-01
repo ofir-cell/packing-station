@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from .core import _D, MAX_ROWS, ToolError, _tool, clean, date_range
+from .core import _D, MAX_ROWS, ToolError, _tool, check_args, clean, date_range
 
 API_VERSION = "2026-10"
 CALL_SECONDS = 8            # one request to Shopify
@@ -332,15 +332,9 @@ class Store:
 
 
 def call_tool(store, name, args):
-    """Run one Shopify tool, with the same strictness about arguments as core.call_tool."""
+    """Run one Shopify tool."""
     spec = next(t for t in TOOLS if t["name"] == name)
-    args = args or {}
-    if not isinstance(args, dict):
-        raise ToolError("Arguments must be an object.")
-    unknown = set(args) - set(spec["inputSchema"]["properties"])
-    if unknown:
-        raise ToolError("Unknown argument: %s." % ", ".join(sorted(clean(u, 40) for u in unknown)))
-    return getattr(store, _METHODS[name])(args)
+    return getattr(store, _METHODS[name])(check_args(spec, args))
 
 
 NAMES = frozenset(_METHODS)
