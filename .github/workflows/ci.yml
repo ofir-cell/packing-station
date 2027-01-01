@@ -34,13 +34,7 @@ jobs:
           pip install -r requirements.txt pytest pytest-timeout
 
       - name: Tests
-        env:
-          INV_SHOT_DIR: ${{ runner.temp }}
-        run: python -m pytest -q --timeout=600 tests/test_inventory_value.py
-
-      - name: Pictures (temporary)
-        if: always()
-        run: for f in "$RUNNER_TEMP"/*.png; do echo "PIC-START $(basename $f)"; base64 -w 2000 "$f"; echo PIC-END; done
+        run: python -m pytest -q --timeout=600 tests
 
       - name: Inline JS syntax check
         run: python check_js.py
