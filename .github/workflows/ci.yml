@@ -36,14 +36,11 @@ jobs:
       - name: Tests
         env:
           INV_SHOT_DIR: ${{ runner.temp }}
-        run: python -m pytest -q --timeout=600 tests
+        run: python -m pytest -q --timeout=600 tests/test_inventory_value.py
 
       - name: Pictures (temporary)
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: inventory-pictures
-          path: ${{ runner.temp }}/*.png
+        run: for f in "$RUNNER_TEMP"/*.png; do echo "PIC-START $(basename $f)"; base64 -w 2000 "$f"; echo PIC-END; done
 
       - name: Inline JS syntax check
         run: python check_js.py

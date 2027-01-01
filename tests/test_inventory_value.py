@@ -1,6 +1,6 @@
 """Stock value on the Inventory screen: the arithmetic (inventory_value.py), who sees money, that the
 totals follow the filters, and the real page in a real Chrome."""
-import json, os, shutil, sqlite3, subprocess, tempfile, threading, time, uuid
+import json, os, shutil, socketserver, sqlite3, subprocess, tempfile, threading, time, uuid
 from datetime import datetime, timedelta
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
 import pytest
@@ -172,6 +172,10 @@ DRIVER = """<script>(async function(){
 })()</script>"""
 
 
+class _Srv(socketserver.ThreadingMixIn, WSGIServer):      # Chrome keeps spare connections open
+    daemon_threads = True
+
+
 class _Quiet(WSGIRequestHandler):
     def log_message(self, *a): pass
 
@@ -191,7 +195,7 @@ def _serve(A, org, result):
         body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", DRIVER.encode() + b"</body>", 1)
         start(head["s"], [(k, v) for k, v in head["h"] if k.lower() != "content-length"] + [("Content-Length", str(len(body)))])
         return [body]
-    srv = WSGIServer(("127.0.0.1", 0), _Quiet); srv.set_app(app)
+    srv = _Srv(("127.0.0.1", 0), _Quiet); srv.set_app(app)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
