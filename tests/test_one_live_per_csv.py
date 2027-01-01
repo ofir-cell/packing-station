@@ -282,6 +282,13 @@ def test_file_of_another_live_under_a_new_name_is_stopped(appmod, shop, up):
     assert {v[0][1] for v in _where(appmod, shop).values()} == {"Live " + shop.t}
 
 
+def test_while_updates_are_off_a_missing_order_proves_nothing(appmod, shop, up, monkeypatch):
+    ids = shop.live(); shop.sweep(); shop.sell("new", 1)                # sold after the updates were switched off
+    monkeypatch.setattr(appmod, "_tt_autosync_on", lambda: False)
+    d = up(shop.csv(ids[1:] + ["new" + shop.t]))
+    assert d["ok"] and [n["kind"] for n in d["joined"]["notes"]] == ["not_fresh"] and len(_where(appmod, shop)) == 6
+
+
 def test_a_different_live_hours_later_is_no_difference(appmod, shop, up):
     ids = shop.live(); shop.sell("n1", 1, room="RN" + shop.t, at=shop.start + 2 * 86400); shop.sweep()
     assert up(shop.csv(ids))["ok"]

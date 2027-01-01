@@ -196,12 +196,16 @@ def _when(ts):
     return datetime.fromtimestamp(ts).strftime("%b %d, %-I:%M %p") if ts else ""
 
 
-def check(c, csv, plan):
-    """Is this file the same live TikTok saw? issues stop the import until a person decides; notes only inform."""
+def check(c, csv, plan, fresh=True):
+    """Is this file the same live TikTok saw? issues stop the import until a person decides; notes only inform.
+    fresh=False: TikTok's orders are not up to date (updates are off, paused or failing), so an order that is
+    missing on one side proves nothing. Then only what the system itself knows is checked."""
     show = plan["show"]
     seen, homes = _seen(c, csv), _homes(c, csv)
     issues, notes, parts = [], [], []
-    def issue(kind, title, rows): issues.append({"kind": kind, "title": title, "count": len(rows), "rows": rows[:MAX_ROWS]})
+    def issue(kind, title, rows):
+        if not fresh and kind in ("not_in_file", "part_left_out", "not_on_tiktok", "cancelled_in_file", "no_package"): return
+        issues.append({"kind": kind, "title": title, "count": len(rows), "rows": rows[:MAX_ROWS]})
     def note(kind, title, rows): notes.append({"kind": kind, "title": title, "count": len(rows), "rows": rows[:MAX_ROWS]})
     live = {oid for oid, o in csv.items() if o["live"]}
     sent = [s for s in seen.values() if s["create_time"]]
@@ -278,6 +282,7 @@ def check(c, csv, plan):
     byhand = [h for h in plan["hand"] if csv[h["order"]]["live"]]
     if byhand: issue("boxes", "The box was already worked on, so it stays as it is", [{"order": h["order"], "box": h["box"], "why": h["why"]} for h in byhand])
 
+    if not fresh: note("not_fresh", "TikTok's orders are not up to date right now, so missing orders were not checked", [])
     if cancelled: note("cancelled", "Cancelled on TikTok after the file was made: they will not be packed", cancelled)
     if held: note("on_hold", "Still on hold at TikTok, so not in the file yet", held)
     apis = [s for s in plan["shows"] if s["show"] not in other and s["show"] != show]

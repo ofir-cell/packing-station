@@ -7031,12 +7031,13 @@ def api_shipments_import():
     joined = None; elsewhere = {}; _dead = set()
     if platform == "tiktok":
         _tt_rooms_ensure(c); c.commit()
+        _fresh = _tt_fresh(current_org() or DEFAULT_ORG)
         c.execute("BEGIN IMMEDIATE")   # nobody changes a box between the check and the join
         try:
             _csv = live_compare.read_csv(norm)
             if live_compare.known(c, _csv):
                 plan = live_compare.compare(c, _csv, label)
-                chk = live_compare.check(c, _csv, plan)
+                chk = live_compare.check(c, _csv, plan, _fresh)
                 _boss = "admin" in session_roles()   # only the admin may open a live that doesn't match
                 if not _boss:                        # others see what kind of difference, not the hidden orders
                     for _i in chk["issues"] + chk["notes"]: _i["rows"] = []
@@ -21503,6 +21504,14 @@ def _tt_swept_at(org, shop_id, ts=None):
         r=c.execute("SELECT swept_at FROM tiktok_shops WHERE org_id=? AND shop_id=?",(org,str(shop_id))).fetchone()
         return int((r["swept_at"] if r else 0) or 0)
     finally: c.close()
+
+def _tt_fresh(org):
+    """Are TikTok's orders up to date? (updates on, and every connected shop swept whole in the last half hour)"""
+    if not _tt_autosync_on() or _tt_is_paused(org): return False
+    c=pdb()
+    try: shops=[r["shop_id"] for r in c.execute("SELECT shop_id FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]
+    finally: c.close()
+    return bool(shops) and all(_tt_swept_at(org,s)>time.time()-1800 for s in shops)
 
 def _tt_take_page(org, shop_id, orders):
     """Take in one page of orders. Returns (new or changed, left for the next sweep)."""
