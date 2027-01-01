@@ -15505,7 +15505,7 @@ function render(){
   m.innerHTML='<div id="nbwrap"></div><div class="bar-row"><div class="bar"><i style="width:'+pct+'%"></i></div>'+
     '<div class="bar-txt" id="bartxt">'+d.done+' of '+d.total+' done</div>'+
     '<label class="tgl"><input type="checkbox" id="onlytodo"'+(ONLY_TODO?' checked':'')+'> Only what needs work</label></div>'+
-    (rows.length?'<div class="list">'+rows.map(card).join('')+'</div>':'<div class="empty">Everything from this live is done.</div>');
+    (rows.length?'<div class="list">'+rows.map(card).join('')+'</div>':'<div class="empty">No other product from this live needs work.</div>');
   document.getElementById('onlytodo').addEventListener('change',function(e){ONLY_TODO=e.target.checked;render();});
   Array.prototype.forEach.call(m.querySelectorAll('.card'),wire);
   loadNB();
