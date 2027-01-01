@@ -14,14 +14,16 @@ Which product a line was, in this order. The first answer wins:
   2. the scan log and the match log, which survive when a show is deleted and uploaded again;
   3. the packing table's scan; 4. a Cleanup or live sale row; 5. the listing's own SKU.
 These are certain. Estimated, and always shown apart: the listing's title reads like one product, a
-second entry of the same product that only ever went out, and stock that came off for a show that
-was deleted before the scan log existed. What is left has no product at all; it is counted and
-explained, and never spread over products.
+second entry of the same product that sold more than it received, stock that came off for a show that
+was deleted before the scan log existed, and goods that came in before pickers scanned products and
+have hardly been scanned since (`quiet`: units left unnamed in those weeks, and these are the
+products that could have been them; a look at the shelf settles it). What is left has no product at
+all; it is counted and explained, and never spread over products.
 """
 import math
 import re
 from collections import namedtuple
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import inventory_value as IV
 
@@ -29,9 +31,16 @@ GONE = ("packed", "shipped")
 CARRIER_HAS_IT = {"IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED", "RETURNED", "EXCEPTION", "COMPLETED"}
 KIT = "**KIT**"
 # Why today's stock and the calculation differ. Worded on the screen (templates_stock_rebuild.py).
-WHY = ("never", "bundle", "no_pack", "waiting", "history", "title", "twin", "deleted", "twice", "other")
+WHY = ("never", "bundle", "no_pack", "waiting", "history", "title", "twin", "quiet", "deleted", "twice", "other")
 UNKNOWN = ("before", "no_barcode", "ticked", "no_pick", "gone_product")
-_STOP = set("the and for with new of in a an to by oz ml fl g gr kg pack pcs pc ct size full set each".split())
+QUIET_DAYS, QUIET_UNITS = 21, 8                                 # sold this little in this long = hardly scanned
+_STOP = set("the and for with new of in a an to by oz ml fl g gr kg pack pcs pc ct size full set each w m l eau de du edp edt parfum perfume"
+            " toilette spray spr vial mini travel half box boxed unboxed women woman womens men man mens femme homme pour none color shade".split())
+# One brand, several spellings: an invoice writes YSL, the barcode database writes it out.
+_SAME = [(re.compile(r"(?<![a-z])(?:" + a + r")(?![a-z])"), " " + b + " ") for a, b in (
+    ("yves saint laurent", "ysl"), ("dolce (?:&|and)? ?gabbana|d ?& ?g", "dg"), ("jean paul gaultier", "jpg"), ("carolina ch", "carolina herrera"),
+    ("paco rabanne|paco", "rabanne"), ("giorgio armani", "armani"), ("moroccan oil", "moroccanoil"), ("(?:perfume|fragrance) mist", "mist"))]
+_UNIT = re.compile(r"(\d*\.?\d+)\s*(fl\.?\s*oz|oz|ounces?|ml|g|gr)\b")
 
 
 def _utc(s):
@@ -58,13 +67,42 @@ def _q(c, sql, args=()):
         raise
 
 
+def _check(s):
+    """The last digit a barcode must have, from the digits before it."""
+    return str(-sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(reversed(s))) % 10)
+
+
 def _code(s):
-    """A UPC and the same number with the leading zero of an EAN are one code."""
+    """A UPC and the same number with the leading zero of an EAN are one code. So is a 13-digit
+    barcode that an invoice cut to 12: the last digit follows from the others."""
     s = str(s or "").strip()
-    return s.lstrip("0") if s.isdigit() and 8 <= len(s) <= 14 and len(s.lstrip("0")) >= 7 else ""
+    if not (s.isdigit() and 8 <= len(s) <= 14 and len(s.lstrip("0")) >= 7): return ""
+    while len(s) > 12 and s[0] == "0": s = s[1:]
+    if len(s) == 12 and _check(s[:-1]) != s[-1]: s += _check(s)
+    return s.lstrip("0")
 
 
-def _words(name): return [w for w in re.findall(r"[a-z0-9]+", str(name or "").lower()) if w not in _STOP]
+def _plain(name):
+    s = str(name or "").lower().replace("'", "").replace("\u2019", "")
+    for a, b in _SAME: s = a.sub(b, s)
+    return s
+
+
+def _words(name): return [w for w in re.findall(r"[a-z0-9]+", _UNIT.sub(" ", _plain(name))) if w not in _STOP]
+
+
+def _sizes(name):
+    """Sizes in ml (or grams): 0.33 oz and 10 ml are the same bottle."""
+    return [float(n) * (29.57 if u[0] in "fo" else 1) for n, u in _UNIT.findall(_plain(name))]
+
+
+def _kind(name):
+    """(for men, a sample vial): his is not hers, and a vial is not the bottle."""
+    has = lambda words: bool(re.search(r"(?<![a-z])(?:" + words + r")(?![a-z])", _plain(name)))
+    return has("homme|uomo|men|mens|him|m"), has("vial|sample")
+
+
+def _other_size(a, b): return bool(a and b) and not any(abs(x - y) <= .14 * max(x, y) for x in a for y in b)
 
 
 _Move = namedtuple("_Move", "id sku qty note po_id moved_at moved_by kind")
@@ -73,7 +111,8 @@ _Move = namedtuple("_Move", "id sku qty note po_id moved_at moved_by kind")
 class _Names:
     """Finds the one product a name reads like, or none when two are about as close."""
     def __init__(self, names):
-        self.words = {k: set(_words(n)) for k, n in names.items()}
+        self.words, self.size = {k: set(_words(n)) for k, n in names.items()}, {k: _sizes(n) for k, n in names.items()}
+        self.kind = {k: _kind(n) for k, n in names.items()}
         df = {}
         for ws in self.words.values():
             for w in ws: df[w] = df.get(w, 0) + 1
@@ -86,7 +125,7 @@ class _Names:
                 if df[w] <= 400: self.by.setdefault(w, []).append(k)
 
     def best(self, name, least, lead=.08, skip=None):
-        ws = set(_words(name))
+        ws, size, kind = set(_words(name)), _sizes(name), _kind(name)
         if len(ws) < 2: return None
         mine = sum(self.w.get(w, self.rare) for w in ws); hits = {}
         for w in ws:
@@ -96,6 +135,7 @@ class _Names:
             if k == skip: continue
             other = self.words[k]; a = {w for w in ws if w.isdigit()}; b = {w for w in other if w.isdigit()}
             if a and b and not a & b: continue                  # shade 110 is not shade 220
+            if _other_size(size, self.size[k]) or kind != self.kind[k]: continue      # the mini is not the full size
             top.append((2 * common / (mine + sum(self.w[w] for w in other)), k))
         top.sort(key=lambda x: (-x[0], str(x[1])))
         if not top or top[0][0] < least or (len(top) > 1 and top[0][0] - top[1][0] < lead): return None
@@ -103,8 +143,9 @@ class _Names:
 
 
 def _group(products):
-    """{sku: group}. Products that carry the same barcode are one product."""
-    g, by = {}, {}
+    """{sku: group}. Products that carry the same barcode are one product. So are a supplier's item
+    number and the entry whose name carries that number in brackets, when the names agree."""
+    g, by, products = {}, {}, list(products)
     for p in products:
         sku = p["sku"]; root = sku
         for code in {_code(p["barcode"]), _code(sku)} - {""}:
@@ -116,6 +157,14 @@ def _group(products):
                 for k, v in g.items():
                     if v == old: g[k] = root
             by.setdefault(code, sku)
+    name = {p["sku"]: p["name"] or "" for p in products}
+    for sku, n in name.items():
+        for no in re.findall(r"\((\d{5,6})\)", n):
+            a, b = set(_words(n)), set(_words(name.get(no, "")))
+            if b and no != sku and g[no] != g[sku] and len(a & b) >= .7 * len(b):
+                old = g[no]
+                for k, v in g.items():
+                    if v == old: g[k] = g[sku]
     return g
 
 
@@ -145,6 +194,15 @@ def _invoices(rows):
     return twice
 
 
+def _first_invoice(receipts):
+    """The day stock really started to be recorded: a few units of a trial months earlier don't count."""
+    every, n = sum(m.qty for m in receipts), 0
+    for m in receipts:
+        n += m.qty
+        if n * 50 >= every and m.moved_at: return _utc(m.moved_at)
+    return ""
+
+
 def rebuild(c, part_of, once=()):
     """The whole comparison. once = ids of invoices from `twice` to leave out (imported twice)."""
     once = {int(x) for x in once if str(x).isdigit()}
@@ -160,7 +218,9 @@ def rebuild(c, part_of, once=()):
     receipts = sorted((m for ms in moves.values() for m in ms if m.kind == "in"), key=lambda m: m.id)
     twice = _invoices(receipts)
     left_out = {i for v in twice if v["id"] in once for i in v["ids"]}
-    came, since = {}, {}
+    came, since, first_in = {}, {}, _first_invoice(receipts)
+    last = max([_utc(m.moved_at) for ms in moves.values() for m in ms[-1:]] or [""])      # the latest thing that happened to stock
+    lately = (datetime.fromisoformat(last) - timedelta(days=QUIET_DAYS)).strftime("%Y-%m-%d %H:%M:%S") if len(last) == 19 else ""
     for sku, p in prods.items():
         ms = moves.get(sku, []); cut = -1
         for i, m in enumerate(ms):
@@ -171,7 +231,7 @@ def rebuild(c, part_of, once=()):
         start = p["oh"] - sum(m.qty or 0 for m in after)
         since[sku] = _utc(ms[cut].moved_at) if cut >= 0 else ""
         came[sku] = {"start": start, "in": sum(m.qty for m in after if m.kind != "out" and m.id not in left_out),
-                     "counted": cut >= 0}
+                     "counted": cut >= 0, "got": [(_utc(m.moved_at), m.qty) for m in after if m.kind == "in" and m.id not in left_out]}
 
     # ── what the system knows about each sticker ──
     exact, loose, photo = {}, {}, set()
@@ -296,12 +356,13 @@ def rebuild(c, part_of, once=()):
         k = (r["o"], (r["sku"] or "").strip(), (r["n"] or "").strip()); rank = (gone, bool(r["picked"]), moved)
         if k not in owner or owner[k][0] < rank: owner[k] = (rank, r["sid"])
 
-    left, unknown, used, doubles, again = {}, dict.fromkeys(UNKNOWN, 0), set(), 0, {}
+    left, unknown, used, doubles, again, old = {}, dict.fromkeys(UNKNOWN, 0), set(), 0, {}, 0
 
     def out(sku, q, came_off, why, sure, when):
         """One product of one line. came_off = units the stock already went down by."""
         if since.get(sku) and when and when <= since[sku]: return   # before the count: already in it
-        e = left.setdefault(sku, {"sure": 0, "est": 0, "why": {}})
+        e = left.setdefault(sku, {"sure": 0, "est": 0, "why": {}, "lately": 0})
+        if when and when >= lately: e["lately"] += q
         e["sure" if sure else "est"] += q
         if q > came_off: e["why"][why] = e["why"].get(why, 0) + q - came_off
 
@@ -325,6 +386,7 @@ def rebuild(c, part_of, once=()):
             # A show deleted and uploaded again: its first deduction belongs to this same line.
             if not off.get(sku) and (gone or moved): again[sku] = again.get(sku, 0) + r["q"] * n
         if named: continue
+        if when and when < first_in: old += r["q"]; continue    # sold before any stock was recorded: not part of it
         ev = [e for e in events.get(r["sid"], ()) if (e["detail"] or "").startswith("#" + st + " ")]
         unknown["no_barcode" if (r["l"], st, part) in photo or any(e["action"] in ("item_photo", "item_skipped_nobarcode") for e in ev)
                 else "before" if when and (not scans_from or when < scans_from) else "ticked" if r["picked"] else "no_pick"] += r["q"]
@@ -382,9 +444,9 @@ def rebuild(c, part_of, once=()):
     rows, active = {}, {group[k] for k, p in prods.items() if not p["archived"]}
     for sku, p in prods.items():
         if group[sku] not in active: continue
-        g = rows.setdefault(group[sku], {"skus": [], "in": 0, "start": 0, "sure": 0, "est": 0, "pos": 0, "neg": 0, "counted": False, "why": {}})
-        x, e = came[sku], left.get(sku, {"sure": 0, "est": 0, "why": {}})
-        g["skus"].append(sku); g["in"] += x["in"]; g["start"] += x["start"]; g["counted"] |= x["counted"]
+        g = rows.setdefault(group[sku], {"skus": [], "in": 0, "start": 0, "sure": 0, "est": 0, "pos": 0, "neg": 0, "counted": False, "why": {}, "lately": 0, "got": []})
+        x, e = came[sku], left.get(sku, {"sure": 0, "est": 0, "why": {}, "lately": 0})
+        g["skus"].append(sku); g["in"] += x["in"]; g["start"] += x["start"]; g["counted"] |= x["counted"]; g["lately"] += e["lately"]; g["got"] += x["got"]
         for k in ("sure", "est"): g[k] += e[k]
         for k, v in e["why"].items(): g["why"][k] = g["why"].get(k, 0) + v
         if not p["archived"]: g["pos"] += max(0, p["oh"])       # the screen leaves archived stock out
@@ -392,6 +454,7 @@ def rebuild(c, part_of, once=()):
     for g in rows.values():
         g["main"] = max(g["skus"], key=lambda s: (not prods[s]["archived"], came[s]["in"], prods[s]["oh"], s))
     _twins(rows, prods)
+    maybe = _quiet(rows, scans_from, unknown)
 
     out_rows = []
     for key, g in rows.items():
@@ -404,7 +467,7 @@ def rebuild(c, part_of, once=()):
         if rest: why["twice" if rest > 0 else "other"] = rest
         out_rows.append({"sku": g["main"], "name": p["name"] or g["main"], "variant": p["variant_name"] or "", "code": p["barcode"] or "",
                          "in": g["in"], "start": g["start"], "out": g["sure"], "est": g["est"], "calc": calc, "today": today, "gap": calc - today,
-                         "counted": g["counted"], "cost": round(p["cost"] or max([prods[s]["cost"] for s in g["skus"]] + [0]), 2), "twin": g.get("twin", ""),
+                         "counted": g["counted"], "cost": round(p["cost"] or max([prods[s]["cost"] for s in g["skus"]] + [0]), 2), "twin": g.get("twin", ""), "quiet": g["quiet"],
                          "more": len(g["skus"]) - 1, "why": sorted(([k, v] for k, v in why.items() if v), key=lambda x: -abs(x[1]))})
     out_rows.sort(key=lambda r: (-abs(r["gap"]), r["name"].lower()))
     pos = lambda k: sum(max(0, r[k]) for r in out_rows)
@@ -412,27 +475,47 @@ def rebuild(c, part_of, once=()):
     lost = sum(unknown.values()); sure, est = sum(r["out"] for r in out_rows), sum(r["est"] for r in out_rows)
     total = {"products": len(out_rows), "in": sum(r["in"] for r in out_rows), "start": sum(r["start"] for r in out_rows), "out": sure, "est": est,
              "unknown": lost, "calc": pos("calc"), "calc_value": val("calc"), "today": pos("today"), "today_value": val("today"),
-             "low": max(0, pos("calc") - lost), "short": -sum(min(0, r["calc"]) for r in out_rows), "short_products": sum(r["calc"] < 0 for r in out_rows),
+             "low": max(0, pos("calc") - (lost - unknown["before"]) - maybe), "old": old, "quiet": sum(r["quiet"] for r in out_rows),
+             "quiet_products": sum(1 for r in out_rows if r["quiet"]), "short": -sum(min(0, r["calc"]) for r in out_rows), "short_products": sum(r["calc"] < 0 for r in out_rows),
              "named_pct": round(100 * (sure + est) / (sure + est + lost)) if sure + est + lost else 100, "changed": sum(1 for r in out_rows if r["gap"]),
              "doubles": doubles, "deleted_boxes": len(lost_boxes), "redone": redone, "scans_from": (scans_from or "")[:10],
-             "since": min([m.moved_at[:10] for m in receipts if m.moved_at] or [""]),
+             "since": first_in[:10],
              "no_name": sum(1 for r in out_rows if r["name"].startswith("New product"))}
     return {"rows": out_rows, "total": total, "unknown": [[k, unknown[k]] for k in UNKNOWN if unknown[k]],
             "twice": [{k: v[k] for k in ("id", "at", "who", "lines", "units", "first_at")} | {"once": v["id"] in once} for v in twice][:50]}
 
 
 def _twins(rows, prods):
-    """An entry that only came in and can't be scanned, and an entry that was only ever scanned, with
-    names that read the same and no other candidate close to either: one product under two codes."""
+    """An entry that came in and can't be scanned, and an entry that sold more than it ever received,
+    with names that read the same and no other candidate close to either: one product under two codes."""
     name = lambda g: "%s %s" % (prods[g["main"]]["name"] or "", prods[g["main"]]["variant_name"] or "")
-    fits = lambda s: bool(_code(prods[s]["barcode"]) or _code(s))
-    ins = {k: name(g) for k, g in rows.items() if g["in"] + g["start"] > 0 and not (g["sure"] and any(fits(s) for s in g["skus"]))}
-    outs = {k: name(g) for k, g in rows.items() if g["in"] + g["start"] <= 0 and g["sure"] > 0 and not (prods[g["main"]]["name"] or "").startswith("New product")}
+    had = lambda g: g["in"] + g["start"]
+    ins = {k: name(g) for k, g in rows.items() if had(g) > 0 and not any(_code(prods[s]["barcode"]) or _code(s) for s in g["skus"])}
+    outs = {k: name(g) for k, g in rows.items() if k not in ins and g["sure"] > max(0, had(g)) and not (prods[g["main"]]["name"] or "").startswith("New product")}
     a, b = _Names(ins), _Names(outs)
     for k in list(outs):
-        m = a.best(outs[k], .72)
-        if m is None or m == k or b.best(ins[m], .72) != k: continue
-        g, d = rows[m], rows.pop(k)
-        g["est"] += d["sure"] + d["est"]; g["start"] += d["start"] + d["in"]; g["skus"] += d["skus"]; g["twin"] = prods[d["main"]]["name"]
-        for f in ("pos", "neg"): g[f] += d[f]
+        m = a.best(outs[k], .6)
+        if m is None or b.best(ins[m], .6) != k: continue
+        g, d = rows[m], rows.pop(k); own = min(d["sure"], max(0, had(d)))    # what it received itself, it sold itself
+        g["sure"] += own; g["est"] += d["sure"] - own + d["est"]; g["start"] += d["start"]; g["in"] += d["in"]; g["skus"] += d["skus"]; g["twin"] = prods[d["main"]]["name"]
+        for f in ("pos", "neg", "lately", "got"): g[f] += d[f]
         for w, v in d["why"].items(): g["why"][w] = g["why"].get(w, 0) + v
+
+
+def _quiet(rows, scans_from, unknown):
+    """Goods that came in before pickers scanned products, and that are still on the books though
+    hardly any were scanned lately. Units left unnamed in those weeks, so these most likely left then.
+    Never more than the units that did leave unnamed. Returns what could still be wrong the same way."""
+    start, early, other = _utc(scans_from), [], 0
+    for g in rows.values():
+        g["quiet"] = 0
+        if not start or g["counted"]: continue
+        was = sum(q for t, q in g["got"] if t and t < start)
+        stay = min(was, g["start"] + g["in"] - g["sure"] - g["est"] - sum(q for t, q in g["got"] if not t or t >= start))
+        if stay <= 0: continue
+        if g["lately"] <= QUIET_UNITS: early.append((stay, g))
+        else: other += stay
+    for stay, g in sorted(early, key=lambda x: -x[0]):
+        n = min(stay, unknown["before"])
+        if n: g["quiet"] = n; g["est"] += n; g["why"]["quiet"] = n; unknown["before"] -= n
+    return min(other, unknown["before"])

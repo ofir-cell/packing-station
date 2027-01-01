@@ -36,7 +36,8 @@ CHANGED = _any("manual adjustment", "stock take", "return restock", "set by ", "
 ON_INVOICE = "(po_id IS NOT NULL OR " + _any("PDF PO import", "PO receive") + ")"
 KIND = "CASE WHEN " + WENT_OUT + " THEN 'out' WHEN qty<=0 OR " + CHANGED + " THEN 'change' ELSE 'in' END"
 _CODE = "TRIM(COALESCE(barcode,''))"
-SCANNABLE = "(LENGTH(" + _CODE + ") BETWEEN 8 AND 14 AND " + _CODE + " NOT GLOB '*[^0-9]*')"
+def _digits(x): return "(LENGTH(" + x + ") BETWEEN 8 AND 14 AND " + x + " NOT GLOB '*[^0-9]*')"
+SCANNABLE = "(" + _digits(_CODE) + " OR " + _digits("sku") + ")"        # a scan looks in both
 
 # Filters that point at what makes the total wrong. Added to the screen's existing chips.
 BUCKETS = {

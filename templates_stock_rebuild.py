@@ -61,15 +61,16 @@ function sg(n){return (n>0?'+':n<0?'\u2212':'')+int(Math.abs(n));}
 function cls(n){return n<0?'down':n>0?'up':'';}
 function day(t){if(!t)return'';var d=new Date(String(t).replace(' ','T')+(String(t).length>10&&String(t).indexOf('T')<0?'Z':String(t).length===10?'T12:00':''));return isNaN(d)?esc(t):d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});}
 var WHY={never:'left and never came off stock',bundle:'first product of a bundle',no_pack:'shipped with no packing video',waiting:'picked, not packed yet',
-  history:'found only in the scan history',title:'named by its listing, estimated',twin:'scanned under another entry',deleted:'from a deleted show, estimated',
+  history:'found only in the scan history',title:'named by its listing, estimated',twin:'sold under another entry of it',quiet:'probably sold before scanning began',deleted:'from a deleted show, estimated',
   twice:'came off more than once',other:'came off with no order behind it'};
 var UNK={before:'left before pickers scanned products',no_barcode:'were photographed or skipped as no barcode, and not named since',ticked:'were ticked as picked, with no scan',
   no_pick:'were packed or shipped with no pick recorded',gone_product:'belong to a product that was deleted'};
 var FILT=[['all','All',function(){return true;}],['high','Shows too much',function(r){return r.gap<0;}],['low','Shows too little',function(r){return r.gap>0;}],
-  ['short','More left than came in',function(r){return r.calc<0;}],['est','Has an estimate',function(r){return r.est>0;}],['same','Agrees',function(r){return !r.gap;}]];
+  ['quiet','Check on the shelf',function(r){return r.quiet>0;}],
+  ['twin','Listed twice',function(r){return r.twin||r.more;}],['short','Missing invoice',function(r){return r.calc<0;}],['same','Agrees',function(r){return !r.gap;}]];
 function why(r){
   var h=r.why.map(function(w){return '<div><b class="num">'+sg(w[1])+'</b> '+WHY[w[0]]+'</div>';}).join('');
-  if(r.calc<0)h+='<div>An invoice is probably missing</div>';
+  if(r.calc<0)h+='<div>Sold more than came in: an invoice is probably missing</div>';if(r.quiet)h+='<div>Hardly scanned in 3 weeks. Count it to be sure</div>';
   return h||'Agrees';
 }
 function summary(){
@@ -83,10 +84,12 @@ function summary(){
     '<i>=</i><div><div class="l">Calculated</div><div class="v num">'+int(t.calc)+'</div><div class="s">units</div></div></div>';
   h+='<div class="card hist"><h2>'+(t.unknown?t.named_pct+'% of the units that left have a product name':'Every unit that left has a product name')+'</h2><div class="track"><i style="width:'+t.named_pct+'%"></i></div>';
   if(t.unknown){
-    h+='<div class="s"><b class="num">'+int(t.unknown)+'</b> units left and nobody recorded which product they were, so they are still in the calculated number. The real stock is probably between <b class="num">'+int(t.low)+'</b> and <b class="num">'+int(t.calc)+'</b> units.</div><ul>'+
+    h+='<div class="s"><b class="num">'+int(t.unknown)+'</b> more units left and nobody recorded which product they were, so some may still be in the calculated number. It can be as low as <b class="num">'+int(t.low)+'</b> units.</div><ul>'+
       D.unknown.map(function(u){return '<li><b class="num">'+int(u[1])+'</b> '+UNK[u[0]]+(u[0]==='before'&&t.scans_from?' (from '+day(t.scans_from)+')':'')+'</li>';}).join('')+'</ul>';
   }
-  var x=[];if(t.deleted_boxes)x.push('<b>'+int(t.deleted_boxes)+'</b> boxes of deleted shows were recovered from the scan history');
+  var x=[];if(t.quiet)x.push('<b>'+int(t.quiet)+'</b> units of <b>'+int(t.quiet_products)+'</b> products came in before pickers scanned products and were hardly scanned since. They are taken off here as probably sold. Count them on the shelf to be sure');
+  if(t.old)x.push('<b>'+int(t.old)+'</b> units left before the first invoice was entered, so they are not part of this stock');
+  if(t.deleted_boxes)x.push('<b>'+int(t.deleted_boxes)+'</b> boxes of deleted shows were recovered from the scan history');
   if(t.doubles)x.push('<b>'+int(t.doubles)+'</b> units sat in two shows and were counted once');
   if(t.no_name)x.push('<b>'+int(t.no_name)+'</b> products have only a barcode and no name, so they could not be compared with invoice names');
   if(x.length)h+='<ul><li>'+x.join('</li><li>')+'</li></ul>';
@@ -123,8 +126,8 @@ $('sum').addEventListener('change',function(e){if(e.target.type!=='checkbox')ret
 $('csv').addEventListener('click',function(){
   // A cell that starts with = + - @ would run as a formula in Excel. Real numbers stay numbers.
   var cell=function(v){if(typeof v==='number')return v;v=String(v==null?'':v);if(/^[=+\-@\t\r]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"';};
-  var out=[['SKU','Name','Variant','Barcode','Came in','Left, known','Left, estimated','Calculated','Today','Difference','Unit cost','Why']].concat(shown().map(function(r){
-    return [r.sku,r.name,r.variant,r.code,r.in+r.start,r.out,r.est,r.calc,r.today,r.gap,r.cost,r.why.map(function(w){return w[1]+' '+WHY[w[0]];}).join('; ')];}));
+  var out=[['SKU','Name','Variant','Barcode','Came in','Left, known','Left, estimated','Calculated','Today','Difference','Probably sold before scanning','Unit cost','Why']].concat(shown().map(function(r){
+    return [r.sku,r.name,r.variant,r.code,r.in+r.start,r.out,r.est,r.calc,r.today,r.gap,r.quiet,r.cost,r.why.map(function(w){return w[1]+' '+WHY[w[0]];}).join('; ')];}));
   var a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+out.map(function(r){return r.map(cell).join(',');}).join('\r\n')],{type:'text/csv'}));a.download='stock-check.csv';a.click();
 });
 load();

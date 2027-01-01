@@ -13,7 +13,7 @@ DRIVER = """<script>(async function(){
     await until(function(){return document.body.getAttribute('data-ready')},'the numbers');
     out.big=all('.big,.mid');out.eq=all('.eq .v');out.hist=all('.hist h2')[0];out.li=all('.hist li');
     out.row=all('#rows tr:first-child td').map(function(x){return x.replace(/^(Came in|Left, known|Left, estimated|Calculated|Today|Difference)/,'')});
-    out.high=chip('high');out.same=chip('same');out.short=chip('short');chip('all');
+    out.high=chip('high');out.same=chip('same');out.short=chip('short');out.quiet=chip('quiet');chip('all');
     var q=document.getElementById('q');q.value='serum';q.dispatchEvent(new Event('input'));out.found=all('#rows .nm');
     out.wide=document.documentElement.scrollWidth-innerWidth;
   }catch(e){out.error=String(e)+' '+document.getElementById('sum').textContent.slice(0,200)}
@@ -44,7 +44,7 @@ def test_the_screen_explains_the_gap(appmod, shop, size):
     assert r["big"] == ["26", "28", "\u22122"] and r["eq"] == ["32", "8", "0", "2", "26"]      # 32 - 8 - 0 + 2 = 26
     assert r["hist"] == "80% of the units that left have a product name" and "2 were ticked as picked, with no scan" in r["li"]
     assert r["row"][0].startswith("Lip Oil <b>") and r["row"][1:] == ["20", "3", "0", "17", "19", "\u22122", "\u22122 left and never came off stock"]
-    assert r["high"] == ["Lip Oil <b>"] and sorted(r["same"]) == ["Mascara", "Serum"] and r["short"] == ["Mascara"] and r["found"] == ["Serum"] and r["wide"] <= 0, r
+    assert r["high"] == ["Lip Oil <b>"] and sorted(r["same"]) == ["Mascara", "Serum"] and r["short"] == ["Mascara"] and r["quiet"] == [] and r["found"] == ["Serum"] and r["wide"] <= 0, r
     assert list(s.c.iterdump()) == before
 
 
@@ -61,14 +61,15 @@ def test_take_pictures_of_the_check(appmod, shop):
     for k, nm in enumerate(names):
         for sh in ("Rose", "Sand", "Berry", "Coral"):
             sku = "1%05d" % (len(stock) + 1); came = R.randint(60, 240); noupc = len(stock) % 9 == 4
-            s.product(sku, came, name=nm, variant=sh, cost=round(R.uniform(3, 18), 2), code="SUP-%d" % len(stock) if noupc else None, at="2026-11-20 10:%02d:%02d" % (k, len(stock) % 50)); stock[sku] = came
+            s.product(sku, came, name=nm, variant=sh, cost=round(R.uniform(3, 18), 2), code="SUP-%d" % len(stock) if noupc else None, at="2026-10-29 10:%02d:%02d" % (k, len(stock) % 50)); stock[sku] = came
             scan = sku
             if noupc: scan = "84012%07d" % len(stock); s.product(scan, name=nm + " " + sh, code=scan)
-            for _ in range(R.randint(20, min(came, 90))):
+            for _ in range(0 if len(stock) % 11 == 6 else R.randint(20, min(came, 90))):
                 n += 1; x = R.random()
                 s.order("B%d" % n, str(n), "" if x > .86 else scan, off=x < .55, status="pending" if .55 < x < .6 else "packed", dv="DELIVERED" if .55 < x < .6 else None)
                 if x > .95: s.event("B%d" % n, "item_skipped_nobarcode", "#%d Beauty Live" % n)
-    for i in range(160): s.order("E%d" % i, str(90000 + i)); s.q("UPDATE shipment_items SET picked_at='2026-11-02 10:00:00' WHERE shipment_id=?", "E%d" % i)
+    for i in range(900): s.order("E%d" % i, str(90000 + i)); s.q("UPDATE shipment_items SET picked_at='2026-11-10 10:00:00' WHERE shipment_id=?", "E%d" % i)
+    s.product("999001", name="Travel Mist"); s.order("Z", "99999", "999001", off=True, qty=140)
     s.q("INSERT INTO order_events(shipment_id,at,actor,action,detail) VALUES('B1','2026-11-17 09:00:00','Pat','item_scanned','#1 x')")
     s.q("UPDATE order_events SET id=-1 WHERE id=last_insert_rowid()"); s.c.commit()
     srv = _serve(appmod, org, [], "/admin/stock-check")
