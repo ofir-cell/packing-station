@@ -22,7 +22,7 @@ __NAVBAR_CSS__
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.55}
 .num{font-variant-numeric:tabular-nums}
-.wrap{max-width:1140px;margin:0 auto;padding:22px 24px 70px}
+.wrap{max-width:1200px;margin:0 auto;padding:22px 24px 70px}
 .top{display:flex;align-items:center;gap:12px;margin-bottom:18px}
 .top h1{font-size:23px;font-weight:800;letter-spacing:-.02em}.top h1 small{color:var(--t3);font-weight:600;font-size:13px;margin-left:8px}
 .top .sp{flex:1}
@@ -46,7 +46,16 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .vscope{display:none;align-items:center;gap:10px;background:var(--accent-bg);border-radius:12px;padding:9px 14px;margin-bottom:12px;font-size:13px;font-weight:600}
 .vscope.on{display:flex}.vscope .sp{flex:1}
 .vclear{border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;padding:3px 4px}
-.checks{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:20px}
+.fcard{display:flex;align-items:stretch;background:var(--card);border:1px solid var(--line);border-radius:18px;margin-bottom:12px}
+.fcard>div{flex:1 1 0;padding:15px 22px;min-width:0}.fcard>.op{flex:0 0 auto;padding:0;align-self:center;font-size:20px;font-weight:700;color:var(--t3)}
+.fcard .fv{font-size:25px;font-weight:800;letter-spacing:-.02em;line-height:1.2;margin-top:2px}.fcard .vs{font-size:12.5px;margin-top:3px}
+.linkbtn{border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;padding:0;text-align:left}
+.checks{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+.past{font-size:13px;color:var(--t2);margin-bottom:20px}.past ul{margin:8px 0 0 18px}.past li{margin-top:3px}.past b{color:var(--ink)}
+.inv{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:10px;overflow:hidden}.inv.wait{border-color:#f0d49a;background:var(--amber-bg)}
+.inv summary,.inv .ih{display:flex;gap:14px;align-items:baseline;padding:13px 16px;cursor:pointer;flex-wrap:wrap}.inv .ih{cursor:default}
+.inv summary b,.inv .ih b{font-size:14.5px}.inv .sp{flex:1}.inv table{width:100%;border-collapse:collapse;font-size:13px}
+.inv td,.inv th{padding:7px 16px;border-top:1px solid var(--line2);text-align:left}.inv th{font-size:10.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.4px}.inv .r{text-align:right;font-variant-numeric:tabular-nums}
 .ck{display:flex;flex-direction:column;justify-content:flex-start;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px;cursor:pointer;font:inherit;color:inherit;text-decoration:none;min-width:0}
 .ck:hover{background:#fcfcfb}.ck.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
 .ck .ct{font-size:13px;font-weight:700;display:flex;align-items:center;gap:7px}.ck .cd{font-size:12px;color:var(--t2);margin-top:3px;line-height:1.45}
@@ -86,6 +95,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .dc{flex:0 0 auto;display:flex;flex-direction:column;justify-content:center;border-left:1px solid var(--line2);padding-left:16px}
 .dc.cost,.dc.target{width:98px;text-align:right}.dc.margin{width:66px;text-align:center;align-items:center}.dc.status{width:146px;text-align:center;align-items:center}
 .dc.value{width:104px;text-align:right;align-items:flex-end;font-weight:700;font-variant-numeric:tabular-nums}.lhead .dc{align-items:center}.lhead .dc.status{justify-content:center}
+.dc.flow{width:92px;text-align:right;align-items:flex-end;font-variant-numeric:tabular-nums;font-size:12.5px;line-height:1.5;color:var(--t2)}.dc.flow b{color:var(--ink);font-weight:700}
 .dc.value .nov{color:var(--t3);font-weight:600}.dc.value .noc{color:var(--amber);font-size:12px}
 .dc .ml{display:none}
 .inp{position:relative}
@@ -183,6 +193,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
   .wrap{padding:16px 14px 50px}.top{flex-wrap:wrap;gap:8px}.top h1{flex:1 1 100%}
   .stats{grid-template-columns:1fr 1fr;gap:10px}.stat .v{font-size:20px}
   .vcard{grid-template-columns:1fr}.vcard>div{padding:14px 16px}.vcard>div+div{border-left:none;border-top:1px solid var(--line2)}.vbig{font-size:31px}
+  .fcard{flex-wrap:wrap}.fcard>div{flex:1 1 40%;padding:13px 16px}.fcard>.op{display:none}.dc.flow{order:6}.rowdata .dc.flow{text-align:left;align-items:flex-start}
   .checks{grid-template-columns:1fr 1fr}.fbar .sp{display:none}.fsel{flex:1 1 40%;max-width:none}
   #fbar{flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.fchip{flex:0 0 auto}
   .bulkbar .sp{display:none}.setgrp{flex:1 1 100%}
@@ -206,12 +217,15 @@ __NAVBAR__
     <h1>📦 Inventory <small>__NAME__ · new</small></h1>
     <div class="sp"></div>
     <button class="btn" id="importBtn">📑 Import invoice</button>
+    <button class="btn" id="invBtn" style="display:none">Invoices</button>
     <a class="btn" href="/api/products/export.csv" title="Download the whole catalog as CSV">⬇ Export</a>
     <button class="btn" id="cleanBtn" style="display:none" title="Archive products whose barcode is actually a shipping tracking number">🧹 Clean junk</button>
     <button class="btn pri" id="newBtn">+ New product</button>
   </div>
   <div id="value"></div>
+  <div id="flow"></div>
   <div class="checks" id="checks"></div>
+  <div class="past" id="past" style="display:none"><button type="button" class="linkbtn" id="pastBtn">Check past orders for units that never came off stock</button><div id="pastOut"></div></div>
   <div class="searchbar"><div class="search"><span class="mg">⌕</span><input id="q" placeholder="Search by name, SKU or barcode…"></div></div>
   <div class="fbar"><span id="fbar"></span><span class="sp"></span>
     <select class="fsel" id="fCat" aria-label="Category"><option value="">All categories</option></select>
@@ -234,6 +248,7 @@ __NAVBAR__
       <div class="dc cost sortable" data-sort="cost">Cost<i class="sar"></i></div>
       <div class="dc target sortable" data-sort="target">Target<i class="sar"></i></div>
       <div class="dc margin sortable" data-sort="margin">Margin<i class="sar"></i></div>
+      <div class="dc flow">In / out</div>
       <div class="dc status sortable" data-sort="status">In stock<i class="sar"></i></div>
       <div class="dc value sortable" id="hValue" data-sort="value" style="display:none">Value<i class="sar"></i></div>
     </div>
@@ -318,10 +333,14 @@ __NAVBAR__
     <button class="btn pri" id="iImport" style="display:none">Import all →</button>
   </div>
 </div></div>
+<div class="imodal" id="vmodal"><div class="ibox">
+  <div class="ihd"><h3>Supplier invoices</h3><div class="sp"></div><button class="btn sm" id="vClose">✕ Close</button></div>
+  <div class="ibody" id="vBody"></div>
+</div></div>
 <div class="toast" id="toast"></div>
 
 <script>
-var ISADMIN=__ISADMIN__===1, DATA=[], COUNTS={}, FILTER='all', Q='', curSku=null, qTmo, saveTmo, PAGE=1, PER=25, SORT='', DIR='desc', CAT='', BAND='', SUM=null, COUNTED=null, loadSeq=0;
+var ISADMIN=__ISADMIN__===1, DATA=[], COUNTS={}, FILTER='all', Q='', curSku=null, qTmo, saveTmo, PAGE=1, PER=25, SORT='', DIR='desc', CAT='', BAND='', SUM=null, COUNTED=null, WAITING=null, loadSeq=0;
 var $=function(id){return document.getElementById(id);};
 function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':String(s));return d.innerHTML;}
 function money(v){var n=parseFloat(v);return isNaN(n)?'':n.toFixed(2);}
@@ -332,7 +351,7 @@ function mClass(m){return m==null?'m-na':(m>=40?'m-ok':(m>=25?'m-mid':'m-lo'));}
 function stockState(oh,ro){oh=parseFloat(oh)||0;ro=parseFloat(ro)||0;if(oh<0)return{k:'neg',t:oh+' below zero'};if(oh===0)return{k:'out',t:'Out of stock'};if(ro>0&&oh<=ro)return{k:'low',t:'Low · '+oh+' left'};return{k:'ok',t:oh+' in stock'};}
 var FILTERS=[['all','All'],['instock','In stock'],['low','Low'],['out','Out of stock'],['needscost','Needs cost'],['needstarget','Needs target']];   // chips; CHECKS below are filters too
 
-var CHECKS={nocost:'No cost',negative:'Below zero',dupes:'Listed twice'};
+var CHECKS={nocost:'No cost',negative:'Below zero',dupes:'Listed twice',noscan:'No barcode to scan'};
 function usd(v,c){return '$'+Number(v||0).toLocaleString('en-US',{minimumFractionDigits:c?2:0,maximumFractionDigits:c?2:0});}
 function int(v){return Number(v||0).toLocaleString('en-US');}
 function feed(extra){return fetch('/api/products/catalog?filter='+encodeURIComponent(FILTER)+'&q='+encodeURIComponent(Q)+'&cat='+encodeURIComponent(CAT)+'&band='+encodeURIComponent(BAND)+
@@ -342,13 +361,24 @@ function load(meta){
   feed(meta===true?'&meta=1':'').then(function(d){
       if(seq!==loadSeq)return;
       if(!d.ok){toast('Could not load catalog',true);return;}
-      DATA=d.items||[];ISADMIN=!!d.is_admin;if(d.categories)fillCategories(d.categories);if(d.counted)COUNTED=d.counted;
-      $('hValue').style.display=$('fBand').style.display=ISADMIN?'':'none';
-      renderTotals(d);renderRows();renderPager(d);refreshBulk();applySortUI();
+      DATA=d.items||[];ISADMIN=!!d.is_admin;if(d.categories)fillCategories(d.categories);if(d.counted)COUNTED=d.counted;if(d.waiting)WAITING=d.waiting;
+      $('hValue').style.display=$('fBand').style.display=$('invBtn').style.display=$('past').style.display=ISADMIN?'':'none';
+      renderTotals(d);renderRows();renderPager(d);refreshBulk();applySortUI();loadFlow(seq);
     }).catch(function(){toast('Network error',true);});
 }
 // After an inline cost/target edit: fresh totals, without redrawing the row being edited.
 function refreshTotals(){var seq=loadSeq;feed().then(function(d){if(seq===loadSeq&&d&&d.ok)renderTotals(d);}).catch(function(){});}
+// The whole stock history is added up for this one, so it comes after the list and never holds it up.
+function loadFlow(seq){feed('&flow=1').then(function(d){if(seq===loadSeq&&d&&d.ok)renderFlow(d.flow);}).catch(function(){});}
+function renderFlow(f){
+  var box=function(l,v,s){return '<div><div class="vl">'+l+'</div><div class="fv num">'+v+'</div><div class="vs">'+s+'</div></div>';}, op=function(c){return '<div class="op">'+c+'</div>';};
+  var sign=f.other>0?'+':(f.other<0?'\u2212':'');
+  $('flow').innerHTML='<div class="fcard">'+
+    box('Came in',int(f.came_in),'<b class="num">'+int(f.on_invoices)+'</b> on supplier invoices'+(f.came_in_cost!=null?(' \u00b7 '+usd(f.came_in_cost)):''))+op('\u2212')+
+    box('Went out',int(f.went_out-f.never_in),f.never_in?('and <b class="num">'+int(f.never_in)+'</b> more that never came in on record'):'picked for orders')+op(f.other<0?'\u2212':'+')+
+    box('Counts and corrections',sign+int(Math.abs(f.other)),'typed in or counted by hand')+op('=')+
+    box('In stock now',int(f.units),f.since?('history since '+esc(f.since)):'no history yet')+'</div>';
+}
 function renderTotals(d){COUNTS=d.counts||{};SUM=d.summary||{};renderChips();renderValue();renderChecks();renderScope();}
 function applySortUI(){
   var hs=document.querySelectorAll('#lhead .sortable');
@@ -384,6 +414,8 @@ function renderChecks(){
   var c=COUNTS,h=check('nocost',c.nocost?'warn':'',CHECKS.nocost,c.nocost?('<b class="num">'+int(c.nocost)+'</b> products in stock are missing from the value'):'Every product in stock has one')+
     check('negative',c.negative?'bad':'',CHECKS.negative,c.negative?('<b class="num">'+int(c.negative)+'</b> products had more go out than come in'):'No product is below zero')+
     check('dupes',c.dupes?'warn':'',CHECKS.dupes,c.dupes?('<b class="num">'+int(c.dupes)+'</b> products share a barcode or a name'):'No repeated barcode or name');
+  h+=check('noscan',c.noscan?'warn':'',CHECKS.noscan,c.noscan?('<b class="num">'+int(c.noscan)+'</b> products came on an invoice without one, so picking can\u2019t find them'):'Everything from invoices can be scanned');
+  if(WAITING)h+='<button type="button" class="ck'+(WAITING.units?' warn':'')+'" id="ckWait"'+(ISADMIN?'':' disabled')+'><div class="ct"><i></i>Not in stock yet</div><div class="cd">'+(WAITING.units?('<b class="num">'+int(WAITING.units)+'</b> units on '+int(WAITING.invoices)+(WAITING.invoices===1?' invoice waits':' invoices wait')+' for approval'):'No invoice is waiting for approval')+'</div></button>';
   if(COUNTED)h+='<a class="ck'+(COUNTED.products<COUNTED.of?' bad':'')+'" href="/admin/stocktake"><div class="ct"><i></i>Counted by hand</div><div class="cd"><b class="num">'+int(COUNTED.products)+'</b> of '+int(COUNTED.of)+' products in the last '+COUNTED.days+' days</div></a>';
   $('checks').innerHTML=h;
 }
@@ -422,6 +454,7 @@ function rowHtml(p){
     '<div class="rowdata">'+costCell+
       '<div class="dc target"><span class="ml">Target</span><div class="inp'+(parseFloat(p.target_price)>0?'':' need')+'"><span class="cur">$</span><input data-k="target" value="'+(p.target_price?money(p.target_price):'')+'" inputmode="decimal"></div></div>'+
       '<div class="dc margin"><span class="ml">Margin</span><div class="margincol '+mClass(m)+'">'+(m==null?'—':m+'%')+'</div></div>'+
+      '<div class="dc flow"><span class="ml">In / out</span><span><b class="num">'+int(p.came_in)+'</b> in</span><span><b class="num">'+int(p.went_out)+'</b> out</span></div>'+
       '<div class="dc status"><span class="ml">In stock</span><span class="tag '+st.k+'"><span class="dot" style="background:var(--'+(st.k==='ok'?'emer':st.k==='low'?'amber':(st.k==='out'||st.k==='neg')?'rose':'t3')+')"></span>'+esc(st.t)+'</span></div>'+
       (ISADMIN?'<div class="dc value"><span class="ml">Value</span><span class="vcell num">'+valueHtml(p)+'</span></div>':'')+
     '</div></div>';
@@ -436,12 +469,20 @@ function rowRecalc(el){
   var m=marginPct(cost,target);mc.textContent=(m==null?'—':m+'%');mc.className='margincol '+mClass(m);
 }
 function skuData(el){var s=el.getAttribute('data-sku');for(var i=0;i<DATA.length;i++)if(DATA[i].sku===s)return DATA[i];return{};}
+// The barcode sits on another entry for the same product: offer to make the two one.
+function offerCombine(sku,name,barcode,d){
+  var o=d.same_as;
+  if(!o||!d.can_combine){toast(d.error||'Save failed',true);return;}
+  if(!confirm(d.error+'\n\nCombine the two? \u201c'+name+'\u201d stays, and the '+int(o.on_hand)+' in stock on \u201c'+(o.name||o.sku)+'\u201d, its history and its orders move to it. This can\u2019t be split again.')){load();return;}
+  fetch('/api/products/combine',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({keep:sku,other:o.sku,barcode:barcode})})
+    .then(function(r){return r.json();}).then(function(x){toast(x.ok?('Combined \u00b7 '+x.on_hand+' in stock'):(x.error||'Could not combine'),!x.ok);closePanel();load(true);}).catch(function(){toast('Network error',true);});
+}
 function saveField(sku,body){body.sku=sku;return fetch('/api/products',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json();});}
 
 // ---- events ----
 $('q').addEventListener('input',function(){clearTimeout(qTmo);qTmo=setTimeout(function(){Q=$('q').value.trim();PAGE=1;load();},300);});
 $('fbar').addEventListener('click',function(e){var ch=e.target.closest('.fchip');if(!ch)return;FILTER=ch.getAttribute('data-f');PAGE=1;load();});
-$('checks').addEventListener('click',function(e){var b=e.target.closest('button[data-f]');if(b)setFilter(FILTER===b.getAttribute('data-f')?'all':b.getAttribute('data-f'));});
+$('checks').addEventListener('click',function(e){var b=e.target.closest('button[data-f]');if(e.target.closest('#ckWait')){openInvoices();return;}if(b)setFilter(FILTER===b.getAttribute('data-f')?'all':b.getAttribute('data-f'));});
 $('fCat').addEventListener('change',function(){CAT=this.value;PAGE=1;load();});
 $('fBand').addEventListener('change',function(){BAND=this.value;PAGE=1;load();});
 $('scope').addEventListener('click',function(e){if(e.target.id!=='fClear')return;CAT=BAND=Q=$('q').value=$('fCat').value=$('fBand').value='';setFilter('all');});
@@ -455,7 +496,7 @@ function saveBarcode(inp,item,sku,immediate){
   clearTimeout(inp._t);
   var run=function(){ saveField(sku,{barcode:val}).then(function(d){
     if(d&&d.ok){ flashSaved(); p.barcode=val; inp.closest('.bcwrap').classList.toggle('need',!val); }
-    else { toast((d&&d.error)||'Save failed',true); }
+    else offerCombine(sku,p.name||sku,val,d||{});
   }); };
   if(immediate) run(); else inp._t=setTimeout(run,600);
 }
@@ -537,7 +578,7 @@ $('pSave').addEventListener('click',function(){
     reorder_point:$('pReorder').value.trim()||0};
   if(ISADMIN){if($('pCost').value.trim()!=='')body.cost=$('pCost').value.trim();if($('pQty').value.trim()!=='')body.on_hand=$('pQty').value.trim();}
   $('pSave').disabled=true;$('pMsg').textContent='Saving…';
-  saveField(body.sku,body).then(function(d){$('pSave').disabled=false;if(!d.ok){$('pMsg').textContent=d.error||'Save failed';toast(d.error||'Save failed',true);return;}
+  saveField(body.sku,body).then(function(d){$('pSave').disabled=false;if(!d.ok){$('pMsg').textContent=d.error||'Save failed';offerCombine(body.sku,name,body.barcode,d);return;}
     curSku=d.sku;$('pSku').value=d.sku;$('pMsg').textContent='Saved';toast('Saved');load();});
 });
 document.addEventListener('keydown',function(e){if(e.key==='Escape'&&$('panel').classList.contains('on'))closePanel();});
@@ -555,6 +596,32 @@ $('cleanBtn').addEventListener('click',function(){
     }).catch(function(){b.disabled=false;toast('Network error',true);});
   }).catch(function(){b.disabled=false;toast('Network error',true);});
 });
+
+// ---- past orders and invoices ----
+$('pastBtn').addEventListener('click',function(){
+  $('pastOut').textContent='Checking\u2026';
+  fetch('/api/inventory/past-orders').then(function(r){return r.json();}).then(function(d){
+    if(!d.ok){$('pastOut').textContent=d.error||'Could not check';return;}
+    var li=function(x,t){return x.units?('<li><b class="num">'+int(x.units)+'</b> units '+t+'</li>'):'';};
+    var h=li(d.matched,'of '+int(d.matched.products)+' products were packed and never came off')+
+      li(d.bundle_first,'were the first product in a bundle, and only the others came off ('+int(d.bundle_first.products)+' products)')+
+      li(d.no_product,'left without anyone saying which product they were. Name them in After-Live Cleanup');
+    $('pastOut').innerHTML=h?('<ul>'+h+'</ul><div style="margin-top:6px">Nothing was changed. A stock take sets the right number.</div>'):'Every packed unit came off stock.';
+  }).catch(function(){$('pastOut').textContent='Network error';});
+});
+function when(t){if(!t)return'';var d=new Date(t.replace(' ','T')+(/Z|[+]/.test(t)?'':(t.indexOf('T')<0?'Z':'')));return isNaN(d)?esc(t):d.toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});}
+function openInvoices(){
+  $('vmodal').classList.add('on');$('vBody').innerHTML='<div class="empty">Loading\u2026</div>';
+  fetch('/api/inventory/invoices').then(function(r){return r.json();}).then(function(d){
+    if(!d.ok){$('vBody').innerHTML='<div class="empty">'+esc(d.error||'Could not load')+'</div>';return;}
+    var n=function(k,w){return '<b class="num">'+int(k)+'</b> '+w;};
+    var h=d.waiting.map(function(w){return '<div class="inv wait"><div class="ih"><b>'+when(w.at)+'</b><span>'+esc(w.supplier||('PO #'+w.id))+'</span><span class="sp"></span><span>'+n(w.units,'units not in stock yet')+'</span><a class="linkbtn" href="/admin/purchasing">Open to approve</a></div></div>';}).join('');
+    h+=d.invoices.map(function(v){return '<details class="inv"><summary><b>'+when(v.at)+'</b><span>'+esc(v.who||'')+'</span><span class="sp"></span><span>'+n(v.lines.length,'lines')+'</span><span>'+n(v.units,'units')+'</span><b class="num">'+usd(v.cost)+'</b></summary>'+
+      '<table><tr><th>Product</th><th class="r">Came in</th><th class="r">In stock now</th></tr>'+v.lines.map(function(l){return '<tr><td>'+esc(l.name)+(l.variant?(' \u00b7 '+esc(l.variant)):'')+(l.archived?' <span class="tag na">Archived</span>':'')+'</td><td class="r">'+int(l.qty)+'</td><td class="r">'+int(l.left)+'</td></tr>';}).join('')+'</table></details>';}).join('');
+    $('vBody').innerHTML='<div class="vs" style="margin-bottom:12px">Goods that are not listed here never went into stock: the invoice was not imported, or it waits for approval.</div>'+(h||'<div class="empty">No invoice went into stock yet.</div>');
+  }).catch(function(){$('vBody').innerHTML='<div class="empty">Network error</div>';});
+}
+$('invBtn').addEventListener('click',openInvoices);$('vClose').addEventListener('click',function(){$('vmodal').classList.remove('on');});
 
 // ---- import supplier invoice (inline) ----
 var PO=[];
@@ -602,9 +669,13 @@ $('iImport').addEventListener('click',function(){
     body:JSON.stringify({mode:$('iMode').value,items:items})}).then(function(r){return r.json();}).then(function(d){
     $('iImport').disabled=false;
     if(!d||!d.ok){$('iResult').textContent=(d&&d.error)||'Failed';toast('Import failed',true);return;}
-    toast('Imported \u00b7 '+d.created+' new, '+d.updated+' updated, '+d.stocked+' stocked');
+    var notes=[];
+    if(d.no_qty&&d.no_qty.length)notes.push(d.no_qty.length+' line(s) had no quantity, so nothing was added for them:\n'+d.no_qty.slice(0,8).join('\n'));
+    if(d.no_barcode&&d.no_barcode.length)notes.push(d.no_barcode.length+' product(s) have no barcode, so picking can\u2019t find them. Scan one into each (the \u201cNo barcode to scan\u201d box lists them):\n'+d.no_barcode.slice(0,8).join('\n'));
+    toast(int(d.units)+' units added to stock \u00b7 '+d.created+' new products, '+d.updated+' known');
+    if(notes.length)setTimeout(function(){alert(notes.join('\n\n'));},50);
     closeImport();PO=[];$('iReviewWrap').style.display='none';$('iImport').style.display='none';
-    $('iFile').value='';$('iMsg').textContent='';$('iResult').textContent='';load();
+    $('iFile').value='';$('iMsg').textContent='';$('iResult').textContent='';load(true);
   }).catch(function(){$('iImport').disabled=false;toast('Network error',true);});
 });
 load(true);

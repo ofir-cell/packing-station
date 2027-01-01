@@ -18,7 +18,7 @@ def _add(c, sku, on_hand, cost=0, target=0, msrp=0, cat="", name=None, barcode=N
 def db():
     c = sqlite3.connect(":memory:"); c.row_factory = sqlite3.Row
     c.execute("CREATE TABLE products(" + COLS + ")")
-    c.execute("CREATE TABLE stock_moves(sku,qty,note,moved_at)")
+    c.execute("CREATE TABLE stock_moves(id INTEGER PRIMARY KEY,sku,qty,unit_cost,po_id,note,moved_at,moved_by)")
     return c
 
 
@@ -74,10 +74,44 @@ def test_listed_twice(db):
 def test_counted_by_hand(db):
     _add(db, "A", 1); _add(db, "B", 1); _add(db, "C", 1); _add(db, "D", 0)
     day = lambda n: (datetime.now() - timedelta(days=n)).isoformat(timespec="seconds")
-    db.executemany("INSERT INTO stock_moves VALUES(?,?,?,?)", [
+    db.executemany("INSERT INTO stock_moves(sku,qty,note,moved_at) VALUES(?,?,?,?)", [
         ("A", 1, "stock take (counted 1)", day(2)), ("A", 1, "stock take (counted 2)", day(1)),
         ("B", 1, "stock take (counted 1)", day(45)), ("C", 1, "manual adjustment", day(1)), ("D", 0, "stock take (counted 0)", day(1))])
     assert IV.counted_since(db, 30) == 1
+
+
+def _moves(c, *rows):
+    """rows: sku, qty, note, then optionally unit_cost, po_id, moved_at, moved_by"""
+    rest = (0, None, "2026-12-01 10:00:00", "Dana")
+    c.executemany("INSERT INTO stock_moves(sku,qty,note,unit_cost,po_id,moved_at,moved_by) VALUES(?,?,?,?,?,?,?)",
+                  [r + rest[len(r) - 3:] for r in rows])
+
+
+def test_came_in_went_out_and_left_add_up(db):
+    _add(db, "A", 62); _add(db, "B", -4); _add(db, "C", 5); _add(db, "Z", 9, archived=1)
+    _moves(db, ("A", 100, "PDF PO import", 4), ("A", -40, "sale picked (Show)"), ("A", -3, "sale packed (Old)"), ("A", 2, "unpicked \u2014 stock restored (Show)"),
+           ("A", 1, "cancelled \u2014 stock restored (Show)"), ("A", 2, "stock take (counted 62)"), ("B", -4, "bundle sale picked (Show)"),
+           ("C", 3, "PO receive", 2, 7), ("C", 2, None), ("Z", 9, "PDF PO import", 1))
+    assert IV.in_out(db, ["A", "B", "C", "Q"]) == {"A": (100, 40), "B": (0, 4), "C": (5, 0)} and IV.in_out(db, []) == {}
+    f = IV.flow(db, IV.ACTIVE, [], True)
+    assert (f["came_in"], f["on_invoices"], f["went_out"], f["other"], f["never_in"], f["units"]) == (105, 103, 44, 2, 4, 67)
+    assert f["came_in"] - f["went_out"] + f["never_in"] + f["other"] == f["units"] and f["came_in_cost"] == 406.0
+    assert "came_in_cost" not in IV.flow(db, IV.ACTIVE, [], False)
+
+
+def test_products_from_an_invoice_that_no_scan_can_find(db):
+    _add(db, "A", 5, barcode="SUP-77"); _add(db, "B", 5, barcode="012345678905"); _add(db, "C", 5); _add(db, "D", 5)
+    _moves(db, ("A", 5, "PDF PO import"), ("B", 5, "PDF PO import"), ("C", 5, "PO receive"), ("D", 5, "manual adjustment"))
+    assert [r["sku"] for r in db.execute("SELECT sku FROM products WHERE " + IV.BUCKETS["noscan"] + " ORDER BY sku")] == ["A", "C"]
+
+
+def test_invoices_are_told_apart(db):
+    for s in "ABC": _add(db, s, 1, name="P" + s)
+    _moves(db, ("A", 10, "PDF PO import", 2, None, "2026-12-07 21:26:36", "Dana"), ("B", 5, "PDF PO import", 1, None, "2026-12-07 21:26:37", "Dana"),
+           ("A", -1, "sale picked (S)"), ("C", 7, "PDF PO import", 3, None, "2026-12-07 21:27:03", "Dana"),
+           ("A", 1, "PO receive (scan)", 2, 9, "2026-12-08 10:00:00", "Lee"), ("B", 1, "PO receive (scan)", 2, 9, "2026-12-08 10:09:00", "Lee"))
+    v = IV.invoices(db)
+    assert [(x["units"], x["cost"], [l["name"] for l in x["lines"]]) for x in v] == [(2, 4.0, ["PA", "PB"]), (7, 21.0, ["PC"]), (15, 25.0, ["PA", "PB"])]
 
 
 # ── the server ──
@@ -153,6 +187,12 @@ DRIVER = """<script>(async function(){
     await until(function(){return n()>0},'rows');
     out.all=[n(),tx('#vCost')];out.checks=[].map.call(document.querySelectorAll('#checks .cd b'),function(e){return e.textContent});
     out.cats=document.querySelectorAll('#fCat option').length;out.scope0=document.getElementById('scope').classList.contains('on');
+    await until(function(){return document.querySelectorAll('#flow .fv').length===4},'in and out');
+    var txs=function(q,r){return [].map.call((r||document).querySelectorAll(q),function(e){return e.textContent})};
+    out.flow=txs('#flow .fv');out.inout=txs('.dc.flow b',[].filter.call(document.querySelectorAll('.item'),function(e){return e.textContent.indexOf('Lip Oil')>=0})[0]);
+    document.getElementById('invBtn').click();await until(function(){return document.querySelector('#vBody details')},'invoices');
+    out.inv=[txs('#vBody details td').join('|'),document.querySelectorAll('#vBody .wait').length];document.getElementById('vClose').click();
+    document.getElementById('pastBtn').click();await until(function(){return /Every packed/.test(tx('#pastOut'))},'past orders');
     await go(function(){document.querySelector('#checks [data-f=nocost]').click()},1,'no cost');
     out.nocost=[tx('.item .vcell'),tx('#scope span')];
     await go(function(){document.getElementById('fClear').click()},4,'show everything');
@@ -234,6 +274,8 @@ def test_the_page_filters_and_adds_up(appmod, own_company, size):
     org, db = own_company; c = db()
     _add(c, "A", 10, 4.25, 10, 15, "Lips", "Lip Oil"); _add(c, "B", 2, 30, 50, 60, "Skin", "Serum")
     _add(c, "C", 7, 0, 5, 9, "Lips", "Lip Liner"); _add(c, "D", -3, 6, 9, 12, "Eyes", "Mascara")
+    _moves(c, ("A", 12, "PDF PO import", 4.25), ("A", -4, "sale picked (Show)"))
+    c.execute("INSERT INTO purchase_orders(id,status) VALUES(1,'awaiting_approval')"); c.execute("INSERT INTO po_items(po_id,sku,qty_ordered) VALUES(1,'B',6)")
     c.commit(); c.close()
     res = []; srv = _serve(appmod, org, res)
     try: _chrome("http://localhost:%d/__go?drive=1" % srv.server_port, size, until=lambda: res)
@@ -241,7 +283,9 @@ def test_the_page_filters_and_adds_up(appmod, own_company, size):
     assert res, "the page never answered"
     r = res[0]; assert not r.get("error"), r
     assert r["all"] == [4, "$103"] and r["cats"] == 4 and r["scope0"] is False      # 42.50 + 60.00
-    assert r["checks"] == ["1", "1", "0"]                                            # no cost, below zero, counted by hand
+    assert r["checks"] == ["1", "1", "6", "1", "0"]                                  # no cost, below zero, units waiting on an invoice, counted by hand
+    assert r["flow"] == ["12", "1", "+8", "19"] and r["inout"] == ["12", "4"]         # 12 - 1 + 8 typed in = 19
+    assert r["inv"] == ["Lip Oil|12|10", 1]
     assert r["nocost"] == ["No cost", "The totals above are only for: No cost"]
     assert r["edited"] == ["$21.00", True]                                           # and the box being typed in keeps focus
     assert r["after"] == "$124" and r["cat"] == ["$60", "$60.00"]
