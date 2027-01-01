@@ -21871,6 +21871,22 @@ def api_tiktok_waiting():
     """How many orders wait for the CSV of their live, and since when. Numbers only, admin only."""
     return jsonify(dict(_tt_waiting(current_org() or DEFAULT_ORG), ok=True, autosync=_tt_autosync_on()))
 
+@app.route("/api/tiktok/part-shows")
+@_admin_role_only
+def api_tiktok_part_shows():
+    """Read only: the shows the API opened by itself (one per part) that no CSV has joined yet, and how
+    many of their boxes were already worked on. Uploading the CSV of the live joins them."""
+    c=sdb()
+    try:
+        rows=[dict(r) for r in c.execute("""SELECT s.import_label show, COUNT(*) boxes, MAX(s.show_date) day,
+                 SUM(s.status IN ('picked','packed','shipped')) worked, SUM(s.status='cancelled') cancelled
+              FROM shipments s LEFT JOIN show_state st ON st.import_label=s.import_label
+              WHERE COALESCE(s.import_label,'')<>'' AND COALESCE(st.csv_at,'')=''
+              GROUP BY s.import_label HAVING SUM(COALESCE(s.import_batch,'')<>'tiktok-api')=0
+              ORDER BY MAX(s.show_date) DESC, s.import_label""").fetchall()]
+    finally: c.close()
+    return jsonify({"ok":True,"count":len(rows),"untouched":sum(1 for r in rows if not r["worked"]),"shows":rows[:300]})
+
 @app.route("/api/tiktok/pause", methods=["POST"])
 @req_role("admin")
 def api_tiktok_pause():
@@ -23738,6 +23754,12 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
   <div class="mut" id="cutMsg" style="margin-top:6px">Sets a cutover point: only orders created from that moment on are taken from TikTok.</div>
 </div>
 
+<div class="card" id="partCard" style="display:none">
+  <h2>Shows the API opened by itself <span class="mut" id="partSum"></span></h2>
+  <div class="mut" style="margin-bottom:8px">One show per part of a live. Upload the CSV of the live and its parts are joined into one show. Nothing here is changed or deleted by itself.</div>
+  <div id="partList" style="max-height:320px;overflow:auto"></div>
+</div>
+
 <div class="card">
   <h2>Connected shops</h2>
   <div id="shops" class="mut">Loading…</div>
@@ -23833,6 +23855,16 @@ fetch('/api/tiktok/status').then(function(r){return r.json();}).then(function(d)
     od.innerHTML=h+'</table>';}
 }).catch(function(){document.getElementById('cfg').textContent='error';});
 var _paused=false,_auto=true;
+fetch('/api/tiktok/part-shows').then(function(r){return r.ok?r.json():null}).then(function(d){
+  if(!d||!d.count)return;
+  document.getElementById('partCard').style.display='block';
+  document.getElementById('partSum').textContent=d.count+' in total, '+d.untouched+' with nothing picked or packed';
+  var t=document.createElement('table');
+  [{show:'Show',boxes:'Boxes',worked:'Picked or packed',cancelled:'Cancelled'}].concat(d.shows).forEach(function(s,i){
+    var tr=t.insertRow();[s.show,s.boxes,s.worked,s.cancelled].forEach(function(v){var td=document.createElement(i?'td':'th');td.textContent=v;tr.appendChild(td)});
+  });
+  document.getElementById('partList').appendChild(t);
+}).catch(function(){});
 function applyPause(p){_paused=p;var st=document.getElementById('ingState');var b=document.getElementById('pauseBtn');
   if(p){st.className='pill off';st.textContent='⏸ Paused';b.textContent='▶ Resume ingestion';b.style.background='#dcfce7';b.style.color='#166534';}
   else{st.className=_auto?'pill ok':'pill off';st.textContent=_auto?'● On — orders wait, hidden, for their CSV':'Automatic updates are switched off on the server';b.textContent='⏸ Pause ingestion';b.style.background='#fef3c7';b.style.color='#92400e';}}

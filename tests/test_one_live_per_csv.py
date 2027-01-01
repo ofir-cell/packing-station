@@ -156,7 +156,7 @@ def test_hidden_orders_are_for_the_admin_only(appmod, shop, client):
     shop.live(); shop.sweep()
     for role in ("cs", "worker", "manager"):
         _as(appmod, client, role)
-        for path in ("waiting", "status", "rooms", "delivery-overview", "export-orders", "routing", "live-detail"):
+        for path in ("waiting", "status", "rooms", "delivery-overview", "export-orders", "routing", "live-detail", "part-shows"):
             assert client.get("/api/tiktok/" + path).status_code in (302, 401, 403), (role, path)
         for path in ("/api/shows", "/api/shipments", "/api/shows/recent", "/api/pick/shows", "/api/search/o10" + shop.t):
             r = client.get(path); print(role, path, r.status_code)
@@ -314,12 +314,15 @@ def _old_part_shows(A, shop):
     return {v[0][1] for v in _where(A, shop).values()}
 
 
-def test_part_shows_of_the_past_are_joined_by_the_file(appmod, shop, up):
+def test_part_shows_of_the_past_are_joined_by_the_file(appmod, shop, up, admin):
+    mine = lambda: [s for s in admin.get("/api/tiktok/part-shows").get_json()["shows"] if shop.t in s["show"]]
     shop.live(parts=4); assert len(_old_part_shows(appmod, shop)) == 4
+    assert [s["boxes"] for s in mine()] == [2, 2, 2, 2]
     c = appmod.sdb(appmod.DEFAULT_ORG); c.execute("UPDATE shipments SET status='packed', packed_at='x' WHERE shipment_id=?", ("Po10" + shop.t,))
     c.execute("UPDATE shipment_items SET depleted_qty=1, depleted_sku='S' WHERE shipment_id=?", ("Po10" + shop.t,)); c.commit(); c.close()
+    assert sorted(s["worked"] for s in mine()) == [0, 0, 0, 1]
     d = up(shop.csv()); assert d["ok"], d
-    assert [n["kind"] for n in d["joined"]["notes"]] == ["joined"]
+    assert [n["kind"] for n in d["joined"]["notes"]] == ["joined"] and mine() == []
     w = _where(appmod, shop)
     assert {v[0][1] for v in w.values()} == {"Live " + shop.t} and all(len(v) == 1 for v in w.values()) and w["o10"][0][2] == "packed"
     assert _q(appmod, "SELECT depleted_qty FROM shipment_items WHERE order_id=?", "o10" + shop.t) == [{"depleted_qty": 1}]
