@@ -22364,6 +22364,7 @@ def _tt_pull_core(org, days=30, room_id=None, open_new=True):
     for o in orders:
         oid=str(o.get("id") or "")
         if not oid: continue
+        o.setdefault("shop_id",str(shop_id))   # two shops can be live at the same time
         agg={}
         for li in (o.get("line_items") or []):
             key=(li.get("seller_sku") or "", str(li.get("sku_id") or ""), li.get("product_name") or "")

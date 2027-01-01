@@ -385,6 +385,7 @@ def test_package_changed_by_tiktok_moves_the_order_instead_of_copying_it(appmod,
 def _real_live(A, shop):
     """Half a live is here from the API, one box per order. Since then TikTok put orders of one buyer in one
     package, more was sold, and winners who never paid were cancelled. The file's clock is hours behind."""
+    _real_live.day += 1; shop.start -= _real_live.day * 86400             # no other test's live on this day
     for n in range(4): shop.sell("a%d" % n, 1 + n % 2, room="R" + shop.t, buyer="amy")
     shop.sell("b", 1, room="R" + shop.t); shop.sell("dead", 1, room="R" + shop.t, status="CANCELLED")
     gift = shop.sell("gift", 1, room="", price=0, buyer="amy"); shop.orders[gift]["line_items"][0].update(is_gift=True, product_name="Free sample")
@@ -397,6 +398,9 @@ def _real_live(A, shop):
     dead = [o for o in shop.orders if o.startswith("dead")]
     gone = {o: {"Order Status": "Canceled", "Package ID": "", "Tracking ID": ""} for o in dead}
     return shop.csv([o for o in shop.orders if o not in dead]), shop.csv(dead, **gone)
+
+
+_real_live.day = 2
 
 
 def _one_live(A, shop, label=None):

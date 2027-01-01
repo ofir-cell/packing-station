@@ -223,7 +223,7 @@ def check(c, csv, plan, fresh=True):
     live = {oid for oid, o in csv.items() if o["live"]}
     sent = [s for s in seen.values() if s["create_time"] and s["room_id"]]     # a sample can be ordered hours after the live
     first, last = (min(s["create_time"] for s in sent), max(s["create_time"] for s in sent)) if sent else (0, 0)
-    shops = {s["shop_id"] for s in seen.values()}
+    shops = {s["shop_id"] for s in seen.values() if s["shop_id"]}
 
     # 1. Every part of this live: orders in the file against orders TikTok sent for it.
     rooms = {}
@@ -253,7 +253,7 @@ def check(c, csv, plan, fresh=True):
     if absent: issue("not_in_file", "On TikTok and still to ship, but not in the file", absent)
 
     # 2. A whole part that is not in the file, although it ran during this live or right next to it.
-    if sent:
+    if sent and shops:
         ph = ",".join("?" * len(shops))
         near = {}
         for r in c.execute("""SELECT order_id, status, part, create_time, room_id FROM tiktok_seen WHERE COALESCE(room_id,'')<>'' AND shop_id IN (%s)
