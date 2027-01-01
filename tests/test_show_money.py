@@ -17,7 +17,9 @@ def db():
     c.executescript("""
       CREATE TABLE shipments(shipment_id TEXT PRIMARY KEY, tracking_code, status, import_label, imported_at, platform, shipping_fee);
       CREATE TABLE shipment_items(id INTEGER PRIMARY KEY, shipment_id, order_id, sku, product_name, quantity, revenue, cancelled, created_time, cancel_reason);
-      CREATE TABLE products(sku, avg_cost); CREATE TABLE show_product_map(import_label, sticker_sku, part, product_sku);
+      CREATE TABLE products(sku, avg_cost, retail_price); CREATE TABLE stock_moves(sku, qty, unit_cost);
+      CREATE TABLE show_product_map(import_label, sticker_sku, part, product_sku, photo_url);
+      CREATE TABLE live_sales(import_label, sticker_sku, part, product_sku, unit_cost);
       CREATE TABLE order_events(id INTEGER PRIMARY KEY, shipment_id, at, actor, action);""")
     M.ensure(c)
     return c
@@ -206,17 +208,66 @@ def test_statements_are_read_again_when_their_reading_changed(db, monkeypatch):
     assert sum("S1" in p for p in tt.calls) == 2 and M.tiktok_money(db, "L1")["left"] == 8300
 
 
+def _scan(c, sticker, part, sku, cost=None, retail=0, photo=None, label="L1"):
+    c.execute("INSERT INTO show_product_map VALUES(?,?,?,?,?)", (label, sticker, part, sku, photo))
+    if cost is not None: c.execute("INSERT INTO products VALUES(?,?,?)", (sku, cost, retail))
+
+
+def _part(name):
+    m = re.search(r"part (\d+)", name or "", re.I); return int(m.group(1)) if m else 0
+
+
+def _why(cost): return {k: v for k, v in cost["missing"].items() if v}
+
+
 def test_profit_is_only_called_profit_when_every_unit_has_a_cost(db):
     _ship(db, "1", rev=100, sku="7", qty=2); _ship(db, "2", rev=100, sku="8"); _ship(db, "3", sku="7", cancelled=1)
-    db.execute("INSERT INTO show_product_map VALUES('L1','7',3,'P7')"); db.execute("INSERT INTO products VALUES('P7',12.5)")
+    _scan(db, "7", 3, "P7", 12.5)
     M.sync(db, TikTok([_st("S1", [_order("O1"), _order("O2")])]), "shop", TS)
-    part = lambda n: 0
-    cost = M.product_cost(db, "L1", part); assert cost == {"cents": 2500, "units": 3, "known": 2}
+    cost = M.product_cost(db, "L1", _part); assert (cost["cents"], cost["units"], cost["known"], cost["sold_cents"]) == (2500, 3, 2, 10000)
     p = M.profit(M.tiktok_money(db, "L1"), cost)
     assert p == {"cents": 16600 - 2500, "missing_units": 1, "at_most": True, "final": False}
-    db.execute("INSERT INTO show_product_map VALUES('L1','8',0,'P8')"); db.execute("INSERT INTO products VALUES('P8',1)")
-    p = M.profit(M.tiktok_money(db, "L1"), M.product_cost(db, "L1", part))
+    _scan(db, "8", 0, "P8", 1)
+    p = M.profit(M.tiktok_money(db, "L1"), M.product_cost(db, "L1", _part))
     assert p["final"] and p["cents"] == 16600 - 2600
+
+
+def test_every_unit_without_a_cost_has_its_reason(db):
+    for i, st in enumerate(["pending", "picked", "packed", "picked", "packed", "packed", "cancelled"]):
+        _ship(db, str(i), sku="S%d" % i, status=st, qty=i + 1)
+    assert M.product_cost(db, "L1", _part)["missing"] == {"unpicked": 1, "unscanned": 2 + 3 + 4 + 5 + 6, "photo": 0, "no_cost": 0, "wrong": 0}
+    _scan(db, "S2", 0, "", photo="x.jpg"); _scan(db, "S3", 0, "P3", 0); _scan(db, "S4", 0, "P4", 80, 50); _scan(db, "S5", 0, "P5", 2); _scan(db, "S6", 0, "P5")
+    cost = M.product_cost(db, "L1", _part)
+    assert cost["missing"] == {"unpicked": 1, "unscanned": 2, "photo": 3, "no_cost": 4, "wrong": 5}
+    assert (cost["known"], cost["units"], cost["cents"]) == (6, 21, 1200)
+    db.execute("UPDATE products SET avg_cost=3 WHERE sku='P3'")                                         # its invoice came in
+    assert M.product_cost(db, "L1", _part)["cents"] == 2400
+
+
+def test_a_sticker_number_in_another_part_is_another_product(db):
+    _ship(db, "1", sku="7", name="Live part 1", status="packed"); _ship(db, "2", sku="7", name="Live part 2", status="packed")
+    _scan(db, "7", 1, "P1", 5)
+    cost = M.product_cost(db, "L1", _part); assert (cost["cents"], _why(cost)) == (500, {"unscanned": 1})
+    _scan(db, "7", 2, "P2", 9); assert M.product_cost(db, "L1", _part)["cents"] == 1400
+    _ship(db, "3", sku="7", name="No number", status="packed")                                       # one of two products: no guess
+    assert _why(M.product_cost(db, "L1", _part)) == {"unscanned": 1}
+    _ship(db, "4", sku="9", name="Live part 2", status="packed"); _scan(db, "9", 0, "P9", 1)            # scanned without a part
+    assert M.product_cost(db, "L1", _part)["cents"] == 1500
+
+
+def test_bundles_typed_costs_and_a_cost_that_cannot_be(db):
+    _ship(db, "1", sku="1", qty=2, status="packed"); _scan(db, "1", 0, "A", 10)
+    assert M.product_cost(db, "L1", _part)["cents"] == 2000
+    db.execute("INSERT INTO products VALUES('B',3,0)")
+    db.execute("INSERT INTO show_kit(import_label,sticker_sku,part,component_sku,qty) VALUES('L1','1',0,'B',2)")
+    assert M.product_cost(db, "L1", _part)["cents"] == 3200
+    db.execute("UPDATE products SET avg_cost=0 WHERE sku='B'"); assert _why(M.product_cost(db, "L1", _part)) == {"no_cost": 2}   # part of a bundle is no cost
+    _ship(db, "2", sku="2", status="packed"); _scan(db, "2", 0, "NOBC-2-P0")
+    db.execute("INSERT INTO live_sales VALUES('L1','2',0,'NOBC-2-P0',4.5)"); assert M.product_cost(db, "L1", _part)["cents"] == 450
+    _ship(db, "3", sku="3", status="packed"); _scan(db, "3", 0, "W", 600, 90)
+    assert _why(M.product_cost(db, "L1", _part)) == {"no_cost": 2, "wrong": 1}
+    db.executemany("INSERT INTO stock_moves VALUES('W',?,?)", [(2, 30), (1, 36), (-1, 0), (4, 600)])    # the invoices say 32 on average
+    assert M.product_cost(db, "L1", _part)["cents"] == 450 + 3200
 
 
 def test_sold_cancelled_and_progress(db):
@@ -588,11 +639,12 @@ def test_the_page_in_a_browser(appmod, company, path, size, cols):
     assert res, "the page never answered"
     r = res[0]; t = r["text"] or ""; print(json.dumps(r, ensure_ascii=False))
     order = ["Sold", "Commissions and fees", "Shipping", "Customers paid", "We paid", "Cancellations", "Picked", "Packed",
-             "Live length", "Net working time", "In TikTok\u2019s reserve", "Parts of this live", "Part 1", "Part 2", "What is left", "Where that money is"]
+             "Live length", "Net working time", "In TikTok\u2019s reserve", "Product cost", "Units without a cost", "Parts of this live", "Part 1", "Part 2", "What is left", "Where that money is"]
     at = [t.find(x) for x in order]; assert -1 not in at and at == sorted(at), (order, at, t)
     assert "3 h 50 min" in t and "Profit, at most" in t and r["rows"] == 240
     assert re.search(r"Cancellations\s+5\s", t) and re.search(r"Never paid\s+5\s", t)
     assert r["wide"] <= 0 and not r["cut"] and not r["hit"] and r["cols"] == cols, r
+    assert "Not picked yet" not in t and "Product has no cost in Inventory\n" in t and re.search(r"have a cost \u00b7 9\d%", t)
     assert "Labels so far" in t and "Left before the other shipping labels" in t and "Not settled yet" in t
 
 
@@ -605,4 +657,5 @@ def test_a_new_live_says_what_is_not_known_yet(appmod, company):
     t = res[0]["text"]; print(t)
     assert "Label cost not known yet" in t and "TikTok charges it after delivery" in t and "$159.60" in t
     assert "TikTok\u2019s estimate for all 40 orders" in t and "TikTok commission (3.0%)" in t
+    assert "It fills in as the live is picked" in t and "0 of 40 units have a cost" in t and re.search(r"Not picked yet\s+40\s", t)
     assert "Left before shipping labels" in t and "\u2212$159.60" not in t and "$0.00" not in t.split("Cancellations")[0]
