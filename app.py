@@ -43,7 +43,6 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
 import inventory_value as IV
-import product_match
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
@@ -51,6 +50,7 @@ from templates_returns2 import RETURNS2_HTML  # redesigned returns screen (new r
 from templates_purchasing2 import PURCHASING2_HTML  # redesigned purchasing screen (new route, opt-in)
 from templates_pack_pace import PACK_PACE_HTML  # packing pace by hour, before vs after a change (admin only)
 import pack_pace
+import product_match
 from templates import COMBINE_HTML  # Combine & Labels screen
 from templates import SHOW_HEALTH_HTML  # Per-show fulfilment health screen
 from templates import RETURNS_HTML  # Returns module screen
