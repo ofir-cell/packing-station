@@ -162,3 +162,42 @@ def test_paused_or_off_asks_nothing(appmod, shop, load, follow, monkeypatch):
     A = appmod; _loaded(A, shop, load); shop.orders["b" + shop.t]["status"] = "CANCELLED"
     monkeypatch.setattr(A, "_tt_is_paused", lambda org: True); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0
     monkeypatch.setattr(A, "_tt_is_paused", lambda org: False); A._tt_follow_switch(A.DEFAULT_ORG, False); A._tt_follow_all(); assert _where(A, shop)["b"][0][3] == 0
+
+
+def _everything(A):
+    """Every row of every table of the company. tiktok_asked and audit_log only note that somebody pressed Load."""
+    c = A.sdb(A.DEFAULT_ORG)
+    try:
+        names = [r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('tiktok_asked','audit_log')")]
+        return {t: sorted(repr(tuple(r)) for r in c.execute("SELECT * FROM " + t)) for t in names}
+    finally: c.close()
+
+
+def test_load_again_fills_in_nothing_that_is_there_already(appmod, shop, load, admin):
+    """A neighbouring live, a live half picked and half packed, stock that was taken, a box a manager cancelled:
+    pressing Load again leaves every single row of the company as it was."""
+    A = appmod; _real_live(A, shop); sku = "ST" + shop.t; near = shop.sell("near", 1, room="RN" + shop.t, at=shop.start - 86400)
+    shop.orders[near].update(status="AWAITING_COLLECTION", tracking_number="94near" + shop.t)
+    c = A.sdb(A.DEFAULT_ORG); c.execute("INSERT INTO products(sku,name,on_hand) VALUES(?,?,10)", (sku, sku)); c.commit(); c.close()
+    assert load("RN")["ok"]; beside = _q(A, "SELECT * FROM shipments WHERE shipment_id LIKE ?", "Pnear%"); show = load()["show"]
+    assert _q(A, "SELECT * FROM shipments WHERE shipment_id LIKE ?", "Pnear%") == beside
+    c = A.sdb(A.DEFAULT_ORG)
+    for st in ("a0", "b"): c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,1,?)", (show, st, sku))
+    line = lambda o, **k: c.execute("UPDATE shipment_items SET %s WHERE order_id=?" % ",".join(x + "=?" for x in k), (*k.values(), o + shop.t))
+    line("a0", picked=1, picked_at="2026-12-31 20:00:00")                                                   # a box half picked
+    line("b", picked=1, picked_at="2026-12-31 20:00:00", pack_scanned_qty=1, pack_method="scan", pack_scanned_at="2026-12-31 21:00:00", item_weight_g=55)
+    c.execute("UPDATE shipments SET status='packed', packed_by='pat', packed_at='2026-12-31 21:00:00' WHERE shipment_id=?", ("Pb" + shop.t,))
+    c.execute("UPDATE shipments SET status='issue', flag_reason='missing' WHERE shipment_id=?", ("Pnew" + shop.t,)); c.commit()
+    for b in ("ALL", "Pb"): A._deplete_stock_for(c, b + shop.t); A._recompute_shipment_weight(c, b + shop.t, overhead=30)
+    c.commit(); c.close(); stock = lambda: _q(A, "SELECT on_hand FROM products WHERE sku=?", sku)[0]["on_hand"]; assert stock() == 8
+    assert admin.post("/api/pick/resolve/Pnew" + shop.t, json={"action": "cancel"}, headers=admin.csrf).get_json()["ok"]
+    was = _everything(A); assert was["shipments"] and was["cancelled_orders"]
+    for room in (None, "RN", None):
+        d = load(room); assert d["ok"] and d["new"] == 0; now = _everything(A)
+        assert {t: (set(now[t]) - set(was.get(t, [])), set(was.get(t, [])) - set(now[t])) for t in now if now[t] != was.get(t)} == {}
+    assert stock() == 8 and _box(A, shop, "new")["st"] == "cancelled"
+
+
+def test_an_order_tiktok_really_took_back_comes_back_after_a_manager_cancelled(appmod, shop, load):
+    A = appmod; _loaded(A, shop, load); o = shop.orders["b" + shop.t]; o["status"] = "CANCELLED"; load(); assert _box(A, shop, "b")["st"] == "cancelled"
+    o["status"] = "AWAITING_COLLECTION"; assert load()["ok"] and _box(A, shop, "b")["st"] == "pending"

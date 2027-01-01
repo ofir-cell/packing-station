@@ -21605,7 +21605,11 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
     dvs,dvd,dva=_tt_delivery(order)   # never downgrades a DELIVERED/RETURNED box (see the UPDATE)
     # all-gift order → giveaway; else cancelled → cancelled; else keep local packed/shipped
     all_gift = rows and all(r["is_gift"] for r in rows)
-    ex=c.execute("SELECT shipment_id, status FROM shipments WHERE shipment_id=?",(ship_id,)).fetchone()
+    ex=c.execute("SELECT shipment_id, status, flag_resolved_by FROM shipments WHERE shipment_id=?",(ship_id,)).fetchone()
+    # A manager ended a picking problem by cancelling the box. Its lines stay open at TikTok, so TikTok saying
+    # "active" is no news: only a cancellation that TikTok itself took back puts such a box back on the floor.
+    by_hand=bool(ex and ex["status"]=="cancelled" and ex["flag_resolved_by"] and (was or "").upper()!="CANCELLED"
+                 and c.execute("SELECT 1 FROM shipment_items WHERE shipment_id=? AND COALESCE(cancelled,0)=0 LIMIT 1",(ship_id,)).fetchone())
     if tracking and c.execute("SELECT 1 FROM shipments WHERE tracking_code=? AND shipment_id<>?",(tracking,ship_id)).fetchone(): tracking=None
     # A free item that rides along in a paid box doesn't make the box a giveaway.
     paid_too=all_gift and c.execute("SELECT 1 FROM shipment_items WHERE shipment_id=? AND order_id<>? AND COALESCE(cancelled,0)=0 AND COALESCE(revenue,0)>0 LIMIT 1",(ship_id,oid)).fetchone()
@@ -21645,7 +21649,8 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
     # are combined into one shipping package (shared shipment_id), each refreshes just its
     # own lines and the package accumulates every buyer's products instead of the last
     # order overwriting the rest.
-    prev=_keep_line_stock(c, c.execute("""SELECT id, sku, product_name, picked, picked_at, COALESCE(depleted_qty,0) dq, depleted_sku
+    prev=_keep_line_stock(c, c.execute("""SELECT id, sku, product_name, picked, picked_at, COALESCE(depleted_qty,0) dq, depleted_sku,
+                                  item_weight_g, COALESCE(pack_scanned_qty,0) pq, pack_method, pack_scanned_at
                            FROM shipment_items WHERE shipment_id=? AND order_id=?""",(ship_id,oid)).fetchall(),
                           {((r["sku"] or "").strip(),(r["product_name"] or "").strip()) for r in rows},
                           ex["status"] if ex else "", label)
@@ -21660,13 +21665,14 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
         new=c.execute("""INSERT INTO shipment_items
                      (id, shipment_id, order_id, sku, product_name, quantity, item_weight_g, revenue,
                       created_time, buyer_state, buyer_city, cancelled, cancel_reason,
-                      picked, picked_at, depleted_qty, depleted_sku)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                  (keep_id, ship_id, oid, sku, r["product_name"], qty, w, r.get("revenue",0) or 0,
+                      picked, picked_at, depleted_qty, depleted_sku, pack_scanned_qty, pack_method, pack_scanned_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                  (keep_id, ship_id, oid, sku, r["product_name"], qty, w if w is not None or not p else p["item_weight_g"], r.get("revenue",0) or 0,
                    created_iso, state or None, city or None, item_cancel,
                    (order.get("cancel_reason") if item_cancel else None),
                    (p["picked"] if p else 0), (p["picked_at"] if p else None),
-                   (p["dq"] if p else 0), (p["depleted_sku"] if p else None)))
+                   (p["dq"] if p else 0), (p["depleted_sku"] if p else None),
+                   (p["pq"] if p else 0), (p["pack_method"] if p else None), (p["pack_scanned_at"] if p else None)))
         _carry_kit_stock(c, p, new.lastrowid)
     # Cancelled before the box left: what was picked for it is back on the shelf.
     if not (ex and ex["status"] in _OFF_SHELF): _restore_cancelled_item_stock(c, ship_id)
@@ -21678,7 +21684,7 @@ def _tt_apply_order(c, order, label=None, sku_map=None, overhead=None, open_new=
     # the box now has active lines, and it restores status from floor progress (and re-depletes
     # stock if it was already packed), so a reinstated order resumes instead of staying stuck on
     # DO NOT PACK while TikTok shows "awaiting shipment".
-    if not is_cancelled and _unflip_cancelled_shipment(c, ship_id):
+    if not is_cancelled and not by_hand and _unflip_cancelled_shipment(c, ship_id):
         _oev(c, ship_id, "uncancelled",
              "TikTok reports this order active again — cleared a stale local cancellation",
              actor="tiktok-sync")

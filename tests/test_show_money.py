@@ -415,7 +415,9 @@ def test_loading_a_live_brings_its_money_and_never_fails(appmod, monkeypatch):
     before = [tuple(x) for x in appmod.sdb(org).execute("SELECT * FROM shipments ORDER BY 1")]
     _shop(appmod, org, "seller.order.info"); assert go()["state"] == "no_permission" and not tt.calls
     _shop(appmod, org, "seller.order.info,seller.finance.info")
-    r = go(); assert (r["state"], r["with_figures"], r["orders"]) == ("estimate", 2, 3) and "estimate" in r["text"] and go() == r
+    r = go(); assert (r["state"], r["with_figures"], r["orders"]) == ("estimate", 2, 3) and "estimate" in r["text"]
+    kept = lambda: [sorted(repr(tuple(x)[1:] if t == "money_tx" else tuple(x)) for x in appmod.sdb(org).execute("SELECT * FROM " + t)) for t in ("money_tx", "money_statements")]
+    was = kept(); assert was[0] and go() == r and go() == r and kept() == was      # pressed again: no second copy of the money
     assert go("no such live")["state"] == "no_orders" and go(budget=0)["state"] == "later"
     tt.fail = "unsettled"; assert go()["state"] == "failed"
     c = appmod.sdb(org); assert M.tiktok_money(c, "Live A")["estimate"] == 16600; c.close()      # a refusal keeps what was there
