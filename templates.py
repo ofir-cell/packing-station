@@ -140,6 +140,7 @@ def _navbar(active_page=""):
           ])),
           ("Analytics", "📊", _vis([
             ("packer", "/admin/packer-analytics", "Warehouse Analytics") if _allowed("packer") else None,
+            ("packpace", "/admin/pack-pace", "Packing Pace") if has("admin") else None,   # never grantable
             ("hosts", "/admin/hosts", "Host Analytics") if _allowed("hosts") else None,
             ("profit", "/admin/profit", "Profit") if _allowed("profit") else None,
             ("geo", "/admin/geo-analytics", "Geography") if _allowed("geo") else None,
@@ -782,12 +783,12 @@ body.sw{background:linear-gradient(135deg,#ffffff,#fffbeb)}
 body.se{background:linear-gradient(135deg,#ffffff,#fff1f2)}
 body.sf{background:linear-gradient(135deg,#ffffff,#f0fdf4)}
 </style></head><body class="sr">
-<div class="top"><div class="brand-tag"><span class="brand-mark-mini">__BRANDMARK__</span><span class="badge">__STATION__ — __NAME__</span><span class="badge" id="todayStat" style="display:none;margin-left:8px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#065f46;font-weight:800">📦 —</span></div><div class="top-r"><div class="cam" id="cm"><div class="cam-d"></div><span data-i18n="camera">Camera</span></div><button class="role-switch" id="langBtn" onclick="toggleLang()" style="cursor:pointer">ES</button><a href="/pick" class="role-switch" data-i18n="switchpick">📋 Switch to Picking</a><a href="/home" class="portal-b" data-i18n="portal">🏠 Portal</a><button class="out-b" id="endBtn" data-i18n="endshift">End Shift</button></div></div>
+<div class="top"><div class="brand-tag"><span class="brand-mark-mini">__BRANDMARK__</span><span class="badge">__STATION__ — __NAME__</span><span class="badge" id="todayStat" style="margin-left:8px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#065f46;font-weight:800">📦 <span data-i18n="packedtoday">Packed today:</span> <b class="todayN">—</b></span></div><div class="top-r"><div class="cam" id="cm"><div class="cam-d"></div><span data-i18n="camera">Camera</span></div><button class="role-switch" id="langBtn" onclick="toggleLang()" style="cursor:pointer">ES</button><a href="/pick" class="role-switch" data-i18n="switchpick">📋 Switch to Picking</a><a href="/home" class="portal-b" data-i18n="portal">🏠 Portal</a><button class="out-b" id="endBtn" data-i18n="endshift">End Shift</button></div></div>
 <div class="pv"><video id="pv" autoplay muted playsinline></video></div>
 
 <div class="x on" id="xw"><div class="w-icon">👋</div><div class="w-title"><span data-i18n="welcomeg">Welcome</span>, __NAME__!</div><div class="w-sub"><span data-i18n="youareat">You are at</span> <b>__STATION__</b></div><div class="w-msg" data-i18n="greatshift">Have a great shift! Your camera is being set up...</div></div>
 
-<div class="x" id="xr"><div class="r-icon">📦</div><div class="r-title" data-i18n="scantracking">Scan Tracking Number</div><div class="r-sub" data-i18n="scantostart">Scan the barcode to start recording</div><div class="inp-w"><input class="inp" id="mi" placeholder="Waiting for scan..." data-i18n-ph="waitscan" autocomplete="off"></div><div class="hint"><span class="pd"></span><span data-i18n="scannerready">Scanner ready</span></div><div class="ctr"><span data-i18n="recorded">Recorded:</span> <b id="cn">0</b></div></div>
+<div class="x" id="xr"><div class="r-icon">📦</div><div class="r-title" data-i18n="scantracking">Scan Tracking Number</div><div class="r-sub" data-i18n="scantostart">Scan the barcode to start recording</div><div class="inp-w"><input class="inp" id="mi" placeholder="Waiting for scan..." data-i18n-ph="waitscan" autocomplete="off"></div><div class="hint"><span class="pd"></span><span data-i18n="scannerready">Scanner ready</span></div><div class="ctr"><span data-i18n="packedtoday">Packed today:</span> <b class="todayN">—</b></div></div>
 
 <div class="x" id="xc"><div class="rp"><div class="rd"></div><div class="rl" data-i18n="recording">RECORDING</div></div><div class="rk" id="rk"></div><div class="rm" id="rmm">00:00</div>
 <div class="steps" id="stepsLight"><div class="step ok"><div class="si">✓</div><span data-i18n="step_scan">Scan tracking number</span></div><div class="step now"><div class="si">2</div><span data-i18n="step_pack">Pack the order in front of the camera</span></div><div class="step"><div class="si">3</div><span data-i18n="step_again">Scan again to finish</span></div></div>
@@ -854,7 +855,7 @@ var LANG=localStorage.getItem('lang')||'en';
 var T={en:{
  camera:'Camera',choosecam:'Choose camera',switchpick:'📋 Switch to Picking',portal:'🏠 Portal',endshift:'End Shift',welcomeg:'Welcome',youareat:'You are at',
  greatshift:'Have a great shift! Your camera is being set up...',scantracking:'Scan Tracking Number',scantostart:'Scan the barcode to start recording',
- waitscan:'Waiting for scan...',scannerready:'Scanner ready',recorded:'Recorded:',recording:'RECORDING',step_scan:'Scan tracking number',
+ waitscan:'Waiting for scan...',scannerready:'Scanner ready',packedtoday:'Packed today:',recording:'RECORDING',step_scan:'Scan tracking number',
  step_pack:'Pack the order in front of the camera',step_again:'Scan again to finish',lookingup:'Looking up order…',itemsinpkg:'items in package',
  iteminpkg:'item in package',ifmissing:'If an item is missing — set the package aside',donotpack:'DO NOT PACK',ordercancelled:'This order has been cancelled',
  buyer:'Buyer:',reason:'Reason:',gotitreturn:'Got it — return to scan',addgiveaway:'ADD GIVEAWAY',
@@ -865,7 +866,7 @@ var T={en:{
 },es:{
  camera:'Cámara',choosecam:'Elegir cámara',switchpick:'📋 Cambiar a Recolección',portal:'🏠 Portal',endshift:'Terminar Turno',welcomeg:'Bienvenido',youareat:'Estás en',
  greatshift:'¡Que tengas un buen turno! Tu cámara se está configurando...',scantracking:'Escanea el Número de Rastreo',scantostart:'Escanea el código para empezar a grabar',
- waitscan:'Esperando escaneo...',scannerready:'Escáner listo',recorded:'Grabados:',recording:'GRABANDO',step_scan:'Escanea el número de rastreo',
+ waitscan:'Esperando escaneo...',scannerready:'Escáner listo',packedtoday:'Empacados hoy:',recording:'GRABANDO',step_scan:'Escanea el número de rastreo',
  step_pack:'Empaca el pedido frente a la cámara',step_again:'Escanea de nuevo para terminar',lookingup:'Buscando pedido…',itemsinpkg:'artículos en el paquete',
  iteminpkg:'artículo en el paquete',ifmissing:'Si falta un artículo — aparta el paquete',donotpack:'NO EMPACAR',ordercancelled:'Este pedido fue cancelado',
  buyer:'Comprador:',reason:'Motivo:',gotitreturn:'Entendido — volver a escanear',addgiveaway:'AGREGAR REGALO',
@@ -1235,12 +1236,12 @@ function upload(){var my=ct;go('u');var dur=Math.round((Date.now()-t0)/1000);var
 var moved=function(){return ct!==my&&st==='c'};   // the next box is already recording: don't touch its screen
 return capPhoto().then(function(pb){var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('video',vb,my+'.webm');if(pb)fd.append('photo',pb,my+'.jpg');
 return fetch('/api/upload',{method:'POST',body:fd})}).then(function(r){return r.json()}).then(function(d){
-if(d.ok&&moved()){n++;document.getElementById('cn').textContent=n;loadMyStats();return}
+if(d.ok&&moved()){showToday(d.today);return}
 if(!d.ok&&moved()){psFb(t('uploadfailed')||'Previous upload failed','bad');return}
-if(d.ok){n++;document.getElementById('cn').textContent=n;document.getElementById('dkk').textContent=my;
+if(d.ok){showToday(d.today);document.getElementById('dkk').textContent=my;
 var miss=(d.pack&&d.pack.check==='missing')?d.pack.missing.map(function(m){return '#'+m.sticker}).join(', '):'';
 document.getElementById('ddd').innerHTML='Duration: '+dur+'s'+(miss?'<div style="margin-top:10px;background:#fef3c7;color:#92400e;border-radius:12px;padding:8px 14px;font-weight:800">⚠ '+pt('missing')+' '+pesc(miss)+'</div>':'');
-PS=null;document.body.classList.remove('packscan');loadMyStats();go('d');setTimeout(function(){if(st==='d')go('r')},miss?4500:3000)}
+PS=null;document.body.classList.remove('packscan');go('d');setTimeout(function(){if(st==='d')go('r')},miss?4500:3000)}
 else{go('e');setTimeout(function(){if(st==='e')go('r')},2500)}}).catch(function(){if(moved())return;go('e');setTimeout(function(){if(st==='e')go('r')},2500)})}
 // (the delayed return to "ready" only fires if nothing else happened meanwhile — a next box that
 //  started recording during the done/error screen must never be reset to "ready")
@@ -1255,12 +1256,13 @@ if(PSMODE){var ov=document.getElementById('countOverlay');if(ov)ov.classList.rem
 nextBox(t);});
 function startTmr(){stopTmr();ti=setInterval(function(){var s=Math.floor((Date.now()-t0)/1000);document.getElementById('rmm').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')},200)}
 function stopTmr(){if(ti){clearInterval(ti);ti=null}}
-// Packer's own daily count + rank (no other names/counts shown — privacy by design).
-function loadMyStats(){fetch('/api/pack/mystats').then(function(r){return r.json()}).then(function(d){
-  if(!d||!d.ok)return;var el=document.getElementById('todayStat');if(!el)return;
-  var t='📦 '+d.count+(d.count===1?' today':' today');
-  if(d.rank&&d.total>1){t+=' · #'+d.rank+'/'+d.total;}
-  el.textContent=t;}).catch(function(){});}
+// The packer's own count for today, nobody else's and no rank. Every saved box brings the new number
+// back on its own upload; the timer only catches midnight and boxes packed at another station.
+var daySeq=0;
+function showToday(v){daySeq++;if(typeof v!=='number'){loadMyStats();return}
+  document.querySelectorAll('.todayN').forEach(function(e){e.textContent=v});}
+function loadMyStats(){var q=++daySeq;fetch('/api/pack/mystats').then(function(r){return r.json()}).then(function(d){
+  if(d&&d.ok&&typeof d.count==='number'&&q===daySeq)showToday(d.count);}).catch(function(){});}   // q: an answer older than the last box is dropped
 loadMyStats();setInterval(loadMyStats,120000);
 // showHoldFlash() + the broadcast popup are injected globally into every page (see _BROADCAST_SHIM).
 </script></body></html>'''
@@ -5554,8 +5556,9 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 .btn-cancel:active{background:rgba(17,24,39,0.064)}
 .btn-submit{background:#f43f5e;color:#fff;border:none;border-radius:12px;padding:11px 22px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;letter-spacing:.4px}
 .btn-submit:active{transform:scale(.97)}
-/* cycle-109: floor staff don't see their running pack count — fewer distractions */
-body[data-role="worker"] .stats-row,body[data-role="picker"] .stats-row,body[data-role="packer"] .stats-row{display:none!important}
+/* Floor staff see one number, what they picked today; session and week stay hidden (cycle-109). */
+body[data-role="worker"] .stats-row,body[data-role="picker"] .stats-row,body[data-role="packer"] .stats-row{grid-template-columns:1fr;max-width:260px}
+body[data-role="worker"] .session-stat:not(.brand),body[data-role="picker"] .session-stat:not(.brand),body[data-role="packer"] .session-stat:not(.brand){display:none}
 </style>
 </head><body data-role="__ROLE__">
 <div class="top">
@@ -5604,7 +5607,7 @@ body[data-role="worker"] .stats-row,body[data-role="picker"] .stats-row,body[dat
     <div class="scan-status"><span class="dot"></span><span data-i18n="scannerready">Scanner ready</span></div>
     <div class="stats-row">
       <div class="session-stat"><div class="num" id="sessionCount">0</div><div class="txt" data-i18n="st_session">this session</div></div>
-      <div class="session-stat brand"><div class="num" id="todayCount">0</div><div class="txt" data-i18n="st_today">today total</div></div>
+      <div class="session-stat brand"><div class="num" id="todayCount">0</div><div class="txt" data-i18n="st_today">picked today</div></div>
       <div class="session-stat"><div class="num" id="weekCount">0</div><div class="txt" data-i18n="st_week">past 7 days</div></div>
     </div>
   </div>
@@ -5737,7 +5740,7 @@ var T={en:{
  switchpack:'📦 Switch to Packing',logout:'Logout',step1:'Step 1',whichshow:'Which show are you picking?',
  showhelp:"Pick the show you'll be collecting orders for. You can switch later if you change tables.",
  readyscan:'Ready to scan',aimscan:'Aim the scanner at the barcode on the packing label.',waitscan:'Waiting for scan…',
- scannerready:'Scanner ready',st_session:'this session',st_today:'today total',st_week:'past 7 days',
+ scannerready:'Scanner ready',st_session:'this session',st_today:'picked today',st_week:'past 7 days',
  backscan:'← Cancel — back to scan',of:'of',pickedw:'picked',tapitems:'Scan items above as you pick them',
  reportproblem:'🚧 Report a problem with this order',problemtitle:'Problem with this order',
  problemhelp:'Tell the manager what\\'s wrong so they can fix it. The order moves to the "Issues" queue and you can continue picking the next one.',
@@ -5765,7 +5768,7 @@ var T={en:{
  switchpack:'📦 Cambiar a Empaque',logout:'Salir',step1:'Paso 1',whichshow:'¿Qué show estás recolectando?',
  showhelp:'Elige el show del que recolectarás pedidos. Puedes cambiar después si cambias de mesa.',
  readyscan:'Listo para escanear',aimscan:'Apunta el escáner al código de barras de la etiqueta de envío.',waitscan:'Esperando escaneo…',
- scannerready:'Escáner listo',st_session:'esta sesión',st_today:'total de hoy',st_week:'últimos 7 días',
+ scannerready:'Escáner listo',st_session:'esta sesión',st_today:'recolectados hoy',st_week:'últimos 7 días',
  backscan:'← Cancelar — volver a escanear',of:'de',pickedw:'recolectados',tapitems:'Escanea los artículos a medida que los recolectas',
  reportproblem:'🚧 Reportar un problema con este pedido',problemtitle:'Problema con este pedido',
  problemhelp:'Dile al gerente qué está mal para que lo arregle. El pedido pasa a la cola de "Problemas" y puedes seguir con el siguiente.',
@@ -6371,7 +6374,7 @@ function pkUpload(blob,itemId){
 // ─── Bundle (kit) mode during picking (cycle-82): one sold sticker that is physically several
 // products. The picker taps 🧩 Bundle, scans each product into the sticker, then taps Done. The
 // first scan becomes the sticker's primary product + marks it picked (like a normal scan); extra
-// scans are stored as kit components so stock comes off every one at pack time.
+// scans are stored as kit components so stock comes off every one as it is scanned.
 var bundleItemId=null, bundleComps=[];
 function _pbRow(name,sku,primary,photo){
   var mark=primary?'★':(photo?'📷':'＋');
@@ -6463,8 +6466,11 @@ function toggleGiveaway(gid){
     }).catch(function(){g.added=!newAdded;renderItems();sndError()});
 }
 
+var daySeq=0;
 function refreshMyStats(){
+    var q=++daySeq;
     fetch('/api/pick/my-stats').then(function(r){return r.json()}).then(function(d){
+        if(q!==daySeq)return;   // an answer older than the last finished order
         document.getElementById('todayCount').textContent=d.today||0;
         document.getElementById('weekCount').textContent=d.week||0;
     });
@@ -6499,6 +6505,7 @@ function completePick(){
         currentDetail=null;currentItems=[];
         showToast('✓ Picked — bring to packer',true);
         switchState('scan');
+        if(typeof d.today==='number')document.getElementById('todayCount').textContent=d.today;
         refreshMyStats();
     });
 }
