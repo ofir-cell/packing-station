@@ -74,7 +74,11 @@ def _order(oid, pkg, room, items, status="AWAITING_SHIPMENT", buyer="buyer", tra
 
 
 def _ingest(A, oid):
+    """The push from TikTok, then the admin loads the live. (By itself a push never opens a show:
+    see tests/test_one_live_per_csv.py.)"""
     A._tt_ingest_order(A.DEFAULT_ORG, SHOP, oid)
+    if not A._tt_is_paused(A.DEFAULT_ORG):
+        A._tt_materialize_orders(A.DEFAULT_ORG, [o for o in A._tt_stored_orders(A.DEFAULT_ORG) if o["id"] == oid])
 
 
 def _ship(A, sid):

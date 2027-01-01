@@ -97,11 +97,15 @@ def test_flags_orders_already_picked_and_orders_not_in_app(appmod, client, shop,
 
 def test_follows_pagination(appmod, client, shop, monkeypatch):
     A = appmod
-    fake = FakeTT([([{"id": "A", "order_ids": ["a1", "a2"]}], "1"),
-                   ([{"id": "B", "order_ids": ["b1", "b2"]}], "")])
+    t = uuid.uuid4().hex[:6]
+    for o in ("a1", "b1"): _order_in_app(A, o + t, "P" + o + t, o)
+    fake = FakeTT([([{"id": "A", "order_ids": ["a1" + t, "a2" + t]}, {"id": "H", "order_ids": ["h1", "h2"]}], "1"),
+                   ([{"id": "B", "order_ids": ["b1" + t, "b2" + t]}], "")])
     monkeypatch.setattr(A, "_tt_request", fake.request)
     _as(client, A)
-    assert sorted(g["id"] for g in _mine(client.get("/api/tiktok/combinable").get_json())) == ["A", "B"]
+    d = client.get("/api/tiktok/combinable").get_json()
+    assert sorted(g["id"] for g in _mine(d)) == ["A", "B"]
+    assert d["waiting_groups"] == 1                 # a live that isn't open yet is only counted, never listed
 
 
 def test_tiktok_error_is_shown_per_shop(appmod, client, shop, monkeypatch):

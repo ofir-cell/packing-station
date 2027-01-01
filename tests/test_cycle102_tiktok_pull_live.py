@@ -1,8 +1,7 @@
 """cycle-102: selection-only per-live pull for TikTok.
 
 CS picks ONE live from the list and we pull just that live's orders — the API never
-auto-fills the warehouse. A room_id filter in _tt_pull_core, surfaced by
-POST /api/tiktok/pull-live, which can also rename the live in the same call.
+auto-fills the warehouse. See _tt_load_live, called by POST /api/tiktok/pull-live, which can also rename the live in the same call.
 """
 import uuid
 
@@ -44,7 +43,7 @@ def test_pull_live_only_materializes_chosen_room(appmod, admin, monkeypatch):
     r1, r2 = "ROOM-A-" + uuid.uuid4().hex[:4], "ROOM-B-" + uuid.uuid4().hex[:4]
     pa, pb = "pkgA-" + uuid.uuid4().hex[:5], "pkgB-" + uuid.uuid4().hex[:5]
     oa, ob = "OA-" + uuid.uuid4().hex[:5], "OB-" + uuid.uuid4().hex[:5]
-    _patch_net(appmod, monkeypatch, [_order(oa, r1, pa), _order(ob, r2, pb)])
+    _patch_net(appmod, monkeypatch, [_order(oa, r1, pa), dict(_order(ob, r2, pb), create_time=1_700_000_000 - 5 * 86400)])
 
     res = admin.post("/api/tiktok/pull-live", json={"room_id": r1, "days": 45}, headers=admin.csrf)
     assert res.status_code == 200

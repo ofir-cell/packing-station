@@ -50,7 +50,7 @@ def test_regroup_does_not_double_deduct(appmod, admin, sdb, monkeypatch):
     tag = uuid.uuid4().hex[:5]; sid = f"rg-{tag}"; label = f"Show {tag}"
     c = sdb(); _seed_packed_with_stock(appmod, c, sid, label); c.commit(); c.close()
     c = sdb(); appmod._deplete_stock_for(c, sid); c.commit(); c.close()
-    monkeypatch.setattr(appmod, "_tt_pull_core", lambda org, days=30: {"ok": True, "shows": []})
+    monkeypatch.setattr(appmod, "_tt_pull_core", lambda org, days=30, *a: {"ok": True, "shows": []})
     r = admin.post("/api/tiktok/regroup", json={"days": 45}, headers=admin.csrf)
     assert r.status_code == 200 and r.get_json()["ok"]
     c = sdb(); oh = _oh(c); c.close()
