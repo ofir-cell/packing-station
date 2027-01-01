@@ -207,7 +207,7 @@ def _chrome(url, size, *extra, until=None):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         t1 = time.time()
-        while time.time() - t1 < 60 and not (until() if until else p.poll() is not None): time.sleep(.1)
+        while time.time() - t1 < 30 and not (until() if until else p.poll() is not None): time.sleep(.1)
     finally:
         p.terminate(); p.wait(15); shutil.rmtree(prof, ignore_errors=True)
 
@@ -218,9 +218,13 @@ def own_company(appmod):
     org = "iv" + uuid.uuid4().hex[:8]
     with appmod.update_json(appmod.USERS_FILE) as users:
         users["iv-admin"] = {"password": "x", "role": "admin", "name": "Ofir", "org": org}
+    p = appmod.pdb()      # an internal company, or the billing gate sends the page to "Your plan"
+    p.execute("INSERT INTO organizations(org_id,company_name,plan,active,internal) VALUES(?,?,'pro',1,1)", (org, "Sample Beauty"))
+    p.commit(); p.close()
     os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
     yield org, lambda: appmod.sdb(org)
     with appmod.update_json(appmod.USERS_FILE) as users: users.pop("iv-admin", None)
+    p = appmod.pdb(); p.execute("DELETE FROM organizations WHERE org_id=?", (org,)); p.commit(); p.close()
 
 
 @pytest.mark.skipif(not CHROME, reason="needs Google Chrome")
