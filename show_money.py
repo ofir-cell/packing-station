@@ -171,7 +171,7 @@ def sync(c, get, shop, now):
                                      "search_time_ge": now - FIRST_DAYS * DAY, "search_time_lt": now + DAY}, "transactions", 1000)
     c.execute("DELETE FROM money_tx WHERE shop=? AND est=1", (shop,))
     _insert(c, shop, "", [parse(t, est=True) for t in uns])
-    c.execute("DELETE FROM money_tx WHERE ts>0 AND ts<?", (now - KEEP_DAYS * DAY,))
+    c.execute("DELETE FROM money_tx WHERE statement_id IN (SELECT statement_id FROM money_statements WHERE ts<?)", (now - KEEP_DAYS * DAY,))
     c.commit()
 
 

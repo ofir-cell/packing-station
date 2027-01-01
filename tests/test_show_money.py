@@ -7,7 +7,7 @@ import pytest
 
 import show_money as M
 
-T0 = datetime(2026, 5, 4, 19, 0)
+T0 = (datetime.now() - timedelta(days=12)).replace(hour=19, minute=0, second=0, microsecond=0)
 TS = int(T0.timestamp())
 
 
@@ -233,6 +233,12 @@ def _real(c, label, n=3, **k):
                   (sid, "O" + sid, "1", "Thing", 1, 100, (T0 + timedelta(minutes=30 * i)).isoformat()))
 
 
+def _internal(appmod, org):
+    """An internal company, or the billing gate answers instead of the page."""
+    p = appmod.pdb(); p.execute("INSERT INTO organizations(org_id,company_name,plan,active,internal) VALUES(?,?,'pro',1,1)", (org, "Sample company"))
+    p.commit(); p.close()
+
+
 @pytest.fixture
 def show(sdb):
     label = "SM" + uuid.uuid4().hex[:8]; c = sdb(); _real(c, label); c.commit(); c.close()
@@ -269,6 +275,7 @@ def test_admin_opens_one_live(admin, show):
 
 def test_another_company_sees_nothing(appmod, client, show):
     org = "sm" + uuid.uuid4().hex[:8]; os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
+    _internal(appmod, org)
     c = _as(client, appmod, "admin", org=org)
     assert c.get("/api/show-money?show=" + show).status_code == 404
 
@@ -304,13 +311,17 @@ def test_sync_asks_tiktok_only_with_permission_and_only_reads(appmod, monkeypatc
 
 # ── the real page in a real Chrome (GitHub's runners have it) ──
 CHROME = shutil.which("google-chrome") or shutil.which("google-chrome-stable")
-SHOT = os.environ.get("SHOW_SHOT_DIR")      # set it to also save pictures of the page
 
 DRIVER = """<script>(async function(){
   var out={},t=Date.now(),wait=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
   while(!(document.querySelector('.lm .g')&&document.querySelector('#listWrap tr.row'))&&Date.now()-t<15000)await wait(50);
   out.text=(document.getElementById('lmOut')||{}).innerText;out.rows=document.querySelectorAll('#listWrap tr.row').length;
   out.wide=document.documentElement.scrollWidth-innerWidth;
+  var q=function(s){return [].slice.call(document.querySelectorAll(s))},R=function(e){return e.getBoundingClientRect()};
+  out.cols=q('.lm .g:first-of-type>.b').filter(function(e,i,a){return R(e).top===R(a[0]).top}).length;
+  out.tall=Math.round(R(document.getElementById('lm')).height);out.heights=q('.lm .g>.b').map(function(e){return Math.round(R(e).height)});
+  out.seg=q('.lm .strip i').map(function(e){return Math.round(R(e).width)});
+  out.hit=q('.lm .b .r').filter(function(e){var a=R(e.children[0]),b=R(e.children[1]);return a.right>b.left+1&&a.top<b.bottom-2&&b.top<a.bottom-2}).map(function(e){return e.innerText});
   out.cut=[].filter.call(document.querySelectorAll('.lm .b,.lm .r,.lm .v'),function(e){return e.scrollWidth>e.clientWidth+1}).map(function(e){return e.innerText});
   await fetch('/__result',{method:'POST',body:JSON.stringify(out)});
 })()</script>"""
@@ -327,12 +338,15 @@ def _serve(A, org, url, result):
             cookie = A.app.session_interface.get_signing_serializer(A.app).dumps(u)
             start("302 Found", [("Location", url + "&" + env.get("QUERY_STRING", "")), ("Set-Cookie", "%s=%s; Path=/" % (A.app.config["SESSION_COOKIE_NAME"], cookie))])
             return [b""]
+        if env["PATH_INFO"] == "/__phone":          # Chrome's own window can't be as narrow as a phone; a frame can
+            start("200 OK", [("Content-Type", "text/html")])
+            return [b'<body style="margin:0"><iframe src="/__go?drive=1" style="border:0;width:390px;height:2000px"></iframe>']
         if env["PATH_INFO"] == "/__result":
             result.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"])))); start("200 OK", []); return [b""]
         if "drive=1" not in env.get("QUERY_STRING", ""): return A.app(env, start)
         head = {}
         body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", DRIVER.encode() + b"</body>", 1)
-        start(head["s"], [(k, v) for k, v in head["h"] if k.lower() != "content-length"] + [("Content-Length", str(len(body)))])
+        start(head["s"], [(k, v) for k, v in head["h"] if k.lower() not in ("content-length", "x-frame-options", "content-security-policy")] + [("Content-Length", str(len(body)))])
         return [body]
     srv = WSGIServer(("127.0.0.1", 0), _Quiet); srv.set_app(app)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -350,7 +364,7 @@ def _chrome(url, size, *extra, until=None):
         p.terminate(); p.wait(15); shutil.rmtree(prof, ignore_errors=True)
 
 
-LIVE = "Sample live · May 04"
+LIVE = "Sample live"
 
 
 @pytest.fixture
@@ -359,7 +373,7 @@ def company(appmod):
     org = "sm" + uuid.uuid4().hex[:8]
     with appmod.update_json(appmod.USERS_FILE) as users:
         users["sm-chrome"] = {"password": "x", "role": "admin", "name": "Admin", "org": org}
-    os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
+    _internal(appmod, org); os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
     c = appmod.sdb(org); log, paid, way, uns = [], [], [], []
     for i in range(240):
         sid, oid = "PKG%04d" % i, "ORD%04d" % i; gone = i % 24 == 23; rev = 18 + i * 7 % 35
@@ -372,12 +386,12 @@ def company(appmod):
         o = _order(oid, sale=rev, ship=-4.6, fee=round(-.06 * rev, 2), aff=0, promo=round(-.04 * rev, 2), est=i >= 150)
         (paid if i < 90 else way if i < 150 else uns).append(o)
         if i < 150: (paid if i < 90 else way).append(_hold(oid, round(-.1 * rev, 2), release=TS + (34 + i // 60) * M.DAY))
-        at = datetime(2026, 5, 5, 14) + timedelta(seconds=75 * (i // 2))
+        at = T0 + timedelta(hours=19, seconds=75 * (i // 2))
         if st in ("packed", "picked"):
             for k, act in ((0, "opened"), (50, "item_scanned"), (65, "picked")):
                 c.execute("INSERT INTO order_events(shipment_id,at,actor,action) VALUES(?,?,?,?)",
                           (sid, (at + timedelta(seconds=k)).strftime("%Y-%m-%d %H:%M:%S"), "Picker %d" % (i % 2), act))
-        if st == "packed": log.append(_log("Packer %d" % (i % 3), "TRK" + sid, datetime(2026, 5, 5, 11) + timedelta(seconds=95 * (i // 3))))
+        if st == "packed": log.append(_log("Packer %d" % (i % 3), "TRK" + sid, T0 + timedelta(hours=16, seconds=95 * (i // 3))))
     for s in range(12):
         c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,0,?)", (LIVE, str(s), "P%d" % s))
         c.execute("INSERT INTO products(sku,name,avg_cost) VALUES(?,?,?)", ("P%d" % s, "Sample", 0 if s == 11 else 6 + s / 2))
@@ -390,20 +404,16 @@ def company(appmod):
 
 
 @pytest.mark.skipif(not CHROME, reason="needs Google Chrome")
-@pytest.mark.parametrize("size", [(1366, 1150), (500, 2300)])
-def test_the_page_in_a_browser(appmod, company, size):
+@pytest.mark.parametrize("path,size,cols", [("/__go?drive=1", (1366, 1150), 4), ("/__go?drive=1", (820, 1150), 2), ("/__phone", (600, 2100), 2)])
+def test_the_page_in_a_browser(appmod, company, path, size, cols):
     from urllib.parse import quote
     res = []; srv = _serve(appmod, company, "/admin/shipments?show=" + quote(LIVE), res)
-    try:
-        _chrome("http://localhost:%d/__go?drive=1" % srv.server_port, size, until=lambda: res)
-        if SHOT:
-            _chrome("http://localhost:%d/__go?pic=1" % srv.server_port, size, "--virtual-time-budget=8000",
-                    "--screenshot=" + os.path.join(SHOT, "show-%d.png" % size[0]))
+    try: _chrome("http://localhost:%d%s" % (srv.server_port, path), size, until=lambda: res)
     finally: srv.shutdown()
     assert res, "the page never answered"
-    r = res[0]; t = r["text"]
+    r = res[0]; t = r["text"] or ""; print(json.dumps(r, ensure_ascii=False))
     order = ["Sold", "Commissions and fees", "Shipping", "Customers paid", "We paid", "Cancellations", "Picked", "Packed",
              "Live length", "Net working time", "In TikTok\u2019s reserve", "What is left", "Where that money is"]
     at = [t.find(x) for x in order]; assert -1 not in at and at == sorted(at), (order, at, t)
     assert "3 h 50 min" in t and "Profit, at most" in t and r["rows"] == 240
-    assert r["wide"] <= 0 and not r["cut"], r
+    assert r["wide"] <= 0 and not r["cut"] and not r["hit"] and r["cols"] == cols, r
