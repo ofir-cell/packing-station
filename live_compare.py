@@ -200,8 +200,8 @@ def known(c, csv):
 
 def asked(c, csv, after):
     """Did a person ask TikTok for the whole time span of this live since then?"""
-    t = [s["create_time"] for s in _seen(c, csv).values() if s["create_time"] and s["room_id"]]
-    return bool(t) and bool(c.execute("SELECT 1 FROM tiktok_asked WHERE at>=? AND since<=? AND until>? LIMIT 1", (after, min(t) - NEXT_PART, max(t) + NEXT_PART)).fetchone())
+    seen = [s for s in _seen(c, csv).values() if s["create_time"] and s["room_id"]]; t = [s["create_time"] for s in seen]
+    return bool(t) and bool(c.execute("SELECT 1 FROM tiktok_asked WHERE at>=? AND since<=? AND until>? AND shop_id=? LIMIT 1", (after, min(t) - NEXT_PART, max(t) + NEXT_PART, seen[0]["shop_id"])).fetchone())
 
 
 def sold_at(c, csv):

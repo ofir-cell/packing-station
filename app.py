@@ -21177,7 +21177,7 @@ def _tt_rooms_ensure(c):
     c.execute("CREATE INDEX IF NOT EXISTS idx_tt_seen_room ON tiktok_seen(room_id)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_tt_seen_ct ON tiktok_seen(create_time)")
     # Time spans a person asked TikTok for, so the comparison knows it has every order of them.
-    c.execute("CREATE TABLE IF NOT EXISTS tiktok_asked(since INTEGER, until INTEGER, at INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS tiktok_asked(since INTEGER, until INTEGER, at INTEGER, shop_id TEXT)")
 
 TT_TO_SHIP=("AWAITING_SHIPMENT","PARTIALLY_SHIPPING","AWAITING_COLLECTION","ON_HOLD")
 TT_SEEN_KEEP_DAYS=180
@@ -21922,7 +21922,7 @@ def _tt_load_live(org, room_id, first=0, last=0, name="", who="", days=45):
         for o in paid: _tt_floor_news(c,o,asked[str(o["id"])],was[str(o["id"])])
         c.execute("""INSERT INTO show_state(import_label,show_start) VALUES(?,?)
                      ON CONFLICT(import_label) DO UPDATE SET show_start=COALESCE(NULLIF(show_start,''),excluded.show_start)""",(label,datetime.fromtimestamp(a).isoformat(timespec="seconds")))
-        c.execute("INSERT INTO tiktok_asked(since,until,at) VALUES(?,?,?)",(lo,hi,now))
+        c.execute("INSERT INTO tiktok_asked(since,until,at,shop_id) VALUES(?,?,?,?)",(lo,hi,now,str(sid)))
         bad,fig=live_load.verify(c,paid,_tt_order_rows)
         if bad:
             c.rollback(); return {"ok":False,"error":"The live did not come out right: "+bad+"."+nothing,"numbers":fig["numbers"]}

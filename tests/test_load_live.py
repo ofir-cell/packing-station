@@ -113,8 +113,7 @@ def test_a_cancelled_order_stops_and_the_rest_of_the_box_goes_on(appmod, shop, l
 def test_a_request_to_cancel_holds_the_box_until_there_is_an_answer(appmod, shop, load, follow, client):
     A = appmod; _loaded(A, shop, load); o = shop.orders["a1" + shop.t]; o["is_buyer_request_cancel"] = True; follow()
     b = _box(A, shop, "a0"); assert b["hold"] == 1 and "asked to cancel" in b["why"]
-    item = _q(A, "SELECT id FROM shipment_items WHERE order_id=?", "a0" + shop.t)[0]["id"]; _as(A, client, "picker"); h = {"X-CSRF-Token": "t"}
-    with client.session_transaction() as s: s["csrf"] = s["_csrf"] = s["csrf_token"] = "t"
+    item = _q(A, "SELECT id FROM shipment_items WHERE order_id=?", "a0" + shop.t)[0]["id"]; _as(A, client, "picker"); h = {"X-CSRF-Token": "tok"}
     assert client.get("/api/shipment/" + b["t"]).get_json()["held"] is True
     r = client.post("/api/pick/item/%d/toggle" % item, headers=h, json={}); assert r.status_code == 200 and r.get_json()["held"] is True
     assert client.post("/api/pick/complete/" + b["b"], headers=h, json={}).get_json()["held"] is True
