@@ -20733,6 +20733,25 @@ def _tt_store_shop(org, token_data, shop, who=""):
        scopes, who))
     c.commit(); c.close()
 
+def _tt_retire_standins(c):
+    """If TikTok gave no shop list when a seller connected, that connection was saved under the seller's
+    open_id instead of a shop id. Once the same seller's real shop is connected, the stand-in must go out of use:
+    it holds older permissions, and the newest row wins in most calls. Only `active` changes. deauthorized_at stays
+    empty on purpose, because the retention job clears buyer details in the whole company for a row that has it."""
+    return c.execute("""UPDATE tiktok_shops SET active=0 WHERE active=1 AND COALESCE(open_id,'')<>'' AND shop_id=open_id AND COALESCE(seller_name,'')<>''
+                        AND EXISTS(SELECT 1 FROM tiktok_shops r WHERE r.org_id=tiktok_shops.org_id AND r.active=1
+                                   AND r.seller_name=tiktok_shops.seller_name AND r.shop_id<>COALESCE(r.open_id,'') AND r.shop_id<>'unknown')""").rowcount
+
+def _tt_known_shops(org, token_data):
+    """The real shops already saved for the seller who just connected (never a stand-in)."""
+    c=pdb()
+    try:
+        return [{"id":r["shop_id"],"cipher":r["shop_cipher"] or "","name":r["shop_name"] or "","region":r["region"] or ""} for r in c.execute(
+            """SELECT shop_id,shop_cipher,shop_name,region FROM tiktok_shops WHERE org_id=? AND shop_id<>COALESCE(open_id,'') AND shop_id<>'unknown'
+               AND ((open_id=? AND open_id<>'') OR (seller_name=? AND seller_name<>''))""",
+            (org, str(token_data.get("open_id") or ""), str(token_data.get("seller_name") or ""))).fetchall()]
+    finally: c.close()
+
 def _tt_org_for_shop_exact(shop_id):
     """Read-only lookup: the org that already owns this shop_id, or None. No self-heal."""
     if not shop_id: return None
@@ -21995,6 +22014,9 @@ def api_ops_safe_mode():
                    "ups":on,"r2_writes":on,"r2_backups":on,
                    "email":bool(IS_STAGING),"label_purchase":bool(IS_STAGING)}})
 
+try: _c=pdb(); _tt_retire_standins(_c); _c.commit(); _c.close()
+except Exception as _e: _tt_log("stand-in check failed: %r"%_e)
+
 if not STAGING_SAFE:
     threading.Thread(target=_tt_sweep_loop,daemon=True).start()
 else:
@@ -22048,13 +22070,17 @@ def api_tiktok_callback():
     try:
         sres=_tt_get_shops(data["access_token"])
         shops=((sres.get("data") or {}).get("shops") or [])
+        if not shops: _tt_log("connect: TikTok gave no shop list (code %s, %s)"%(sres.get("code"),str(sres.get("message") or "")[:160]))
     except Exception as e:
         _tt_log("get shops failed: %r"%e)
+    if not shops: shops=_tt_known_shops(org, data)   # the same seller again: renew the shop we have, don't add a second one
     if not shops:
         shops=[{"id":data.get("open_id") or "unknown","name":data.get("seller_name") or "",
                 "cipher":"","region":data.get("seller_base_region") or ""}]
     for sh in shops:
         _tt_store_shop(org, data, sh, who)
+    c=pdb(); n=_tt_retire_standins(c); c.commit(); c.close()
+    if n: _tt_log("connect: %d stand-in shop row(s) out of use"%n)
     names=", ".join((sh.get("name") or str(sh.get("id"))) for sh in shops)
     return _tt_page("✅ TikTok Shop connected",
                     "Connected "+str(len(shops))+" shop(s): "+names+".<br>You can close this window and return to the app.")
@@ -22205,6 +22231,19 @@ def api_tiktok_webhook():
             _tt_enqueue_ingest(org, shop_id, order_id)
     return jsonify({"code":0,"message":"success"})
 
+TT_PERMISSIONS=(("Orders","seller.order.info"),("Labels and packages","seller.fulfillment.basic"),
+                ("Live sessions","data.shop_analytics.public.read"),("Finance: fees, payouts and reserve","seller.finance.info"))
+
+def _tt_permissions(shops):
+    """What TikTok granted, per connected shop, in plain words: [{shop, granted:[...], missing:[...]}]."""
+    out=[]
+    for s in shops:
+        if not s.get("active"): continue
+        have={x.strip() for x in str(s.get("granted_scopes") or "").split(",")}
+        out.append({"shop":s.get("shop_name") or s.get("shop_id"),
+                    "granted":[n for n,k in TT_PERMISSIONS if k in have],"missing":[n for n,k in TT_PERMISSIONS if k not in have]})
+    return out
+
 @app.route("/api/tiktok/status")
 @_admin_role_only
 def api_tiktok_status():
@@ -22218,7 +22257,7 @@ def api_tiktok_status():
         "FROM tiktok_orders WHERE org_id=? ORDER BY updated_at DESC LIMIT 50",(org,)).fetchall()]
     ev=c.execute("SELECT COUNT(*) n FROM tiktok_events WHERE org_id=?",(org,)).fetchone()
     c.close()
-    return jsonify({"ok":True,"autosync":_tt_autosync_on(),"waiting":_tt_waiting(org),"configured":_tiktok_ready(),"has_service_id":bool(TIKTOK_SERVICE_ID),
+    return jsonify({"ok":True,"autosync":_tt_autosync_on(),"waiting":_tt_waiting(org),"permissions":_tt_permissions(shops),"configured":_tiktok_ready(),"has_service_id":bool(TIKTOK_SERVICE_ID),
                     "redirect_url":"https://www.getwhatnot.com/api/tiktok/callback",
                     "webhook_url":"https://www.getwhatnot.com/api/tiktok/webhook",
                     "paused":_tt_is_paused(org),"cutover":_tt_cutover(org),
@@ -24069,6 +24108,7 @@ th{color:#6b7280;font-weight:700;font-size:11px;text-transform:uppercase}
 <div class="card">
   <h2>Connected shops</h2>
   <div id="shops" class="mut">Loading…</div>
+  <div id="perms" style="margin-top:10px;font-size:13px;line-height:1.6"></div>
 </div>
 
 <div class="card">
@@ -24153,6 +24193,8 @@ fetch('/api/tiktok/status').then(function(r){return r.json();}).then(function(d)
     d.shops.forEach(function(s){h+='<tr><td>'+esc(s.shop_name||s.shop_id)+'</td><td>'+esc(s.region||'')+'</td><td>'+esc(s.seller_name||'')+
       '</td><td>'+(s.active?'<span class="pill ok">Active</span>':'<span class="pill off">Revoked</span>')+'</td><td class="mut">'+esc((s.updated_at||'').replace('T',' ').slice(0,16))+'</td></tr>';});
     sh.innerHTML=h+'</table>';}
+  document.getElementById('perms').innerHTML=(d.permissions||[]).map(function(p){return '<div><b>'+esc(p.shop)+'</b>: TikTok granted '+(p.granted.length?esc(p.granted.join(', ')):'nothing yet')+'.'+
+    (p.missing.length?' <b style="color:#b45309">Not granted: '+esc(p.missing.join(', '))+'.</b>':'')+'</div>';}).join('');
   var od=document.getElementById('orders');
   if(!d.orders||!d.orders.length){od.innerHTML='<span class="mut">No orders yet. They appear here as TikTok pushes them.</span>';}
   else{var h='<table><tr><th>Order</th><th>Status</th><th>Items (seller SKU × qty)</th><th>Received</th></tr>';
