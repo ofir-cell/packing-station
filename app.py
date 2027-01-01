@@ -42,6 +42,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
     PRODUCT_CLEANUP_HTML)
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
+import inventory_value as IV
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
@@ -10127,6 +10128,7 @@ _INV_BUCKETS={
     "low":       "COALESCE(on_hand,0)>0 AND COALESCE(reorder_point,0)>0 AND COALESCE(on_hand,0)<=COALESCE(reorder_point,0)",
     "needscost": "COALESCE(avg_cost,0)<=0",
     "needstarget":"COALESCE(target_price,0)<=0",
+    **IV.BUCKETS,   # nocost / negative / dupes: what makes the stock value wrong
 }
 
 @app.route("/api/products/catalog")
@@ -10145,6 +10147,10 @@ def api_products_catalog():
             like='%'+q+'%'
             qclause=" AND (LOWER(sku) LIKE ? OR LOWER(COALESCE(name,'')) LIKE ? OR COALESCE(barcode,'') LIKE ?)"
             qargs=[like,like,like]
+        # Category and unit-cost band narrow the list, the chip counts and the totals alike.
+        # Cost is admin-only, so for anyone else the cost band is ignored, not just hidden.
+        nsql,nargs=IV.narrow(request.args.get("cat"), request.args.get("band") if is_admin else "")
+        qclause+=nsql; qargs=qargs+nargs
         counts={"all":c.execute("SELECT COUNT(*) n FROM products WHERE "+base+qclause,qargs).fetchone()["n"]}
         for k,expr in _INV_BUCKETS.items():
             counts[k]=c.execute("SELECT COUNT(*) n FROM products WHERE "+base+" AND ("+expr+")"+qclause,qargs).fetchone()["n"]
@@ -10170,19 +10176,26 @@ def api_products_catalog():
             "margin":"CASE WHEN COALESCE(target_price,0)>0 THEN (COALESCE(target_price,0)-COALESCE(avg_cost,0))/target_price ELSE -1 END",
             "status":"COALESCE(on_hand,0)",
         }
+        if is_admin: _order_map["value"]=IV.VALUE_SORT
         if sort in _order_map:
             order="ORDER BY "+_order_map[sort]+(" ASC" if direction=="asc" else " DESC")+", LOWER(COALESCE(name,''))"
         else:
             order="ORDER BY updated_at DESC, name"
         rows=c.execute("SELECT * FROM products WHERE "+where+" "+order+" LIMIT ? OFFSET ?",
                        args+[per,(page-1)*per]).fetchall()
+        # Units and money for exactly the products this filter shows. Money is admin-only.
+        extra={"summary":IV.summary(c,where,args,is_admin)}
+        if request.args.get("meta")=="1":      # once per page load: the dropdown, and the stock-take check
+            extra["categories"]=IV.categories(c)
+            extra["counted"]={"days":30,"products":IV.counted_since(c,30),
+                              "of":c.execute("SELECT COUNT(*) n FROM products WHERE "+base+" AND COALESCE(on_hand,0)>0").fetchone()["n"]}
     finally:
         c.close()
     items=[dict(r) for r in rows]
     for d in items:
         if not is_admin: d.pop("avg_cost",None)
     return jsonify({"ok":True,"items":items,"counts":counts,"filter":filt,"is_admin":is_admin,
-                    "page":page,"per":per,"pages":pages,"matched":matched,"shown":len(items)})
+                    "page":page,"per":per,"pages":pages,"matched":matched,"shown":len(items),**extra})
 
 @app.route("/api/product/lookup/<code>")
 @req_role("admin","cs","worker","picker")
