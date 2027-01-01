@@ -214,7 +214,7 @@ def own_company(appmod):
     org = "iv" + uuid.uuid4().hex[:8]
     with appmod.update_json(appmod.USERS_FILE) as users:
         users["iv-admin"] = {"password": "x", "role": "admin", "name": "Ofir", "org": org}
-    os.makedirs(appmod.org_path(org), exist_ok=True)
+    os.makedirs(appmod.org_path(org), exist_ok=True); appmod.sdb_init(org)
     yield org, lambda: appmod.sdb(org)
     with appmod.update_json(appmod.USERS_FILE) as users: users.pop("iv-admin", None)
 
