@@ -13423,6 +13423,10 @@ def _whatnot_stats_refresh(c, label):
 
 def _money_notice(org, platform, money, state):
     """Why there are no fees on the screen, in one plain sentence ('' when there is nothing to say)."""
+    if platform=="tiktok" and _tt_is_paused(org):
+        if not money: return "The TikTok connection is paused, so fees, shipping cost, payouts and the reserve can't be loaded. Everything else here comes from this system."
+        at=int(state.get("synced") or 0)
+        return "The TikTok connection is paused. Fees, payouts and the reserve are as of "+(datetime.fromtimestamp(at).strftime("%b %-d, %-I:%M %p") if at else "the last update")+"."
     if money: return "The last update from TikTok failed, so these figures may be old." if state.get("error") and platform=="tiktok" else ""
     if platform=="whatnot": return "Whatnot has no figures for this show yet. They come for shows loaded with Load a live."
     c=pdb(); shops=[r["granted_scopes"] or "" for r in c.execute("SELECT granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
@@ -13451,7 +13455,10 @@ def api_show_money():
     return jsonify(d)
 
 def _money_sync_org(org):
-    """Read-only: bring TikTok's statements, estimates and live sessions of one company up to date."""
+    """Read-only: bring TikTok's statements, estimates and live sessions of one company up to date.
+    Writes only the money tables and the list of lives: it never creates or changes a show. Nothing is asked while
+    the TikTok connection is paused, and a pause in the middle stops it at the next request."""
+    if _tt_is_paused(org): return False
     c=pdb(); shops=[dict(r) for r in c.execute("SELECT shop_id,granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
     if any("shop_analytics" in (s["granted_scopes"] or "") for s in shops): _tt_pull_live_sessions(org,days=30)
     for sh in shops:
@@ -13460,6 +13467,7 @@ def _money_sync_org(org):
         if not tok or not tok.get("access_token"): continue
         tok=_tt_ensure_cipher(org,sh["shop_id"],tok)
         def get(path,params):
+            if _tt_is_paused(org): raise show_money.Refused("paused")
             if tok.get("shop_cipher"): params=dict(params,shop_cipher=tok["shop_cipher"])
             return _tt_request("GET",TIKTOK_API_BASE+path,params=params,signed=True,access_token=tok["access_token"])
         c=sdb(org)
@@ -13467,8 +13475,10 @@ def _money_sync_org(org):
             show_money.ensure(c)
             try: show_money.sync(c,get,str(sh["shop_id"]),int(time.time())); err=""
             except Exception as e: c.rollback(); err=str(e)[:200]; _tt_log("money sync failed for %s: %s"%(org,err))
-            show_money.state(c,error=err,synced=int(time.time())); c.commit()
+            if err=="paused": return False
+            show_money.state(c,error=err,**({} if err else {"synced":int(time.time())})); c.commit()
         finally: c.close()
+    return True
 
 def _money_sync_loop():
     # One gunicorn worker wins the file lock and runs it; the rest skip (same as the TikTok sweep).
@@ -13484,8 +13494,7 @@ def _money_sync_loop():
             for o in orgs:
                 last=done.get(o["org_id"])      # every 3 hours, or soon after the shop is reconnected
                 if last and last[1]==o["sc"] and time.time()-last[0]<3*3600: continue
-                done[o["org_id"]]=(time.time(),o["sc"])
-                if not _tt_is_paused(o["org_id"]): _money_sync_org(o["org_id"])
+                if _money_sync_org(o["org_id"]): done[o["org_id"]]=(time.time(),o["sc"])   # paused: looked at again in 5 minutes
         except Exception as e: _tt_log("money loop error: %r"%e)
 
 if not STAGING_SAFE:

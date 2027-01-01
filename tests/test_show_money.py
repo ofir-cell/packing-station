@@ -304,6 +304,18 @@ def test_sync_asks_tiktok_only_with_permission_and_only_reads(appmod, monkeypatc
     assert m["money"]["left"] == 16600 and m["live"]["sec"] == 7800 and M.state(c)["error"] == ""
     c.execute("UPDATE shipments SET import_label='New name'"); c.commit()       # renaming a show keeps its money
     assert M.tiktok_money(c, "New name")["left"] == 16600; c.close()
+    # Paused: nothing is asked, the old figures stay and the screen says so. A pause half way stops it too.
+    rows = lambda: [tuple(x) for x in appmod.sdb(org).execute("SELECT shipment_id,import_label,status FROM shipments ORDER BY 1")]
+    before = rows(); appmod._tt_set_paused(org, True); seen.clear()
+    assert appmod._money_sync_org(org) is False and not seen
+    c = appmod.sdb(org); m = M.tiktok_money(c, "New name"); st = M.state(c)
+    assert m["left"] == 16600 and "paused" in appmod._money_notice(org, "tiktok", m, st) and "as of" in appmod._money_notice(org, "tiktok", m, st)
+    assert "paused" in appmod._money_notice(org, "tiktok", None, {}) and "paused" not in appmod._money_notice(org, "whatnot", None, {}); c.close()
+    appmod._tt_set_paused(org, False)
+    monkeypatch.setattr(appmod, "_tt_pull_live_sessions", lambda *a, **k: appmod._tt_set_paused(org, True))
+    assert appmod._money_sync_org(org) is False and not seen
+    appmod._tt_set_paused(org, False); monkeypatch.undo(); monkeypatch.setattr(appmod, "_tt_request", fake)
+    assert rows() == before                                                     # no show was created, renamed or changed
     tt.fail = "statements"; appmod._money_sync_org(org)
     c = appmod.sdb(org); assert "105005" in M.state(c)["error"]; c.close()
     c = appmod.pdb(); c.execute("DELETE FROM tiktok_shops WHERE org_id=?", (org,)); c.commit(); c.close()
