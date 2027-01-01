@@ -221,19 +221,19 @@ class _Quiet(WSGIRequestHandler):
     def log_message(self, *a): pass
 
 
-def _serve(A, org, result):
+def _serve(A, org, result, page="/admin/inventory2", driver=DRIVER):
     def app(env, start):
         if env["PATH_INFO"] == "/__go":
             u = dict(user="iv-admin", name="Ofir", role="admin", roles=["admin"], org=org)
             cookie = A.app.session_interface.get_signing_serializer(A.app).dumps(u)
-            start("302 Found", [("Location", "/admin/inventory2?" + env.get("QUERY_STRING", "") + ("#invoices" if "inv=1" in env.get("QUERY_STRING", "") else "")),
+            start("302 Found", [("Location", page + "?" + env.get("QUERY_STRING", "") + ("#invoices" if "inv=1" in env.get("QUERY_STRING", "") else "")),
                                 ("Set-Cookie", "%s=%s; Path=/" % (A.app.config["SESSION_COOKIE_NAME"], cookie))])
             return [b""]
         if env["PATH_INFO"] == "/__result":
             result.append(json.loads(env["wsgi.input"].read(int(env["CONTENT_LENGTH"])))); start("200 OK", []); return [b""]
         if "drive=1" not in env.get("QUERY_STRING", ""): return A.app(env, start)
         head = {}
-        body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", DRIVER.encode() + b"</body>", 1)
+        body = b"".join(A.app(env, lambda s, h, e=None: head.update(s=s, h=h))).replace(b"</body>", driver.encode() + b"</body>", 1)
         start(head["s"], [(k, v) for k, v in head["h"] if k.lower() != "content-length"] + [("Content-Length", str(len(body)))])
         return [body]
     srv = _Srv(("127.0.0.1", 0), _Quiet); srv.set_app(app)

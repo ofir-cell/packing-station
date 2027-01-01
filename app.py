@@ -43,6 +43,7 @@ from templates import (_navbar, _NAVBAR_CSS, _FONT,
 from guide_content import GUIDE_ASSETS, GUIDE_SEEDS
 from templates_inventory2 import INVENTORY2_HTML  # redesigned inventory screen (new route, opt-in)
 import inventory_value as IV
+import product_match
 from templates_live_scan import LIVE_SCAN_HTML  # assistants' Live Scan (Scan Show) screen
 from templates_customers2 import CUSTOMERS2_HTML  # redesigned customers screen (new route, opt-in)
 from templates_shipments2 import SHIPMENTS2_HTML  # redesigned shipments screen (new route, opt-in)
@@ -8746,6 +8747,25 @@ def bundle_photo(sku):
     if not os.path.exists(p): return ("",404)
     return send_file(p)
 
+def _named_product(c, d, name, but=""):
+    """The catalog product a person means when they name a photo: the one they picked from the list
+    (product_sku), else the one with exactly this name. (row or None, error or None)."""
+    sku=(d.get("product_sku") or "").strip()
+    if sku:
+        r=c.execute("SELECT * FROM products WHERE sku=? AND sku<>? AND COALESCE(archived,0)=0",(sku,but)).fetchone()
+        return (r,None) if r else (None,"That product is not in the catalog any more. Pick another one")
+    return c.execute("""SELECT * FROM products WHERE LOWER(name)=LOWER(?) AND sku<>? AND COALESCE(archived,0)=0
+                        ORDER BY COALESCE(on_hand,0) DESC LIMIT 1""",(name,but)).fetchone(), None
+
+@app.route("/api/live/name-suggest")
+@req_role("admin","cs","worker","picker")
+def api_live_name_suggest():
+    """Products we already have that fit what is being typed beside a no-barcode photo."""
+    c=sdb()
+    try: rows=c.execute("SELECT sku,name,barcode,on_hand,image_url FROM products WHERE COALESCE(archived,0)=0 AND COALESCE(name,'')<>''").fetchall()
+    finally: c.close()
+    return jsonify({"ok":True,"items":product_match.suggest(rows,(request.args.get("q") or "")[:120])})
+
 @app.route("/api/live/kit-component-assign",methods=["POST"])
 @req_role("admin","cs","worker","picker")
 def api_live_kit_component_assign():
@@ -8759,26 +8779,27 @@ def api_live_kit_component_assign():
     _cv=d.get("cost"); _cv=d.get("price") if _cv in (None,"") else _cv
     try: cost=float(_cv) if _cv not in (None,"") else None
     except Exception: cost=None
-    if not csku or not name: return jsonify({"ok":False,"error":"component_sku and name required"})
+    if not csku or not (name or d.get("product_sku")): return jsonify({"ok":False,"error":"component_sku and name required"})
     c=sdb(); _kit_ensure(c)
     nb=c.execute("SELECT * FROM products WHERE sku=?",(csku,)).fetchone()
     if not nb: c.close(); return jsonify({"ok":False,"error":"Component not found"})
     who=session.get("name","")[:60]
-    existing=c.execute("SELECT sku,avg_cost FROM products WHERE LOWER(name)=LOWER(?) AND sku<>? LIMIT 1",(name,csku)).fetchone()
+    existing,err=_named_product(c, d, name, csku)
+    if err: c.close(); return jsonify({"ok":False,"error":err})
     if existing:
-        tgt=existing["sku"]
+        tgt=existing["sku"]; name=existing["name"] or name
         # Re-point every kit line from the placeholder to the real product, keeping photo if the
-        # target has none. Dedup if the target is already a component of the same sticker.
-        kits=c.execute("SELECT import_label,sticker_sku,part FROM show_kit WHERE component_sku=?",(csku,)).fetchall()
+        # target has none. Each photo is one more item in the box: where the product is in this
+        # bundle already (scanned, or named from another photo), its quantity goes up.
+        kits=c.execute("SELECT import_label,sticker_sku,part,COALESCE(qty,1) qty FROM show_kit WHERE component_sku=?",(csku,)).fetchall()
         for k in kits:
-            dup=c.execute("""SELECT 1 FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
-                          (k["import_label"],k["sticker_sku"],k["part"],tgt)).fetchone()
-            if dup:
-                c.execute("""DELETE FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
-                          (k["import_label"],k["sticker_sku"],k["part"],csku))
-            else:
-                c.execute("""UPDATE show_kit SET component_sku=? WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?""",
-                          (tgt,k["import_label"],k["sticker_sku"],k["part"],csku))
+            key=(k["import_label"],k["sticker_sku"],k["part"])
+            first=c.execute("SELECT 1 FROM show_product_map WHERE import_label=? AND sticker_sku=? AND part=? AND product_sku=?",key+(tgt,)).fetchone()
+            if c.execute("UPDATE show_kit SET qty=COALESCE(qty,1)+? WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?",(k["qty"],)+key+(tgt,)).rowcount:
+                c.execute("DELETE FROM show_kit WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?",key+(csku,))
+            else:                                    # the bundle's first product is counted in its kit line
+                c.execute("UPDATE show_kit SET component_sku=?, qty=? WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?",
+                          (tgt,k["qty"]+(1 if first else 0))+key+(csku,))
         if cost is not None and not (existing["avg_cost"] or 0):
             c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(cost,tgt))
         if (nb["image_key"] or "") :
@@ -11323,6 +11344,12 @@ def api_products_import_pdf():
                     "unit_cost":it["unit_cost"],"store_sku":store_sku,
                     "matched":matched,"store_name":store_name,
                     "target_price":row_target,"retail_price":row_msrp,"cur_cost":cur_cost})
+    # A line no code matches may still be a product we have, named from a photo or typed by hand and
+    # below zero since. The person decides; choosing it here puts the goods onto that product.
+    if any(not x["store_sku"] for x in out):
+        rows=c.execute("SELECT sku,name,barcode,on_hand FROM products WHERE COALESCE(archived,0)=0 AND COALESCE(name,'')<>''").fetchall()
+        for x in out:
+            if not x["store_sku"]: x["similar"]=[{k:r[k] for k in ("sku","name","on_hand")} for r in product_match.similar(rows,x["name"])]
     c.close()
     return jsonify({"ok":True,"items":out})
 
@@ -12436,6 +12463,20 @@ def product_cleanup_page():
         .replace("__NAVBAR__", _navbar("productcleanup"))
         .replace("__NAVBAR_CSS__", _NAVBAR_CSS))
 
+def _photos_to_name(c):
+    """{show: no-barcode photos of sold items nobody has named yet}. Until then no stock comes off."""
+    _kit_ensure(c)
+    out = {}
+    for sql in ("""SELECT m.import_label l, COUNT(*) n FROM show_product_map m
+                   WHERE COALESCE(m.product_sku,'')='' AND COALESCE(m.photo_url,'')<>''
+                     AND EXISTS(SELECT 1 FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id
+                                WHERE s.import_label=m.import_label AND i.sku=m.sticker_sku AND COALESCE(i.cancelled,0)=0)
+                   GROUP BY m.import_label""",
+                """SELECT k.import_label l, COUNT(*) n FROM show_kit k JOIN products p ON p.sku=k.component_sku
+                   WHERE k.component_sku LIKE 'NB-%' AND TRIM(COALESCE(p.name,''))='' GROUP BY k.import_label"""):
+        for r in c.execute(sql).fetchall(): out[r["l"]] = out.get(r["l"], 0) + r["n"]
+    return out
+
 @app.route("/api/product-cleanup/shows")
 @req_role("admin", "cs")
 def api_product_cleanup_shows():
@@ -12448,9 +12489,13 @@ def api_product_cleanup_shows():
                             SELECT import_label, mapped_at at FROM show_product_map
                              WHERE COALESCE(product_sku,'')<>'' AND COALESCE(mapped_at,'')>=?
                             UNION ALL
-                            SELECT import_label, sold_at at FROM live_sales WHERE COALESCE(sold_at,'')>=?)
+                            SELECT import_label, sold_at at FROM live_sales WHERE COALESCE(sold_at,'')>=?
+                            UNION ALL
+                            SELECT import_label, mapped_at at FROM show_product_map
+                             WHERE COALESCE(product_sku,'')='' AND COALESCE(photo_url,'')<>'')
                         WHERE COALESCE(import_label,'')<>''
-                        GROUP BY import_label ORDER BY last_at DESC LIMIT 60""", (cutoff, cutoff)).fetchall()
+                        GROUP BY import_label ORDER BY last_at DESC LIMIT 120""", (cutoff, cutoff)).fetchall()
+    photos = _photos_to_name(c)
     shows = []
     for r in rows:
         prods = _show_live_products(c, r["import_label"])
@@ -12459,7 +12504,7 @@ def api_product_cleanup_shows():
             p = c.execute("SELECT * FROM products WHERE sku=?", (sku,)).fetchone()
             if p and _product_gaps(dict(p), is_admin): todo += 1
         shows.append({"label": r["import_label"], "last_at": r["last_at"],
-                      "products": len(prods), "todo": todo})
+                      "products": len(prods), "todo": todo, "photos": photos.get(r["import_label"], 0)})
     c.close()
     return jsonify({"ok": True, "shows": shows})
 
@@ -12719,7 +12764,7 @@ def api_live_sticker_assign():
     _cv=d.get("cost"); _cv=d.get("price") if _cv in (None,"") else _cv
     try: cost=float(_cv) if _cv not in (None,"") else None
     except Exception: cost=None
-    if not show or not sticker or not name:
+    if not show or not sticker or not (name or d.get("product_sku")):
         return jsonify({"ok":False,"error":"show, sticker and name required"})
     who=session.get("name","")[:60]; c=sdb()
     # Guard: if this sticker already has a product, don't double-record (stock was already deducted).
@@ -12727,9 +12772,13 @@ def api_live_sticker_assign():
                  (show,sticker,part)).fetchone()
     if ex and (ex["product_sku"] or "").strip():
         c.close(); return jsonify({"ok":False,"error":"This sticker is already matched to a product"})
-    prod=c.execute("SELECT * FROM products WHERE LOWER(name)=LOWER(?) LIMIT 1",(name,)).fetchone()
+    prod,err=_named_product(c, d, name)
+    if err: c.close(); return jsonify({"ok":False,"error":err})
     if prod:
-        sku=prod["sku"]
+        sku=prod["sku"]; name=prod["name"] or name
+        # The same product is in this bundle already: this photo is one more of it.
+        _kit_ensure(c)
+        c.execute("UPDATE show_kit SET qty=COALESCE(qty,1)+1 WHERE import_label=? AND sticker_sku=? AND part=? AND component_sku=?",(show,sticker,part,sku))
         if cost is not None and not (prod["avg_cost"] or 0):
             c.execute("UPDATE products SET avg_cost=? WHERE sku=?",(cost,sku))
     else:

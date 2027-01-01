@@ -174,6 +174,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .itable th{text-align:left;font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.4px;padding:8px;border-bottom:1px solid var(--line)}
 .itable td{padding:7px 8px;border-bottom:1px solid var(--line2);vertical-align:middle}
 .itable input{border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:13px;font-family:inherit;width:100%;font-variant-numeric:tabular-nums}
+.isame{max-width:190px;padding:7px 8px;border:1px solid #f59e0b;border-radius:8px;font:inherit;font-size:12.5px;background:#fff;color:inherit}
 .imatch{font-size:11px;font-weight:800;border-radius:999px;padding:3px 9px;white-space:nowrap}
 .imatch.y{background:var(--emer-bg);color:var(--emer)}.imatch.n{background:#f1f0ec;color:var(--t2)}
 .icode{font-family:ui-monospace,Menlo,monospace;font-weight:800;color:var(--accent)}
@@ -649,7 +650,9 @@ function renderPO(){
     return '<tr>'+
       '<td>'+code+'</td>'+
       '<td><input data-i="'+i+'" data-k="name" value="'+esc(disp)+'"></td>'+
-      '<td>'+(inSys?'<span class="imatch y">\u2713 in system</span>':'<span class="imatch n">new</span>')+'</td>'+
+      '<td>'+((it.similar&&it.similar.length)?'<select class="isame" data-i="'+i+'" title="Is this a product you already have?"><option value="">New product</option>'+
+        it.similar.map(function(m){return '<option value="'+esc(m.sku)+'"'+(it.store_sku===m.sku?' selected':'')+'>Same as: '+esc(m.name)+' ('+int(m.on_hand)+' in stock)</option>';}).join('')+'</select>':
+        (inSys?'<span class="imatch y">\u2713 in system</span>':'<span class="imatch n">new</span>'))+'</td>'+
       '<td><input data-i="'+i+'" data-k="qty" type="number" value="'+(it.qty||0)+'"></td>'+
       '<td><input data-i="'+i+'" data-k="unit_cost" type="number" step="0.01" value="'+(it.unit_cost||'')+'"></td>'+
       '<td><input data-i="'+i+'" data-k="target_price" type="number" step="0.01" value="'+(it.target_price||'')+'" placeholder="\u2014"></td>'+
@@ -658,6 +661,7 @@ function renderPO(){
   }).join('');
   $('iRows').querySelectorAll('input').forEach(function(inp){inp.addEventListener('input',function(){
     PO[+inp.getAttribute('data-i')][inp.getAttribute('data-k')]=inp.value;});});
+  $('iRows').querySelectorAll('.isame').forEach(function(s){s.addEventListener('change',function(){PO[+s.getAttribute('data-i')].store_sku=s.value;});});
 }
 $('iImport').addEventListener('click',function(){
   if(!PO.length)return;
