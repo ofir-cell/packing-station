@@ -157,6 +157,54 @@ def test_the_database_is_not_locked_while_tiktok_answers(db):
     assert inside and not any(inside)
 
 
+def test_a_label_tiktok_has_not_charged_yet_is_not_zero(db):
+    """Before delivery TikTok's shipping figure is only what the buyer paid, as a plus."""
+    for i in "123":
+        _ship(db, i, rev=100)
+    new = lambda i: _order("O" + i, ship=4, est=True)
+    M.sync(db, TikTok([], [new(i) for i in "123"]), "shop", TS)
+    m = M.tiktok_money(db, "L1")
+    assert m["label"] == {"cents": 0, "waiting": 3, "known": "none"} and m["lines"]["cust_ship"] == 1200
+    assert M.profit(m, {"cents": 1, "units": 3, "known": 3})["at_most"]
+    tt = TikTok([_st("S1", [_order("O1", ship=-5), _order("O2", ship=4)])], [new("3")])       # 2 went in the box of 1
+    M.sync(db, tt, "shop", TS + 6 * M.DAY)
+    assert M.tiktok_money(db, "L1")["label"] == {"cents": 900, "waiting": 1, "known": "some"}
+    tt.statements.append(_st("S2", [_order("O3", ship=-2)])); tt.unsettled = []
+    M.sync(db, tt, "shop", TS + 7 * M.DAY); m = M.tiktok_money(db, "L1")
+    assert m["label"] == {"cents": 1500, "waiting": 0, "known": "all"} and m["left"] == 30000 - 3600 + 1200 - 1500
+
+
+def test_a_charge_or_refund_alone_does_not_settle_an_order(db):
+    _ship(db, "1", rev=100); _ship(db, "2", rev=100)
+    bare = lambda oid, ship=0, refund=0: _order(oid, sale=0, ship=ship, fee=0, aff=0, promo=1, refund=refund, cust=0)
+    M.sync(db, TikTok([_st("S1", [bare("O1", ship=-3), bare("O2", refund=-50)])], [_order("O1", ship=4, est=True)]), "shop", TS + 6 * M.DAY)
+    m = M.tiktok_money(db, "L1")
+    assert m["orders"] == {"settled": 0, "estimated": 1, "missing": 1} and m["lines"]["sales"] == 10000
+    assert m["label"] == {"cents": 300, "waiting": 0, "known": "all"}
+
+
+def test_half_a_live_is_never_shown_as_the_whole(db):
+    for i in range(30):
+        _ship(db, str(i), rev=100)
+    tt = TikTok([_st("S1", [_order("O%d" % i) for i in range(28)])])
+    M.sync_live(db, tt, "shop", (TS - M.DAY, TS + M.DAY), TS + 6 * M.DAY)
+    m = M.tiktok_money(db, "L1")
+    assert m["partial"] and m["loading"] and M.profit(m, {"cents": 1, "units": 30, "known": 30}) is None
+    M.sync(db, tt, "shop", TS + 6 * M.DAY); m = M.tiktok_money(db, "L1")
+    assert m["partial"] and not m["loading"]                            # all is loaded: TikTok just doesn't have the rest
+    tt.statements.append(_st("S2", [_order("O28")])); M.sync(db, tt, "shop", TS + 6 * M.DAY)
+    assert not M.tiktok_money(db, "L1")["partial"]                      # one of thirty changes nothing worth saying
+
+
+def test_statements_are_read_again_when_their_reading_changed(db, monkeypatch):
+    _ship(db, "1", rev=100); tt = TikTok([_st("S1", [_order("O1")])])
+    M.sync(db, tt, "shop", TS); M.sync(db, tt, "shop", TS); assert sum("S1" in p for p in tt.calls) == 1
+    monkeypatch.setattr(M, "PARSE", "next")
+    for _ in range(2):
+        M.sync(db, tt, "shop", TS)
+    assert sum("S1" in p for p in tt.calls) == 2 and M.tiktok_money(db, "L1")["left"] == 8300
+
+
 def test_profit_is_only_called_profit_when_every_unit_has_a_cost(db):
     _ship(db, "1", rev=100, sku="7", qty=2); _ship(db, "2", rev=100, sku="8"); _ship(db, "3", sku="7", cancelled=1)
     db.execute("INSERT INTO show_product_map VALUES('L1','7',3,'P7')"); db.execute("INSERT INTO products VALUES('P7',12.5)")
@@ -484,7 +532,7 @@ def _chrome(url, size, *extra, until=None):
         p.terminate(); p.wait(15); shutil.rmtree(prof, ignore_errors=True)
 
 
-LIVE = "Sample live"
+LIVE, NEW = "Sample live", "New live"
 
 
 @pytest.fixture
@@ -504,7 +552,7 @@ def company(appmod):
                   (sid, oid, str(i % 12), "Sample live PART %d" % (1 + i // 120), rev, int(gone), (T0 + timedelta(seconds=55 * i)).isoformat(),
                    None if not gone else "Customer overdue to pay" if i % 48 == 23 else "Bought by mistake"))
         if gone: continue
-        o = _order(oid, sale=rev, ship=-4.6, fee=round(-.06 * rev, 2), aff=0, promo=round(-.04 * rev, 2), est=i >= 150)
+        o = _order(oid, sale=rev, ship=-4.6 if i < 150 else 3.99, cust=3.99, fee=round(-.06 * rev, 2), aff=0, promo=round(-.04 * rev, 2), est=i >= 150)
         (paid if i < 90 else way if i < 150 else uns).append(o)
         if i < 150: (paid if i < 90 else way).append(_hold(oid, round(-.1 * rev, 2), release=TS + (34 + i // 60) * M.DAY))
         at = T0 + timedelta(hours=19, seconds=75 * (i // 2))
@@ -513,6 +561,11 @@ def company(appmod):
                 c.execute("INSERT INTO order_events(shipment_id,at,actor,action) VALUES(?,?,?,?)",
                           (sid, (at + timedelta(seconds=k)).strftime("%Y-%m-%d %H:%M:%S"), "Picker %d" % (i % 2), act))
         if st == "packed": log.append(_log("Packer %d" % (i % 3), "TRK" + sid, T0 + timedelta(hours=16, seconds=95 * (i // 3))))
+    for i in range(40):                                                 # a live that just ended: nothing shipped, all estimates
+        c.execute("INSERT INTO shipments(shipment_id,tracking_code,status,import_label,platform,shipping_fee) VALUES(?,?,'pending',?,'tiktok',3.99)", ("N%d" % i, "TRKN%d" % i, NEW))
+        c.execute("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity,revenue,cancelled,created_time) VALUES(?,?,'1','Thing',1,50,0,?)",
+                  ("N%d" % i, "NEW%d" % i, (T0 + timedelta(days=4, minutes=i)).isoformat()))
+        uns.append(_order("NEW%d" % i, sale=50, ship=3.99, cust=3.99, fee=-1.5, aff=0, promo=0, est=True))
     for s in range(12):
         c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,0,?)", (LIVE, str(s), "P%d" % s))
         c.execute("INSERT INTO products(sku,name,avg_cost) VALUES(?,?,?)", ("P%d" % s, "Sample", 0 if s == 11 else 6 + s / 2))
@@ -539,3 +592,16 @@ def test_the_page_in_a_browser(appmod, company, path, size, cols):
     assert "3 h 50 min" in t and "Profit, at most" in t and r["rows"] == 240
     assert re.search(r"Cancellations\s+5\s", t) and re.search(r"Never paid\s+5\s", t)
     assert r["wide"] <= 0 and not r["cut"] and not r["hit"] and r["cols"] == cols, r
+    assert "Labels so far" in t and "Left before the other shipping labels" in t and "Not settled yet" in t
+
+
+@pytest.mark.skipif(not CHROME, reason="needs Google Chrome")
+def test_a_new_live_says_what_is_not_known_yet(appmod, company):
+    from urllib.parse import quote
+    res = []; srv = _serve(appmod, company, "/admin/shipments?show=" + quote(NEW), res)
+    try: _chrome("http://localhost:%d/__go?drive=1" % srv.server_port, (1366, 1150), until=lambda: res)
+    finally: srv.shutdown()
+    t = res[0]["text"]; print(t)
+    assert "Label cost not known yet" in t and "TikTok adds it after delivery" in t and "$159.60" in t
+    assert "TikTok\u2019s estimate for all 40 orders" in t and "TikTok commission (3.0%)" in t
+    assert "Left before shipping labels" in t and "\u2212$159.60" not in t and "$0.00" not in t.split("Cancellations")[0]

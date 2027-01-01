@@ -13802,7 +13802,12 @@ def _money_notice(org, platform, money, state):
         if not money: return "The TikTok connection is paused, so fees, shipping cost, payouts and the reserve can't be loaded. Everything else here comes from this system."
         at=int(state.get("synced") or 0)
         return "The TikTok connection is paused. Fees, payouts and the reserve are as of "+(datetime.fromtimestamp(at).strftime("%b %-d, %-I:%M %p") if at else "the last update")+"."
-    if money: return "The last update from TikTok failed, so these figures may be old." if state.get("error") and platform=="tiktok" else ""
+    if money:
+        o=money.get("orders") or {}; some="%s of %s orders"%(format(o.get("settled",0)+o.get("estimated",0),","),format(sum(o.values()),","))
+        if platform=="tiktok" and state.get("error"): return "The last update from TikTok failed, so these figures may be old or incomplete."
+        if money.get("loading"): return "TikTok's older payouts are still loading, with "+some+" of this live in so far. Fees, shipping and payouts show here once nearly all are in."
+        if money.get("partial"): return "TikTok has figures for "+some+" of this live. Fees, shipping and payouts below cover only those."
+        return ""
     if platform=="whatnot": return "Whatnot has no figures for this show yet. They come for shows loaded with Load a live."
     c=pdb(); shops=[r["granted_scopes"] or "" for r in c.execute("SELECT granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
     if not shops: return "No TikTok shop is connected, so fees, shipping cost and the reserve can't be shown."

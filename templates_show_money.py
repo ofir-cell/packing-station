@@ -57,18 +57,20 @@ function share(c,of){return of>0?' · '+Math.round(100*c/of)+'% of sales':'';}
 function boxes(n){return num(n)+(n===1?' box':' boxes');}
 function plural(n,w){return num(n)+' '+w+(n===1?'':'s');}
 function draw(d){
-  var m=d.money,tt=m&&m.source==='tiktok',L=m?m.lines:{},S=d.sold,B=d.boxes,lv=d.live,h='';
-  var fees=tt?-(L.commission+L.creators+L.promos+L.ads+L.other):null,est=tt&&m.estimate!==0||m&&!tt;
+  var m=d.money&&!d.money.loading?d.money:null,tt=m&&m.source==='tiktok',L=m?m.lines:{},S=d.sold,B=d.boxes,lv=d.live,h='';
+  var fees=tt?-(L.commission+L.creators+L.promos+L.ads+L.other):null,O=tt?m.orders:null,all=tt?O.settled+O.estimated+O.missing:0,K=tt?m.label.known:'';
   h+='<div class="hd"><h2>'+esc(d.show)+'</h2><span class="tag">'+esc(d.platform==='tiktok'?'TikTok':d.platform==='whatnot'?'Whatnot':d.platform||'')+'</span>'+
      (lv&&lv.start?'<span>'+day(lv.start)+', '+clock(lv.start)+' to '+clock(lv.end)+'</span>':'')+'<a href="#stats">Shipments of this live</a></div>';
   if(d.notice)h+='<div class="msg">'+esc(d.notice)+'</div>';
   h+='<div class="g top">'+box('Sold',usd(S.cents,1),sub(plural(S.orders,'order')));
   var f='';
-  if(tt)[['commission','TikTok commission'],['creators','Creators'],['promos','TikTok promotions'],['ads','Ads'],['other','Other fees']].forEach(function(x){if(L[x[0]])f+=row(x[1],usd(-L[x[0]]));});
+  if(tt)[['commission','TikTok commission'],['creators','Creators'],['promos','TikTok promotions'],['ads','Ads'],['other','Other fees']].forEach(function(x){if(L[x[0]])f+=row(x[1]+(L.sales>0?' ('+(-100*L[x[0]]/L.sales).toFixed(1)+'%)':''),usd(-L[x[0]]));});
   if(m&&!tt)h+=box('Commission, shipping and giveaways',usd(-L.other,1),sub('Whatnot gives one figure for all three'+share(-L.other,L.sales)));
-  else h+=box('Commissions and fees',tt?usd(fees,1):null,tt?sub((est?'Part is an estimate':'Final')+share(fees,L.sales))+f:'');
-  var cust=tt&&!m.orders.missing?L.cust_ship:S.cust_ship,we=tt?-L.shipping:null;
-  h+=box('Shipping',tt?usd(cust+we,1):null,row('Customers paid',usd(cust))+row('We paid',tt?usd(we):'Not available yet'));
+  else h+=box('Commissions and fees',tt?usd(fees,1):null,tt?sub((O.missing?'Covers '+num(all-O.missing)+' of '+num(all)+' orders':!O.estimated?'Final for all '+plural(all,'order'):O.settled?'Final for '+num(O.settled)+' of '+num(all)+' orders, the rest is TikTok\u2019s estimate':'TikTok\u2019s estimate for all '+plural(all,'order'))+share(fees,L.sales))+f:'');
+  var cust=tt?L.cust_ship:S.cust_ship,we=-L.shipping;
+  h+='<div class="b"><div class="l">Shipping</div><div class="v'+(!tt||K==='none'?' none">Label cost not known yet':'">'+usd(m.label.cents,1))+'</div>'+
+     (tt&&K!=='all'?sub(K==='none'?'TikTok adds it after delivery':'Labels so far. Still missing for '+plural(m.label.waiting,'order')):'')+
+     row('Customers paid',usd(cust))+(K==='all'?we<0?row('Left over for us',usd(-we)):row('We paid',usd(we)):row('We paid','Not known yet'))+'</div>';
   function worth(c,none,n){return none===n?'amount not in the file':usd(c)+(none?', '+num(none)+' without an amount':'');}
   h+=box('Cancellations',num(S.cancelled_orders),sub((S.cancelled_orders?worth(S.cancelled_cents,S.cancelled_no_amount,S.cancelled_orders)+' · ':'')+(S.orders+S.cancelled_orders?(100*S.cancelled_orders/(S.orders+S.cancelled_orders)).toFixed(1).replace('.0','')+'% of paid orders':'No paid orders'))+
      (S.unpaid_orders?row('Never paid',num(S.unpaid_orders))+sub(worth(S.unpaid_cents,S.unpaid_no_amount,S.unpaid_orders)+' · not sales, not counted above'):''))+'</div>';
@@ -79,22 +81,23 @@ function draw(d){
   h+='<div class="b two"><div class="l">Picking and packing now</div>'+prog('Picked',B.pct_picked,B.picked)+prog('Packed',B.pct_packed,B.packed)+'</div>';
   h+=box('Live length',lv?dur(lv.sec):null,lv?sub(lv.source==='sales'?'First to last sale, without breaks over 45 minutes':lv.source==='tiktok'?'From TikTok':'From Whatnot'):'');
   h+='<div class="b two"><div class="l">Net working time</div>'+timed('Packing',pa,pa?plural(pa.packers,'packer'):'')+timed('Picking',pk,pk?plural(pk.pickers,'picker'):'')+'</div>';
-  if(tt||!wn)h+=box('In TikTok\u2019s reserve',tt?usd(m.reserve,1):null,tt?sub(m.reserve>0?(m.reserve_to?'Released '+(day(m.reserve_from)===day(m.reserve_to)?day(m.reserve_to):day(m.reserve_from)+' to '+day(m.reserve_to)):'No release date given')+share(m.reserve,L.sales):m.orders.estimated?'TikTok sets it when orders settle':'Nothing held now'):'');
+  if(tt||!wn)h+=box('In TikTok\u2019s reserve',tt&&m.reserve>=0?usd(m.reserve,1):null,tt&&m.reserve>=0?sub(m.reserve>0?(m.reserve_to?'Released '+(day(m.reserve_from)===day(m.reserve_to)?day(m.reserve_to):day(m.reserve_from)+' to '+day(m.reserve_to)):'No release date given')+share(m.reserve,L.sales):m.orders.estimated?'TikTok sets it when orders settle':'Nothing held now'):'');
   h+='</div>';
   if(d.parts.length)h+='<div class="b parts"><div class="l">Parts of this live</div><div class="tw"><table><thead><tr><th>Part</th><th>Sold</th><th>Orders</th><th>Cancelled</th><th>Never paid</th><th>On air</th><th>Length</th></tr></thead><tbody>'+
     d.parts.map(function(p){return '<tr><th scope="row">'+esc(p.name)+'</th><td>'+[usd(p.cents),num(p.orders),num(p.cancelled_orders),num(p.unpaid_orders),p.start?clock(p.start)+' to '+clock(p.end):'\u2013',p.sec?dur(p.sec):'\u2013'].join('</td><td>')+'</td></tr>';}).join('')+'</tbody></table></div></div>';
   if(m){
     h+='<div class="where"><div><h3>What is left</h3>';
     if(tt){
-      h+=row('Sales',usd(L.sales))+(L.refunds?row('Refunds',usd(L.refunds)):'')+row('Commissions and fees',usd(-fees))+row('Shipping we paid',usd(-we))+(L.adjust?row('Other charges and credits',usd(L.adjust)):'');
+      h+=row('Sales',usd(L.sales))+(L.refunds?row('Refunds',usd(L.refunds)):'')+row('Commissions and fees',usd(-fees))+(L.cust_ship?row('Customers paid for shipping',usd(L.cust_ship)):'')+row('Shipping labels'+(K==='some'?' so far':''),K==='none'?'Not known yet':usd(-m.label.cents))+(L.adjust?row('Other charges and credits',usd(L.adjust)):'');
     }else h+=row('Sales',usd(L.sales))+row('Commission, shipping and giveaways',usd(L.other));
-    h+='<div class="r sum"><span>Left after '+(tt?'TikTok':'Whatnot')+'</span><b>'+usd(m.left)+'</b></div>';
+    h+='<div class="r sum"><span>'+(tt&&K!=='all'?'Left before '+(K==='some'?'the other ':'')+'shipping labels':'Left after '+(tt?'TikTok':'Whatnot'))+'</span><b>'+usd(m.left)+'</b></div>';
     var p=d.profit,C=d.cost;
     if(p&&C.known){
       h+=row('Product cost'+(p.missing_units?', for '+num(C.known)+' of '+num(C.units)+' units':''),usd(-C.cents));
       h+='<div class="r sum"><span>'+(p.at_most?'Profit, at most':p.final?'Profit':'Profit so far')+'</span><b>'+usd(p.cents)+'</b></div>';
-      h+='<div class="note">'+(p.missing_units?plural(p.missing_units,'unit')+' sold here '+(p.missing_units===1?'has':'have')+' no cost in Inventory yet, so the real profit is lower. ':'')+'Before wages and packaging.</div>';
-    }else h+='<div class="note">Profit needs product costs: none of the units sold here has a cost in Inventory yet.</div>';
+      h+='<div class="note">'+(p.missing_units?plural(p.missing_units,'unit')+' sold here '+(p.missing_units===1?'has':'have')+' no cost in Inventory yet, so the real profit is lower. ':'')+(tt&&K!=='all'?'Shipping labels come off it too. ':'')+'Before wages and packaging.</div>';
+    }else if(tt&&m.partial)h+='<div class="note">Profit shows once TikTok has figures for nearly all of this live\u2019s orders.</div>';
+    else h+='<div class="note">Profit needs product costs: none of the units sold here has a cost in Inventory yet.</div>';
     h+='</div><div><h3>Where that money is</h3>';
     if(tt){
       var seg=[['paid','Sent to your bank','bank'],['onway','On its way to your bank','way'],['reserve','Held in TikTok\u2019s reserve','res'],['estimate','Not settled yet, TikTok\u2019s estimate','estm']];
@@ -110,7 +113,7 @@ function draw(d){
   if(lv&&lv.sec>=900){
     if(pk&&pa)x+=row('Picking and packing per hour of live',dur(work/(lv.sec/3600)));
     x+=row('Sales per hour of live',usd(S.cents/(lv.sec/3600)));
-    if(m)x+=row('Left after '+(tt?'TikTok':'Whatnot')+' per hour of live',usd(m.left/(lv.sec/3600)));
+    if(m&&(!tt||K==='all'&&!m.partial))x+=row('Left after '+(tt?'TikTok':'Whatnot')+' per hour of live',usd(m.left/(lv.sec/3600)));
   }
   if(d.last_box_after!=null)x+=row('From the end of the live to the last box',dur(d.last_box_after));
   x+=row('Returns logged',num(d.returns));

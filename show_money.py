@@ -25,6 +25,7 @@ UNSETTLED = "/finance/202507/orders/unsettled"
 DAY = 86400
 FIRST_DAYS = 90          # how far back the first load goes
 RECHECK_DAYS = 45        # a payout can still change state this long after its statement
+PARSE = "2"              # raise it when parse() changes: every statement is then read again, newest first
 KEEP_DAYS = 220          # the Shows board never goes back further than 180 days
 PARTS = ("commission", "creators", "promos", "ads", "other")
 MONEY = ("sales", "refunds", "shipping", "cust_ship") + PARTS + ("adjust", "net", "reserve")
@@ -102,8 +103,10 @@ def parse(tx, est=False):
     b = tx.get("revenue_breakdown") or {}
     row["refunds"] = cents(b.get("refund_subtotal_before_discount_amount")) + cents(b.get("seller_discount_refund_amount"))
     row["sales"] = rev - row["refunds"]
-    row["shipping"] = cents(tx.get(pre + "shipping_cost_amount"))      # ours to bear, after what the buyer paid
-    row["cust_ship"] = abs(cents((tx.get("shipping_cost_breakdown") or {}).get("customer_paid_shipping_fee_amount")))
+    # TikTok's shipping total already holds what the buyer paid, as a plus. Until the parcel is delivered that plus is all
+    # there is: the label is not in it yet. So the label's cost is cust_ship - shipping, and 0 means "not known yet".
+    row["shipping"] = cents(tx.get(pre + "shipping_cost_amount"))
+    row["cust_ship"] = cents((tx.get("shipping_cost_breakdown") or {}).get("customer_paid_shipping_fee_amount"))
     fees, f = cents(tx.get(pre + "fee_tax_amount")), tx.get("fee_tax_breakdown") or {}
     for group in (f.get("fee"), f.get("tax")):
         for name, v in (group or {}).items():
@@ -187,9 +190,14 @@ def sync(c, get, shop, now):
     """Bring one shop's figures up to date. Every write is a whole statement or a whole list of estimates,
     committed at once, so the screen never adds up half of one."""
     ensure(c)
+    if state(c).get("parse:" + shop) != PARSE:
+        c.execute("UPDATE money_statements SET loaded=0 WHERE shop=?", (shop,))
+        c.execute("DELETE FROM money_state WHERE k=?", ("full:" + shop,))
+        state(c, **{"parse:" + shop: PARSE})
+        c.commit()
     days = RECHECK_DAYS if state(c).get("full:" + shop) else FIRST_DAYS      # loading one live is not the first full load
+    _estimates(c, get, shop, now - FIRST_DAYS * DAY, now + DAY, everything=True)      # first: minutes, where 90 days of statements take an hour
     _statements(c, get, shop, now - days * DAY, now)
-    _estimates(c, get, shop, now - FIRST_DAYS * DAY, now + DAY, everything=True)
     c.execute("DELETE FROM money_tx WHERE statement_id IN (SELECT statement_id FROM money_statements WHERE ts<?)", (now - KEEP_DAYS * DAY,))
     state(c, **{"full:" + shop: now})
     c.commit()
@@ -221,8 +229,14 @@ def store_whatnot(c, show_id, d, now):
 # ── one show ──
 
 _ORDERS = "SELECT DISTINCT i.order_id FROM shipment_items i JOIN shipments s ON s.shipment_id=i.shipment_id WHERE s.import_label=? AND COALESCE(i.order_id,'')<>''"
-# TikTok can list an order as unsettled for a moment after it settled: the final figure wins.
-_LIVE_TX = "NOT (m.est=1 AND m.kind='ORDER' AND EXISTS(SELECT 1 FROM money_tx f WHERE f.order_id=m.order_id AND f.est=0 AND f.kind='ORDER'))"
+# TikTok can list an order as unsettled for a moment after it settled: the final figure wins. But a final row without a sale
+# (a charge for the label, or a refund) is not the order settling, so it never hides the estimate of a sale.
+_LIVE_TX = "NOT (m.est=1 AND m.kind='ORDER' AND EXISTS(SELECT 1 FROM money_tx f WHERE f.order_id=m.order_id AND f.est=0 AND f.kind='ORDER' AND (f.sales<>0 OR m.sales=0)))"
+
+
+def _few(n, of):
+    """Up to 1 in 20: too few to change what the screen says."""
+    return n * 20 <= of
 
 
 def tiktok_money(c, label):
@@ -243,14 +257,25 @@ def tiktok_money(c, label):
             h[0] -= r["reserve"]
             h[1] = max(h[1], r["release_ts"])
     back = [h[1] for h in holds.values() if h[0] > 0 and h[1]]
-    done = {r["order_id"] for r in final if r["kind"] == "ORDER"}
-    waiting = {r["order_id"] for r in rows if r["est"] and r["kind"] == "ORDER"}
     sold = {r[0] for r in c.execute(_ORDERS + " AND COALESCE(i.cancelled,0)=0 AND COALESCE(i.revenue,0)>0", (label,)).fetchall()}
+    done = {r["order_id"] for r in final if r["kind"] == "ORDER" and r["sales"]} & sold
+    waiting = ({r["order_id"] for r in rows if r["est"] and r["kind"] == "ORDER"} & sold) - done
+    missing = len(sold) - len(done) - len(waiting)
+    labels = {}
+    for r in rows:
+        labels[r["order_id"]] = labels.get(r["order_id"], 0) + r["cust_ship"] - r["shipping"]
+    no_label = sum(1 for o in waiting if labels[o] <= 0)      # a settled order without one shared a box with another order
+    label = lines["cust_ship"] - lines["shipping"]
+    have = state(c)
     return {"source": "tiktok", "lines": lines, "est_lines": est, "left": sum(r["net"] for r in rows),
             "paid": paid, "onway": onway, "reserve": -sum(r["reserve"] for r in final),
             "reserve_from": min(back) if back else 0, "reserve_to": max(back) if back else 0,
             "estimate": sum(r["net"] for r in rows if r["est"]),
-            "orders": {"settled": len(done), "estimated": len(waiting - done), "missing": len(sold - done - waiting)}}
+            "label": {"cents": label, "waiting": no_label,
+                      "known": "all" if _few(no_label, len(done) + len(waiting)) else "some" if label > 0 and no_label < len(waiting) + len(done) else "none"},
+            "partial": not _few(missing, len(sold)),
+            "loading": not _few(missing, len(sold)) and any(not have.get("full:" + str(x)) for x in {r["shop"] for r in rows}),
+            "orders": {"settled": len(done), "estimated": len(waiting), "missing": missing}}
 
 
 def whatnot_money(c, label):
@@ -457,10 +482,11 @@ def live_window(times, sessions, rooms, whatnot_min=0):
 def profit(money, cost):
     """Left after the platform, less product cost. `exact` only when every unit has a cost and every
     order has figures; while a cost is missing the real profit can only be lower (`at_most`)."""
-    if not money or money.get("left") is None or not cost["units"]:
-        return None
+    if not money or money.get("left") is None or not cost["units"] or money.get("partial"):
+        return None             # the cost of every unit against the money of some orders is no profit
     gap = cost["units"] - cost["known"]
-    return {"cents": money["left"] - cost["cents"], "missing_units": gap, "at_most": gap > 0,
+    return {"cents": money["left"] - cost["cents"], "missing_units": gap,
+            "at_most": gap > 0 or (money.get("label") or {"known": "all"})["known"] != "all",
             "final": gap == 0 and not money.get("estimate") and not (money.get("orders") or {}).get("missing")}
 
 
