@@ -47,7 +47,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .vscope.on{display:flex}.vscope .sp{flex:1}
 .vclear{border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;padding:3px 4px}
 .fcard{display:flex;align-items:stretch;background:var(--card);border:1px solid var(--line);border-radius:18px;margin-bottom:12px}
-.fcard>div{flex:1 1 0;padding:15px 22px;min-width:0}.fcard>.op{flex:0 0 auto;padding:0;align-self:center;font-size:20px;font-weight:700;color:var(--t3)}
+.fcard>div{flex:1 1 0;padding:15px 22px;min-width:0}.fcard>.op{flex:0 0 auto;padding:0;align-self:center;font-size:20px;font-weight:700;color:var(--t3)}.fcard .sg{display:none}
 .fcard .fv{font-size:25px;font-weight:800;letter-spacing:-.02em;line-height:1.2;margin-top:2px}.fcard .vs{font-size:12.5px;margin-top:3px}
 .linkbtn{border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;padding:0;text-align:left}
 .checks{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
@@ -95,7 +95,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .dc{flex:0 0 auto;display:flex;flex-direction:column;justify-content:center;border-left:1px solid var(--line2);padding-left:16px}
 .dc.cost,.dc.target{width:98px;text-align:right}.dc.margin{width:66px;text-align:center;align-items:center}.dc.status{width:146px;text-align:center;align-items:center}
 .dc.value{width:104px;text-align:right;align-items:flex-end;font-weight:700;font-variant-numeric:tabular-nums}.lhead .dc{align-items:center}.lhead .dc.status{justify-content:center}
-.dc.flow{width:92px;text-align:right;align-items:flex-end;font-variant-numeric:tabular-nums;font-size:12.5px;line-height:1.5;color:var(--t2)}.dc.flow b{color:var(--ink);font-weight:700}
+.dc.flow{width:92px;text-align:right;align-items:flex-end;font-variant-numeric:tabular-nums;font-size:12.5px;line-height:1.5;color:var(--t2)}.dc.flow b{color:var(--ink);font-weight:700}.lhead .dc.flow{font-size:inherit;color:inherit;line-height:inherit;text-transform:uppercase}
 .dc.value .nov{color:var(--t3);font-weight:600}.dc.value .noc{color:var(--amber);font-size:12px}
 .dc .ml{display:none}
 .inp{position:relative}
@@ -193,7 +193,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
   .wrap{padding:16px 14px 50px}.top{flex-wrap:wrap;gap:8px}.top h1{flex:1 1 100%}
   .stats{grid-template-columns:1fr 1fr;gap:10px}.stat .v{font-size:20px}
   .vcard{grid-template-columns:1fr}.vcard>div{padding:14px 16px}.vcard>div+div{border-left:none;border-top:1px solid var(--line2)}.vbig{font-size:31px}
-  .fcard{flex-wrap:wrap}.fcard>div{flex:1 1 40%;padding:13px 16px}.fcard>.op{display:none}.dc.flow{order:6}.rowdata .dc.flow{text-align:left;align-items:flex-start}
+  .fcard{flex-wrap:wrap}.fcard>div{flex:1 1 40%;padding:13px 16px}.fcard>.op{display:none}.fcard .sg{display:inline}.dc.flow{order:6}.rowdata .dc.flow{text-align:left;align-items:flex-start}
   .checks{grid-template-columns:1fr 1fr}.fbar .sp{display:none}.fsel{flex:1 1 40%;max-width:none}
   #fbar{flex:1 1 100%;flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.fchip{flex:0 0 auto}
   .bulkbar .sp{display:none}.setgrp{flex:1 1 100%}
@@ -376,8 +376,8 @@ function renderFlow(f){
   $('flow').innerHTML='<div class="fcard">'+
     box('Came in',int(f.came_in),'<b class="num">'+int(f.on_invoices)+'</b> on supplier invoices'+(f.came_in_cost!=null?(' \u00b7 '+usd(f.came_in_cost)):''))+op('\u2212')+
     box('Went out',int(f.went_out-f.never_in),f.never_in?('and <b class="num">'+int(f.never_in)+'</b> more that never came in on record'):'picked for orders')+op(f.other<0?'\u2212':'+')+
-    box('Counts and corrections',sign+int(Math.abs(f.other)),'typed in or counted by hand')+op('=')+
-    box('In stock now',int(f.units),f.since?('history since '+esc(f.since)):'no history yet')+'</div>';
+    box('Counts and corrections','<span class="sg">'+sign+'</span>'+int(Math.abs(f.other)),'typed in or counted by hand')+op('=')+
+    box('In stock now',int(f.units),f.since?('history since '+new Date(f.since.slice(0,10)+'T12:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})):'no history yet')+'</div>';
 }
 function renderTotals(d){COUNTS=d.counts||{};SUM=d.summary||{};renderChips();renderValue();renderChecks();renderScope();}
 function applySortUI(){
@@ -616,7 +616,7 @@ function openInvoices(){
     if(!d.ok){$('vBody').innerHTML='<div class="empty">'+esc(d.error||'Could not load')+'</div>';return;}
     var n=function(k,w){return '<b class="num">'+int(k)+'</b> '+w;};
     var h=d.waiting.map(function(w){return '<div class="inv wait"><div class="ih"><b>'+when(w.at)+'</b><span>'+esc(w.supplier||('PO #'+w.id))+'</span><span class="sp"></span><span>'+n(w.units,'units not in stock yet')+'</span><a class="linkbtn" href="/admin/purchasing">Open to approve</a></div></div>';}).join('');
-    h+=d.invoices.map(function(v){return '<details class="inv"><summary><b>'+when(v.at)+'</b><span>'+esc(v.who||'')+'</span><span class="sp"></span><span>'+n(v.lines.length,'lines')+'</span><span>'+n(v.units,'units')+'</span><b class="num">'+usd(v.cost)+'</b></summary>'+
+    h+=d.invoices.map(function(v){return '<details class="inv"><summary><b>'+when(v.at)+'</b><span>'+esc(v.who||'')+'</span><span class="sp"></span><span>'+n(v.lines.length,v.lines.length===1?'line':'lines')+'</span><span>'+n(v.units,'units')+'</span><b class="num">'+usd(v.cost)+'</b></summary>'+
       '<table><tr><th>Product</th><th class="r">Came in</th><th class="r">In stock now</th></tr>'+v.lines.map(function(l){return '<tr><td>'+esc(l.name)+(l.variant?(' \u00b7 '+esc(l.variant)):'')+(l.archived?' <span class="tag na">Archived</span>':'')+'</td><td class="r">'+int(l.qty)+'</td><td class="r">'+int(l.left)+'</td></tr>';}).join('')+'</table></details>';}).join('');
     $('vBody').innerHTML='<div class="vs" style="margin-bottom:12px">Goods that are not listed here never went into stock: the invoice was not imported, or it waits for approval.</div>'+(h||'<div class="empty">No invoice went into stock yet.</div>');
   }).catch(function(){$('vBody').innerHTML='<div class="empty">Network error</div>';});

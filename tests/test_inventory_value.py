@@ -284,7 +284,7 @@ def test_the_page_filters_and_adds_up(appmod, own_company, size):
     assert res, "the page never answered"
     r = res[0]; assert not r.get("error"), r
     assert r["all"] == [4, "$103"] and r["cats"] == 4 and r["scope0"] is False      # 42.50 + 60.00
-    assert r["checks"] == ["1", "1", "6", "1", "0"]                                  # no cost, below zero, units waiting on an invoice, counted by hand
+    assert r["checks"] == ["1", "1", "1", "6", "0"]                                  # no cost, below zero, no barcode, units waiting on an invoice, counted by hand
     assert r["flow"] == ["12", "1", "+8", "19"] and r["inout"] == ["12", "4"]         # 12 - 1 + 8 typed in = 19
     assert r["inv"] == ["Lip Oil|12|10", 1]
     assert r["nocost"] == ["No cost", "The totals above are only for: No cost"]
