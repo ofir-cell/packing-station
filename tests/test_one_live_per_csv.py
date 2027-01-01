@@ -207,6 +207,24 @@ def test_uploading_again_changes_nothing(appmod, shop, up):
     assert r == [{"picked": 1, "depleted_qty": 1, "depleted_sku": "S"}]
 
 
+def test_a_picked_line_keeps_its_id_and_its_stock(appmod, shop, up):
+    """Stock goes down at the pick scan, once per order line: joining must never write the line anew."""
+    A = appmod; shop.sell("a", 1, pkg="A1"); shop.sell("b", 2, pkg="B1"); shop.sell("c", 1, pkg="A1", sku="a"); _old_part_shows(A, shop)
+    sku = "PR" + shop.t; show = _where(A, shop)["a"][0][1]; lines = "SELECT id, order_id, picked, depleted_qty FROM shipment_items WHERE order_id LIKE ? ORDER BY id"
+    c = A.sdb(A.DEFAULT_ORG)
+    c.execute("INSERT INTO products(sku,name,on_hand) VALUES(?,?,10)", (sku, sku))
+    c.execute("INSERT INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,1,?)", (show, "a", sku))
+    c.execute("UPDATE shipment_items SET picked=1, picked_at='x' WHERE order_id=?", ("a" + shop.t,)); A._deplete_stock_for(c, "A1" + shop.t); c.commit(); c.close()
+    was = _q(A, lines, "%" + shop.t); assert [r["depleted_qty"] for r in was if r["picked"]] == [1]
+    for _ in range(2): assert up(shop.csv())["ok"]
+    shop.sweep(); assert up(shop.csv())["ok"]
+    c = A.sdb(A.DEFAULT_ORG); A._deplete_stock_for(c, "A1" + shop.t); c.commit(); c.close()
+    assert _q(A, lines, "%" + shop.t) == was
+    assert _q(A, "SELECT on_hand FROM products WHERE sku=?", sku) == [{"on_hand": 9}]
+    shop.orders["a" + shop.t].update(status="CANCELLED"); shop.sweep(); up(shop.csv())
+    assert _q(A, "SELECT on_hand FROM products WHERE sku=?", sku) == [{"on_hand": 10}]        # back on the shelf, once
+
+
 def test_a_file_tiktok_sent_nothing_for_works_as_before(appmod, shop, up):
     shop.live(); d = up(shop.csv())                                   # never swept
     assert d["ok"] and d["joined"] is None and len(_where(appmod, shop)) == 6

@@ -6847,6 +6847,36 @@ def api_shipments_preview():
                     "start": start.strftime("%Y-%m-%dT%H:%M") if start else "",
                     "host": host, "rows": len(rows)})
 
+def _join_box_lines(c, box, group, sku_map, dead, label):
+    """Make one box's lines match the file, for a live that is joined with TikTok's orders. Lines that
+    are there already are updated in place: what was picked, and what it took off stock, hangs on the
+    line itself. An order of this box that the file doesn't list stays. dead = cancelled on TikTok."""
+    want = {}
+    for n in group:      # the same product twice in one order is one line (cycle-88), never across orders
+        k = (n["order_id"], (n["sku"] or "").strip(), (n["product_name"] or "").strip())
+        if k in want and k[1]: want[k]["quantity"] = max(want[k]["quantity"] or 1, n["quantity"] or 1)
+        else: want[k] = dict(n)
+    ids = sorted({k[0] for k in want}); have = {}; gone = []
+    for r in c.execute("""SELECT id, order_id, sku, product_name, COALESCE(cancelled,0) cancelled, COALESCE(depleted_qty,0) dq, depleted_sku
+                          FROM shipment_items WHERE shipment_id=? AND order_id IN (%s) ORDER BY picked DESC, id""" % ",".join("?" * len(ids)), [box] + ids).fetchall():
+        k = (r["order_id"], (r["sku"] or "").strip(), (r["product_name"] or "").strip())
+        if k in want and k not in have: have[k] = r["id"]
+        elif not r["cancelled"]: gone.append(r)     # a cancelled line stays: cleanup needs it
+    st = c.execute("SELECT status FROM shipments WHERE shipment_id=?", (box,)).fetchone()
+    _keep_line_stock(c, gone, set(), st["status"] if st else "", label)
+    for r in gone: c.execute("DELETE FROM shipment_items WHERE id=?", (r["id"],))
+    for k, n in want.items():
+        w = (n["weight_g"] / max(len(want), 1)) if n["weight_g"] > 0 else sku_map.get(n["sku"])
+        vals = (n["quantity"], w, n.get("revenue", 0) or 0, n.get("created_time") or None, n.get("state") or None, n.get("city") or None)
+        if k in have:
+            c.execute("""UPDATE shipment_items SET quantity=?, item_weight_g=?, revenue=?, created_time=?, buyer_state=?, buyer_city=?,
+                           cancelled=CASE WHEN ? THEN cancelled ELSE 0 END, cancel_reason=CASE WHEN ? THEN cancel_reason END WHERE id=?""",
+                      vals + (k[0] in dead, k[0] in dead, have[k]))
+        else:
+            c.execute("""INSERT INTO shipment_items(quantity,item_weight_g,revenue,created_time,buyer_state,buyer_city,shipment_id,order_id,sku,product_name)
+                         VALUES(?,?,?,?,?,?,?,?,?,?)""", vals + (box, n["order_id"], n["sku"], n["product_name"]))
+    return len(want)
+
 @app.route("/api/shipments/import", methods=["POST"])
 @req_role("admin", "cs")
 def api_shipments_import():
@@ -6998,7 +7028,7 @@ def api_shipments_import():
     # ── Join with the orders TikTok sent ─────────────────────────────────
     # Orders are matched by order number. If anything differs, nothing is written: the person sees
     # exactly what, and decides (accept = the key of the differences they saw).
-    joined = None; elsewhere = {}
+    joined = None; elsewhere = {}; _dead = set()
     if platform == "tiktok":
         _tt_rooms_ensure(c); c.commit()
         c.execute("BEGIN IMMEDIATE")   # nobody changes a box between the check and the join
@@ -7018,6 +7048,7 @@ def api_shipments_import():
                                            weigh=lambda _c, b: _recompute_shipment_weight(_c, b, overhead=_overhead), event=_oev)
                 live_compare.bind(c, _csv, label, datetime.now().isoformat(timespec="seconds"), fixed["from_shows"])
                 elsewhere = live_compare.elsewhere(c, _csv)
+                _dead = {o["id"] for o in live_compare.news(c, _csv) if o.get("status") == "CANCELLED"}
                 joined = dict(chk, accepted=bool(chk["issues"]), fixed=fixed)
             c.commit()
         except Exception:
@@ -7143,14 +7174,16 @@ def api_shipments_import():
             # IMPORTANT: re-importing a show must NOT wipe picking progress. Snapshot
             # which lines were already picked, then restore those flags after the
             # rebuild (matched on sku + product name).
+            if joined:
+                for n in group:
+                    if n["sku"]: unique_skus.add(n["sku"])
+                items_inserted += _join_box_lines(c, pkg_id, group, sku_map, _dead, owner_label)
+                _recompute_shipment_weight(c, pkg_id, overhead=_overhead)
+                continue
             prev_picked = {}
-            _mine = "shipment_id=?"; _args = [pkg_id]
-            if joined:   # an order in this box that the file doesn't list stays in it
-                _ids = sorted({n["order_id"] for n in group})
-                _mine += " AND (COALESCE(order_id,'')='' OR order_id IN (%s))" % ",".join("?" * len(_ids)); _args += _ids
             _old = c.execute("""SELECT id, sku, product_name, picked_at,
                                        COALESCE(depleted_qty,0) AS dq, depleted_sku
-                                FROM shipment_items WHERE """ + _mine, _args).fetchall()
+                                FROM shipment_items WHERE shipment_id=?""", (pkg_id,)).fetchall()
             for pr in _old:
                 _k = ((pr["sku"] or "").strip(), (pr["product_name"] or "").strip())
                 # Preserve picking progress (only rows actually picked).
@@ -7163,7 +7196,7 @@ def api_shipments_import():
             _st = c.execute("SELECT status FROM shipments WHERE shipment_id=?", (pkg_id,)).fetchone()
             prev_depleted = _keep_line_stock(c, _old, {((n["sku"] or "").strip(), (n["product_name"] or "").strip()) for n in group},
                                              _st["status"] if _st else "", owner_label)
-            c.execute("DELETE FROM shipment_items WHERE " + _mine, _args)
+            c.execute("DELETE FROM shipment_items WHERE shipment_id=?", (pkg_id,))
             # cycle-88: a sold sticker is one physical item. Some exports list the SAME sticker twice
             # (same sku AND same product name) — that created a duplicate pick line (e.g. #955 showing
             # twice). Collapse exact duplicates into one line, keeping the larger quantity. Different
