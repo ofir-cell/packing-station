@@ -56,6 +56,7 @@ import pack_pace
 import live_load
 import live_compare
 import follow   # after loading: stop what TikTok cancels
+import returns_why as RW      # what the returns are about, and how often things come back
 import returns_tiktok as RT   # approved TikTok returns on their way back, and our answer about them
 import show_money   # one live: sales, fees, reserve, bank, working time (admin only)
 from templates_show_money import SHOW_MONEY_PANEL
@@ -1868,7 +1869,7 @@ def sdb_init(org):
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_tracking ON return_cases(tracking_in)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_status ON return_cases(status)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_items_case ON return_items(case_id)")
-    RT.ensure(c)
+    RT.ensure(c); RW.ensure(c)
     # ── CS Hub tickets (cycle-66b) ────────────────────────────────────────────
     # One shared queue of customer requests/messages per account. The AI Chief of Staff
     # creates/updates tickets via the scoped API key; staff take and decide; the AI executes the
@@ -22470,6 +22471,7 @@ TT_RET_APPROVE="/return_refund/202309/returns/{pid}/approve"
 TT_RET_REJECT="/return_refund/202606/returns/{pid}/reject"
 TT_IMAGE_UPLOAD="/product/202309/images/upload"
 TT_RET_WORD={"approve":"APPROVE_RECEIVED_PACKAGE","reject":"REJECT_RECEIVED_PACKAGE"}
+TT_RET_PAST=90*86400
 TT_RET_WHOLE=6*3600
 TT_RET_UNSURE={"36009003","25020008","25007002","25001028"}      # TikTok's own trouble: it may have gone through
 
@@ -22509,12 +22511,20 @@ def _tt_ret_once(org):
                 finally: c.close()
                 for i in range(0,len(left),50): rows+=_tt_ret_fetch(org,shop,{"return_ids":left[i:i+50]})
         except TTError as e: said.append(str(e)); continue
+        # Every request, for the analytics: once all of the last 90 days, and then whatever changed. Never holds up the list.
+        seen=m.get("seen") or 0; every=rows
+        try:
+            if not seen: every=[r for d in range(TT_RET_PAST,0,-10*86400) for r in _tt_ret_fetch(org,shop,{"create_time_ge":began-d,"create_time_lt":began-d+10*86400})]
+            elif whole or seen<last: every=_tt_ret_fetch(org,shop,{"update_time_ge":seen-300})
+            seen=began
+        except TTError as e: _tt_log("past returns not read for %s: %s"%(org,e))
         c=sdb(org)
         try:
             for r in rows: RT.save(c,shop,r,began)
+            for r in every: RW.keep(c,shop,RT.parse(r))
             c.commit()
         finally: c.close()
-        marks[shop]={"at":began,"whole":began if whole else m.get("whole") or 0}; good+=1
+        marks[shop]={"at":began,"whole":began if whole else m.get("whole") or 0,"seen":seen}; good+=1
     _tt_ret_ctl(org,asked=0,marks=json.dumps(marks),error="" if good else ("; ".join(said) or "no connected shop")[:300],**({"at":int(time.time())} if good else {}))
 
 def _tt_ret_all(asked=False):
@@ -25235,7 +25245,7 @@ _RET_DECISIONS={"restock","discard","reship","return_to_vendor","hold"}
 @app.route("/admin/returns")
 @req_role("admin","cs","worker","picker","manager")
 def returns_page():
-    return (RETURNS_HTML.replace("__NAME__",esc(session.get("name","")))
+    return (RETURNS_HTML.replace("__WHY__","" if {"admin","manager","cs","superadmin"}&set(session_roles()) else " hidden").replace("__NAME__",esc(session.get("name","")))
             .replace("__ROLE__",session.get("role",""))
             .replace("__NAVBAR__",_navbar("returns")).replace("__NAVBAR_CSS__",_NAVBAR_CSS))
 
@@ -25812,6 +25822,18 @@ def api_returns_tiktok_archive(rid):
         RT.shelve(c,rid,on,(session.get("name") or session.get("user") or "")[:60],int(time.time())); c.commit()
     finally: c.close()
     alog("tiktok.return.archive" if on else "tiktok.return.unarchive","return "+rid); return jsonify({"ok":True})
+
+@app.route("/api/returns/why")
+@req_role("admin","cs","manager")
+def api_returns_why():
+    """What the returns are about, and how often things come back. The tables of people are for an admin only."""
+    days=request.args.get("days"); days=int(days) if days in ("30","60","90") else 30
+    org=current_org() or DEFAULT_ORG; st=_tt_ret_ctl(org); now=datetime.now()
+    since=int((now.replace(hour=0,minute=0,second=0,microsecond=0)-timedelta(days=days-1)).timestamp()); people=bool({"admin","superadmin"}&set(session_roles())); c=sdb()
+    try: _kit_ensure(c); out=RW.report(c,since,int(time.time()),_KIT,(request.args.get("reason") or "")[:200],people)
+    finally: c.close()
+    marks=json.loads(st["marks"] or "{}")
+    return jsonify({"ok":True,"days":days,"read_on":bool(st["read_"]),"ready":bool(marks) and all(m.get("seen") for m in marks.values()),"since":since,**out})
 
 @app.route("/api/returns/tiktok-switch", methods=["POST"])
 @_admin_role_only

@@ -33,6 +33,7 @@ class TikTok:
             rows = list(self.returns.values()); b = body or {}
             if b.get("return_ids"): rows = [r for r in rows if r["return_id"] in b["return_ids"]]
             if b.get("return_status"): rows = [r for r in rows if r["return_status"] in b["return_status"]]
+            if b.get("create_time_ge"): rows = [r for r in rows if b["create_time_ge"] <= r["create_time"] < b["create_time_lt"]]
             if b.get("update_time_ge"): rows = [r for r in rows if r["update_time"] >= b["update_time_ge"]]
             at = int(p.get("page_token") or 0); more = at + 2 < len(rows)
             return {"code": 0, "data": {"return_orders": json.loads(json.dumps(rows[at:at + 2])), "next_page_token": str(at + 2) if more else ""} if rows else {}}
@@ -72,7 +73,7 @@ def tt(appmod, monkeypatch):
 
 def wipe(A):
     A._tt_ret_ctl(A.DEFAULT_ORG); p = A.pdb(); p.execute("DELETE FROM tiktok_returns_ctl"); p.commit(); p.close()
-    c = A.sdb(A.DEFAULT_ORG); c.execute("DELETE FROM tt_return"); c.execute("DELETE FROM tt_return_send"); c.execute("DELETE FROM tt_return_note"); c.commit(); c.close()
+    c = A.sdb(A.DEFAULT_ORG); c.execute("DELETE FROM tt_return"); c.execute("DELETE FROM tt_return_send"); c.execute("DELETE FROM tt_return_note"); c.execute("DELETE FROM tt_return_all"); c.commit(); c.close()
 
 
 def who(client, A, role="admin", name="Dana Sample"):
@@ -467,7 +468,7 @@ def test_an_answered_return_goes_to_the_archive_and_can_come_back(appmod, client
     assert set(ids()) == {rid, other} and ids("archive") == []
     assert press(client, h, cid)["ok"]
     assert ids() == [other] and ids("archive") == [rid] and one(client, rid)["archived"]
-    assert ids("archive", "serum") == [rid] and ids("archive", tt.returns[rid]["return_tracking_number"][-8:]) == [rid] and ids("archive", "100%") == [] and ids("archive", "nothing_like_it") == []
+    assert ids("archive", "serum") == [rid] and ids("archive", tt.returns[rid]["return_tracking_number"][-8:]) == [rid] and ids("archive", "se%rm") == [] and ids("archive", "nothing_like_it") == []
     assert client.get("/api/returns/on-the-way").get_json()["counts"]["archive"] == 1
     calls = len(tt.calls); move = lambda r, on: client.post("/api/returns/tiktok/%s/archive" % r, json={"on": on}, headers=h)
     assert move(rid, False).get_json()["ok"] and set(ids()) == {rid, other} and ids("archive") == []
