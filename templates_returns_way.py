@@ -16,7 +16,7 @@ WAY_CSS = r'''
 .ttact{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .ttact button{flex:1;min-width:170px;padding:12px;border-radius:12px;font-weight:800;font-size:14px;cursor:pointer;border:1.5px solid #a7f3d0;background:#ecfdf5;color:#166534}
 .ttact button.no{border-color:#fecaca;background:#fef2f2;color:#b91c1c}.ttact button:disabled{opacity:.5;cursor:not-allowed}
-.veil{position:fixed;inset:0;background:rgba(17,24,39,.5);display:flex;align-items:center;justify-content:center;z-index:60;padding:16px}
+.veil{position:fixed;inset:0;background:rgba(17,24,39,.5);display:flex;align-items:center;justify-content:center;z-index:5000;padding:16px}#toast,.toast{z-index:5001!important}
 .dlg{background:#fff;border-radius:18px;padding:20px;max-width:440px;width:100%;max-height:90vh;overflow:auto;box-sizing:border-box}
 .dlg h2{font-size:18px;margin:0 0 10px}.dlg .amt{font-size:28px;font-weight:900;margin:8px 0}
 .dlg select,.dlg textarea{width:100%;box-sizing:border-box;border:1.5px solid var(--border,#e4e7ec);border-radius:10px;padding:10px;font:inherit;font-size:14px;margin:4px 0 10px}
@@ -27,7 +27,7 @@ WAY_CSS = r'''
 .wtab tbody tr[data-i]{cursor:pointer}.wtab tbody tr[data-i]:hover td{background:#faf8ff}.wtab tbody tr[data-i]:focus{outline:2px solid #6366f1;outline-offset:-2px}
 .trk{color:#4338ca;font-weight:700;text-decoration:none;white-space:nowrap}.trk:hover{text-decoration:underline}
 .nt{font-size:12px;color:#92400e;background:#fffbeb;border-radius:8px;padding:3px 8px;margin-top:4px;max-width:270px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;box-sizing:border-box}
-.dlg.wide{max-width:760px;padding:0}.dlg .hd{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--border,#e4e7ec);padding:16px 20px;display:flex;gap:12px;align-items:flex-start;z-index:1;border-radius:18px 18px 0 0}
+.dlg.wide{max-width:760px;padding:0}.dlg .hd .im{width:54px;height:54px;border-radius:10px;object-fit:cover;background:#f0edf6;flex:0 0 auto}.dlg .hd>div{min-width:0;overflow-wrap:anywhere}.dlg.wide .kv{gap:10px}.dlg.wide .kv span{overflow-wrap:anywhere}.dlg.wide .trk{white-space:normal}.dlg textarea{max-width:100%;box-sizing:border-box}.dlg .hd{position:sticky;top:0;background:#fff;border-bottom:1px solid var(--border,#e4e7ec);padding:16px 20px;display:flex;gap:12px;align-items:flex-start;z-index:1;border-radius:18px 18px 0 0}
 .dlg .hd h2{margin:0;font-size:17px}.dlg .x{margin-left:auto;border:0;background:#f3f4f6;border-radius:10px;min-width:44px;height:44px;font-size:18px;cursor:pointer}.dlg .bd{padding:4px 20px 20px}
 .dlg h3{font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:#6b7280;margin:18px 0 8px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}.who{display:grid;grid-template-columns:1fr 1fr;gap:10px}.who div{background:#f9fafb;border-radius:12px;padding:10px 13px;font-size:13px;color:#6b7280}.who b{display:block;font-size:15px;color:#111827}
@@ -95,7 +95,7 @@ function drawWay(d){
     var a=r.items[0]||{},more=r.items.length>1?' <span class="sm">+'+(r.items.length-1)+' more</span>':'';
     var act=WPICK?(r.case_id?'':'<button class="chip" data-pick="'+i+'">This one</button>'):r.case_id?'<button class="chip" data-open="'+(+r.case_id)+'">Open case</button>':WF==='archive'?'':'<button class="chip" data-here="'+i+'">Box is here</button>';
     return '<tr data-i="'+i+'" tabindex="0" aria-label="Open this return"><td>'+pic(a.image)+'</td><td><div class="nm">'+esc(a.name||'—')+more+'</div><div class="sm">'+esc([a.variant,a.sku?'#'+a.sku:''].filter(Boolean).join(' · '))+'</div><span class="tg '+r.group+'">'+WTAG[r.group]+'</span>'+(r.late?' <span class="tg late">Late</span>':'')+(r.group==='done'?'<div class="sm">'+esc(r.says)+'</div>':'')+(r.notes?'<div class="nt" title="'+esc(r.note)+'">📝 '+(r.notes>1?r.notes+' · ':'')+esc(r.note)+'</div>':'')+'</td>'+
-      '<td class="sm">…'+esc(r.order_id.slice(-6))+'</td><td class="sm">'+esc(r.reason||'—')+'</td><td class="sm">'+(r.mailed_at?when(r.mailed_at):'—')+(r.tracking?'<br>'+trkLink(r.tracking,r.carrier):'')+'</td>'+
+      '<td class="sm" style="white-space:nowrap">…'+esc(r.order_id.slice(-6))+'</td><td class="sm">'+esc(r.reason||'—')+'</td><td class="sm">'+(r.mailed_at?when(r.mailed_at):'—')+(r.tracking?'<br>'+trkLink(r.tracking,r.carrier):'')+'</td>'+
       (d.money?'<td><b>'+cash(r.refund,r.currency)+'</b></td>':'')+'<td>'+(dueBy(r.deadline)||'<span class="muted">—</span>')+'</td><td>'+act+'</td></tr>';
   }).join(''):'<tr><td colspan="8" class="muted" style="padding:14px">'+(d.read_on?'Nothing here':'Nothing to show while this is off')+'</td></tr>';
   document.getElementById('wMore').textContent=d.more?d.more+' more. Search to find one.':'';
