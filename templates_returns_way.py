@@ -24,7 +24,7 @@ WAY_CSS = r'''
 .dlg .row2 .go{background:#166534;color:#fff;border-color:#166534}.dlg .row2 .go.bad{background:#b91c1c;border-color:#b91c1c}.dlg .row2 button:disabled{opacity:.5}
 .prod{font-size:12px;color:#166534;font-weight:700}.prod.q{color:#b45309}
 .prodscan{display:flex;gap:6px;margin-top:4px}.prodscan input{border:1.5px solid var(--border,#e4e7ec);border-radius:9px;padding:6px 8px;font-size:12.5px;width:170px}
-@media(max-width:700px){.wtab thead{display:none}.wtab tr{display:block;border-bottom:1px solid #f0edf6;padding:8px 0}.wtab td{display:block;border:0;padding:3px 8px}}
+@media(max-width:700px){.wtab,.wtab tbody{display:block}.wtab thead{display:none}.wtab tr{display:block;border-bottom:1px solid #f0edf6;padding:8px 0}.wtab td{display:block;border:0;padding:3px 8px}}
 '''
 
 WAY_VIEW = r'''
