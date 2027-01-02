@@ -9,7 +9,7 @@ No Flask and no network here. Nothing about the buyer is kept."""
 import json
 import re
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 MIN = 30                                                        # fewer boxes than this say nothing about a share
 REFUNDED = ("RETURN_OR_REFUND_REQUEST_SUCCESS", "RETURN_OR_REFUND_REQUEST_COMPLETE")
@@ -86,7 +86,7 @@ def report(c, since, until, kit_mark, reason="", people=False):
     out["weeks"] = weeks
 
     # of the boxes packed in the period, which came back
-    utc = lambda t: datetime.utcfromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+    utc = lambda t: datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     boxes = {r["shipment_id"]: dict(r) for r in c.execute("""SELECT shipment_id,COALESCE(import_label,'') label,TRIM(COALESCE(picked_by,'')) picker,TRIM(COALESCE(packed_by,'')) packer FROM shipments
                                                              WHERE platform='tiktok' AND packed_at>=? AND packed_at<? AND COALESCE(status,'')<>'cancelled'""", (utc(since), utc(until)))}
     of = _products(c, {b["label"] for b in boxes.values()}, kit_mark); lines = defaultdict(list); sold = Counter(); names = {"": "Product not named yet"}
