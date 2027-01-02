@@ -82,8 +82,8 @@ def report(c, since, until, kit_mark, reason="", people=False):
     # weeks, Monday to Sunday, by this business's own clock
     day = lambda t: datetime.fromtimestamp(t).date(); monday = lambda d: d - timedelta(days=d.weekday())
     first, last = day(since), day(until - 1); w = monday(first); weeks = []; count = Counter(monday(day(r["created"])) for r in mine)
-    while w <= last: weeks.append({"week": w.isoformat(), "n": count[w], "part": w < first or w + timedelta(days=6) > last or until % 86400 and w + timedelta(days=6) >= last}); w += timedelta(days=7)
-    out["weeks"] = [dict(x, part=bool(x["part"])) for x in weeks]
+    while w <= last: weeks.append({"week": w.isoformat(), "n": count[w], "part": w < first or w + timedelta(days=6) >= last}); w += timedelta(days=7)
+    out["weeks"] = weeks
 
     # of the boxes packed in the period, which came back
     utc = lambda t: datetime.utcfromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")

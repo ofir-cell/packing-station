@@ -33,6 +33,7 @@ class TikTok:
             rows = list(self.returns.values()); b = body or {}
             if b.get("return_ids"): rows = [r for r in rows if r["return_id"] in b["return_ids"]]
             if b.get("return_status"): rows = [r for r in rows if r["return_status"] in b["return_status"]]
+            if b.get("create_time_ge"): rows = [r for r in rows if b["create_time_ge"] <= r["create_time"] < b["create_time_lt"]]
             if b.get("update_time_ge"): rows = [r for r in rows if r["update_time"] >= b["update_time_ge"]]
             at = int(p.get("page_token") or 0); more = at + 2 < len(rows)
             return {"code": 0, "data": {"return_orders": json.loads(json.dumps(rows[at:at + 2])), "next_page_token": str(at + 2) if more else ""} if rows else {}}
@@ -72,7 +73,7 @@ def tt(appmod, monkeypatch):
 
 def wipe(A):
     A._tt_ret_ctl(A.DEFAULT_ORG); p = A.pdb(); p.execute("DELETE FROM tiktok_returns_ctl"); p.commit(); p.close()
-    c = A.sdb(A.DEFAULT_ORG); c.execute("DELETE FROM tt_return"); c.execute("DELETE FROM tt_return_send"); c.execute("DELETE FROM tt_return_note"); c.commit(); c.close()
+    c = A.sdb(A.DEFAULT_ORG); c.execute("DELETE FROM tt_return"); c.execute("DELETE FROM tt_return_send"); c.execute("DELETE FROM tt_return_note"); c.execute("DELETE FROM tt_return_all"); c.commit(); c.close()
 
 
 def who(client, A, role="admin", name="Dana Sample"):

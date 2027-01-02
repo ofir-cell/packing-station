@@ -15837,6 +15837,7 @@ load();
 
 
 from templates_returns_way import WAY_CSS, WAY_VIEW, WAY_JS
+from templates_returns_why import WHY_CSS, WHY_VIEW, WHY_JS
 RETURNS_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Returns</title>
 __NAVBAR_CSS__
@@ -15891,7 +15892,7 @@ tr.row{cursor:pointer}tr.row:hover td{background:#faf8ff}tr.urgent td{background
 __NAVBAR__
 <div class="wrap">
   <h1>↩︎ Returns</h1>
-  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button></div>
+  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button><button class="tab__WHY__" id="tabWhy">📊 Why</button></div>
 
   <!-- RECEIVE -->
   <div id="vRec">
@@ -15925,9 +15926,9 @@ function fmtTags(v){ // ai_tags may arrive as a JSON-string array, a real array,
   if(!Array.isArray(arr))arr=[arr];
   return arr.map(function(x){x=String(x).trim();return x?('<span style="display:inline-block;font-size:11px;font-weight:800;background:#ede9fe;color:#6d28d9;border-radius:20px;padding:2px 9px;margin:2px">'+esc(x)+'</span>'):''}).join('');
 }
-function show(v){['vRec','vWay','vQ','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
-function tab(id,v,then){document.getElementById(id).onclick=function(){['tabRec','tabWay','tabQ'].forEach(function(t){document.getElementById(t).classList.toggle('on',t===id)});show(v);if(then)then();};}
-tab('tabRec','vRec'); tab('tabWay','vWay',function(){loadWay();}); tab('tabQ','vQ',function(){loadQueue();});
+function show(v){['vRec','vWay','vQ','vWhy','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
+function tab(id,v,then){document.getElementById(id).onclick=function(){['tabRec','tabWay','tabQ','tabWhy'].forEach(function(t){document.getElementById(t).classList.toggle('on',t===id)});show(v);if(then)then();};}
+tab('tabRec','vRec'); tab('tabWay','vWay',function(){loadWay();}); tab('tabQ','vQ',function(){loadQueue();}); tab('tabWhy','vWhy',function(){loadWhy();});
 
 // ---- RECEIVE ----
 var CUR=null, CUR_TYPE='customer_return';
@@ -16064,7 +16065,7 @@ function openCase(id){
 /*WAY_JS*/
 document.getElementById('recTrk').focus();
 </script>
-</body></html>'''.replace('/*WAY_CSS*/',WAY_CSS).replace('<!--WAY_VIEW-->',WAY_VIEW).replace('/*WAY_JS*/',WAY_JS)
+</body></html>'''.replace('/*WAY_CSS*/',WAY_CSS+WHY_CSS).replace('<!--WAY_VIEW-->',WAY_VIEW+WHY_VIEW).replace('/*WAY_JS*/',WAY_JS+WHY_JS)
 
 
 # ── CS Hub (cycle-66d) — Inbox + Ticket page + Dashboard in one screen ─────────
