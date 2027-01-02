@@ -42,11 +42,15 @@ with sync_playwright() as pw:
     cid = A.sdb(org).execute("SELECT MAX(id) FROM return_cases").fetchone()[0]
     c = A.sdb(org); c.execute("INSERT INTO return_photos(case_id,photo_key,label,uploaded_by) VALUES(?,'s.png','damage','Dana')", (cid,)); c.execute("UPDATE return_cases SET status='in_review' WHERE id=?", (cid,)); c.execute("UPDATE return_items SET qty_received=1,condition='Damaged' WHERE case_id=?", (cid,)); c.commit(); c.close()
     d = A.org_path(org, "returns"); os.makedirs(d, exist_ok=True); open(os.path.join(d, "s.png"), "wb").write(art(0))
-    p.click("#tabWay"); p.wait_for_selector("[data-open]"); p.click("[data-open]"); p.wait_for_selector("#ttYes"); assert p.is_disabled("#ttYes") and p.is_disabled("#ttNo"); p.screenshot(path="shots/3-case-off.png", full_page=True)
-    T.switch(A, send=1); p.click("#tabWay"); p.wait_for_selector("[data-open]"); p.click("[data-open]"); p.wait_for_selector("#ttYes:not([disabled])")
-    p.click("#ttPh"); p.wait_for_selector("#ttPhBox img"); p.click("#ttNo"); p.wait_for_selector("#rjWhy option:nth-child(2)", state="attached"); p.select_option("#rjWhy", index=1); snap(p, "4-reject"); p.click("#ttBack")
-    p.click("#ttYes"); snap(p, "5-approve"); assert not fake.answers(); p.click("#ttGo"); p.wait_for_selector(".veil", state="detached"); p.wait_for_timeout(900); assert len(fake.answers()) == 1; p.screenshot(path="shots/6-answered.png", full_page=True)
+    p.click("#tabWay"); p.wait_for_selector("[data-open]"); p.click("[data-open]"); p.wait_for_selector("#vDet .ttYes"); assert p.is_disabled("#vDet .ttYes") and p.is_disabled("#vDet .ttNo"); p.screenshot(path="shots/3-case-off.png", full_page=True)
+    T.switch(A, send=1); p.click("#tabWay"); p.wait_for_selector("[data-open]"); p.click("[data-open]"); p.wait_for_selector("#vDet .ttYes:not([disabled])")
+    p.click("#vDet .ttPh"); p.wait_for_selector("#vDet .ttPhBox img"); p.click("#vDet .ttNo"); p.wait_for_selector("#rjWhy option:nth-child(2)", state="attached"); p.select_option("#rjWhy", index=1); snap(p, "4-reject"); p.click("#ttBack")
+    p.click("#vDet .ttYes"); snap(p, "5-approve"); assert not fake.answers(); p.click("#ttGo"); p.wait_for_selector(".veil", state="detached"); p.wait_for_timeout(900); assert len(fake.answers()) == 1; p.screenshot(path="shots/6-answered.png", full_page=True)
     p.click("#tabQ"); snap(p, "7-queue")
     T.switch(A, send=0); p = page("worker", 393, 852); p.goto(B + "/admin/returns"); p.click("#tabWay"); p.wait_for_selector("#wRows .nm"); snap(p, "8-phone-floor"); assert "$" not in p.inner_text("#vWay"); print("overflow", p.evaluate("document.documentElement.scrollWidth-innerWidth"))
     p.locator("[data-here]").first.click(); p.wait_for_selector(".block.tt"); snap(p, "9-phone-receive")
+import base64, glob
+for f in sorted(glob.glob("shots/*.png")):
+    b = io.BytesIO(); Image.open(f).convert("RGB").save(b, "JPEG", quality=88); t = base64.b64encode(b.getvalue()).decode()
+    for i in range(0, len(t), 4000): print("IMG", os.path.basename(f)[:-4], t[i:i+4000])
 print("ERRS", errs); sys.exit(1 if errs else 0)
