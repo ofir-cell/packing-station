@@ -906,9 +906,12 @@ var REC_WANT='__STATION_REC__', NOMP4_KEY='packNoMp4';
 var MP4_TYPES=['video/mp4;codecs=avc1.42E01F','video/mp4;codecs=avc1.4D401F','video/mp4;codecs=avc1.64001F'];
 var WEBM_TYPES=['video/webm;codecs=vp8','video/webm;codecs=vp9','video/webm','video/mp4'];
 function firstType(c){for(var i=0;i<c.length;i++){try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}return '';}
-function mp4Blocked(){try{return Date.now()-(+localStorage.getItem(NOMP4_KEY)||0)<86400000}catch(e){return window._noMp4===true}}
-function blockMp4(why){window._noMp4=true;try{localStorage.setItem(NOMP4_KEY,String(Date.now()))}catch(e){}
+function mp4Blocked(){try{return Date.now()-(+localStorage.getItem(NOMP4_KEY)||0)<86400000}catch(e){return !!window._noMp4}}
+function blockMp4(why){window._noMp4=why;try{localStorage.setItem(NOMP4_KEY,String(Date.now()));localStorage.setItem(NOMP4_KEY+'Why',why)}catch(e){}
   try{console.warn('[rec] MP4 failed on this station, using WebM for 24h: '+why)}catch(e){}}
+// Why this station is not on MP4 (sent with the video, so the server log shows it). '' = it is.
+function recWhy(){if(REC_WANT!=='mp4')return 'switched off';if(!firstType(MP4_TYPES))return 'no H.264 in this browser';
+  if(!mp4Blocked())return '';var w=window._noMp4;try{w=w||localStorage.getItem(NOMP4_KEY+'Why')}catch(e){}return 'failed: '+(w||'unknown')}
 function recMode(){return (REC_WANT==='mp4'&&!mp4Blocked()&&firstType(MP4_TYPES))?'mp4':'webm'}
 function camConstraints(id){var v={width:{ideal:1280,max:1280},height:{ideal:720,max:720},frameRate:{ideal:15,max:24}};
   if(id)v.deviceId={exact:id}; return {video:v,audio:false};}
@@ -1261,7 +1264,7 @@ var vt=((mr&&mr.mimeType)||'video/webm').split(';')[0],vx=vt==='video/mp4'?'.mp4
 // "upload failed" so the box is filmed again, and it will be filmed in WebM.
 var noVideo=vx==='.mp4'&&vb.size<1024&&dur>=3;if(noVideo)blockMp4('empty recording');
 var moved=function(){return ct!==my&&st==='c'};   // the next box is already recording: don't touch its screen
-return capPhoto().then(function(pb){if(noVideo)return {json:function(){return {ok:false}}};var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('video',vb,my+vx);if(pb)fd.append('photo',pb,my+'.jpg');
+return capPhoto().then(function(pb){if(noVideo)return {json:function(){return {ok:false}}};var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('rec',recWhy());fd.append('video',vb,my+vx);if(pb)fd.append('photo',pb,my+'.jpg');
 return fetch('/api/upload',{method:'POST',body:fd})}).then(function(r){return r.json()}).then(function(d){
 if(d.ok&&d.held){showHoldFlash(d.held,my)}
 if(d.ok&&moved()){showToday(d.today);return}

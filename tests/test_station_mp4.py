@@ -67,6 +67,30 @@ def mp4_info(b):
     return out
 
 
+def test_log_line_says_what_was_filmed(appmod, client, capsys):
+    A = appmod
+    with A.update_json(A.USERS_FILE) as users:
+        users["mp4log"] = {"password": "x", "role": "worker", "name": "W", "org": A.DEFAULT_ORG}
+    with client.session_transaction() as s:
+        s.clear(); s.update(user="mp4log", name="W", role="worker", roles=["worker"], org=A.DEFAULT_ORG)
+    client.set_cookie("csrf_token", "tok")
+    import io
+    trk = "REC" + uuid.uuid4().hex[:10].upper()
+    r = client.post("/api/upload", headers={"X-CSRF-Token": "tok", "User-Agent": "Mozilla/5.0 (X11; CrOS x86_64) Chrome/143.0"},
+                    content_type="multipart/form-data",
+                    data={"tracking": trk, "station": "S4", "duration": "12", "rec": "failed: EncodingError\n[rec] fake",
+                          "video": (io.BytesIO(b"\x1a\x45\xdf\xa3" + b"0" * 2048), "v.webm")})
+    assert r.get_json()["ok"]
+    line = [l for l in capsys.readouterr().out.splitlines() if l.startswith("[rec]")]
+    assert len(line) == 1 and "station=S4 format=webm" in line[0] and "ChromeOS/143" in line[0]
+    assert "why=failed: EncodingError" in line[0] and trk not in line[0]
+
+
+@pytest.mark.parametrize("junk", [b"", b"\0" * 40, b"\xff" * 64, b"\0\0\0\x10moov" + b"\0" * 8, b"\0\0\0\x40moov\0\0\0\x01stsd"])
+def test_broken_mp4_never_breaks_the_reader(appmod, junk):
+    assert len(appmod._mp4_stats(junk)) == 3
+
+
 # ── the station page in Chrome ────────────────────────────────────────────────
 # Runs before the page's own script: optional sabotage of the MP4 recorder.
 SABOTAGE = {
@@ -181,6 +205,7 @@ class Station:
         vd = self.A.video_dir(self.A.DEFAULT_ORG)
         res["paths"] = [os.path.join(vd, f) for f in res["files"]]
         res["data"] = open(res["paths"][-1], "rb").read() if res["files"] else b""
+        res["server_stats"] = self.A._mp4_stats(res["data"])
         return res
 
 
@@ -216,6 +241,7 @@ def test_station_films_h264_mp4_at_720p(runs):
     assert len(r["files"]) == 1 and r["files"][0].endswith(".mp4") and r["data"][4:8] == b"ftyp"
     i = mp4_info(r["data"])
     assert (i["codec"], i["width"], i["height"]) == ("avc1", 1280, 720)
+    assert r["server_stats"] == (1280, 720, i["frames"])         # what the log line reports
     assert i["frames"] >= 20                                     # ~15 a second for 3.3 s, with room for a busy runner
     assert r["media"] == [200, "video/mp4", len(r["data"])]
     assert r["play"].get("ended_at", 0) > 2 and r["play"]["w"] == 1280, r["play"]      # plays to the end

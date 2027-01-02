@@ -5722,6 +5722,42 @@ def _is_mp4(data):
     """ISO-BMFF (MP4 / QuickTime MOV) files carry an 'ftyp' box at offset 4."""
     return bool(data) and len(data)>=12 and data[4:8]==b"ftyp"
 
+def _mp4_stats(data):
+    """(width, height, frames) of an MP4's video, read from its index only. Zeros when unknown."""
+    w=h=frames=0
+    def walk(a,z):
+        nonlocal w,h,frames
+        while a+8<=z:
+            n=int.from_bytes(data[a:a+4],"big"); t=data[a+4:a+8]; p=a+8
+            if n==1: n=int.from_bytes(data[a+8:a+16],"big"); p=a+16
+            elif n==0: n=z-a
+            if n<p-a: return
+            e=min(a+n,z)
+            if t in (b"moov",b"trak",b"mdia",b"minf",b"stbl",b"moof",b"traf"): walk(p,e)
+            elif t==b"stsd" and data[p+12:p+16] in (b"avc1",b"avc3",b"hvc1",b"hev1"):
+                w=int.from_bytes(data[p+40:p+42],"big"); h=int.from_bytes(data[p+42:p+44],"big")
+            elif t==b"stsz": frames+=int.from_bytes(data[p+8:p+12],"big")
+            elif t==b"trun": frames+=int.from_bytes(data[p+4:p+8],"big")
+            a+=n
+    walk(0,len(data))
+    return w,h,frames
+
+def _log_recording(sta, data, mp4, dur):
+    """One line per saved packing video, to see which stations film what. No order details."""
+    try:
+        ua=request.headers.get("User-Agent","") or ""
+        m=re.search(r"(Chrome|CriOS|Firefox|Version)/(\d+)",ua)
+        os_=next((n for k,n in (("CrOS","ChromeOS"),("iPhone","iPhone"),("iPad","iPad"),("Android","Android"),
+                               ("Windows","Windows"),("Mac OS","Mac")) if k in ua),"other")
+        why=re.sub(r"[^A-Za-z0-9 .:_-]","",request.form.get("rec","") or "")[:60]
+        w,h,fr=_mp4_stats(data) if mp4 else (0,0,0)
+        print("[rec] station=%s format=%s kb=%d sec=%s%s browser=%s/%s%s" % (
+            sta, "mp4" if mp4 else "webm", len(data)//1024, dur,
+            " size=%dx%d frames=%d fps=%.1f"%(w,h,fr,fr/dur if dur else 0) if mp4 else "",
+            os_, m.group(2) if m else "?", " why=%s"%why if why else ""), flush=True)
+    except Exception as e:
+        print("recording log line failed:",e,flush=True)
+
 def _clean_webm(data):
     """Return (cleaned_bytes, stripped_count). Strips any junk before EBML magic."""
     i = data.find(EBML_MAGIC)
@@ -5819,6 +5855,7 @@ def api_upload():
             vn=fn+vext;vp=os.path.join(video_dir(),vn)
             if os.path.exists(vp):vn=fn+"_"+now.strftime('%H%M%S')+vext;vp=os.path.join(video_dir(),vn)
             with open(vp,"wb") as out: out.write(vdata)
+        _log_recording(sta,vdata,is_mp4,dur)
     pf=request.files.get("photo");pn=None
     if pf:
         if r2:
