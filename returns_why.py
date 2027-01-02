@@ -58,12 +58,15 @@ def _products(c, labels, kit_mark):
     return of
 
 
+def _pct(n, of): return round(100.0 * n / of, 1 if n * 100 >= of else 2) if of else None
+
+
 def _share(groups, base, why, names=None, least=MIN):
     """[{name, n, of, rate, why, why_n}]: the highest share first, and those with too few to judge after them."""
     out = []
     for k, n in groups.items():
         of = base.get(k, 0); top = why[k].most_common(1)[0]
-        out.append({"key": k, "name": (names or {}).get(k) or k, "n": n, "of": of, "rate": round(100.0 * n / of, 1) if of else None, "few": of < least, "why": top[0], "why_n": top[1]})
+        out.append({"key": k, "name": (names or {}).get(k) or k, "n": n, "of": of, "rate": _pct(n, of), "few": of < least, "why": top[0], "why_n": top[1]})
     return sorted(out, key=lambda r: (r["few"], -(r["rate"] or 0) if not r["few"] else -r["n"], -r["n"], str(r["name"])))
 
 
@@ -114,7 +117,7 @@ def report(c, since, until, kit_mark, reason="", people=False):
     for i in range(0, len(skus), 400):
         part = skus[i:i + 400]
         for p in c.execute("SELECT sku,name,variant_name FROM products WHERE sku IN (%s)" % ",".join("?" * len(part)), part): names[p["sku"]] = " ".join(x for x in (p["name"], p["variant_name"]) if x)
-    out.update(packed=len(boxes), came=len(came), rate=round(100.0 * len(came) / len(boxes), 1) if boxes else None, unmatched=lost,
+    out.update(packed=len(boxes), came=len(came), rate=_pct(len(came), len(boxes)), unmatched=lost,
                products=_share(units, sold, why["product"], names), lives=_share(*n_of("label"), why["label"], {"": "Live not known"}))
     if people: out.update(pickers=_share(*n_of("picker"), why["picker"], {"": "Nobody is written down"}), packers=_share(*n_of("packer"), why["packer"], {"": "Nobody is written down"}))
     return out

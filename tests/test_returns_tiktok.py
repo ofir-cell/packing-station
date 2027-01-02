@@ -468,7 +468,7 @@ def test_an_answered_return_goes_to_the_archive_and_can_come_back(appmod, client
     assert set(ids()) == {rid, other} and ids("archive") == []
     assert press(client, h, cid)["ok"]
     assert ids() == [other] and ids("archive") == [rid] and one(client, rid)["archived"]
-    assert ids("archive", "serum") == [rid] and ids("archive", tt.returns[rid]["return_tracking_number"][-8:]) == [rid] and ids("archive", "100%") == [] and ids("archive", "nothing_like_it") == []
+    assert ids("archive", "serum") == [rid] and ids("archive", tt.returns[rid]["return_tracking_number"][-8:]) == [rid] and ids("archive", "se%rm") == [] and ids("archive", "nothing_like_it") == []
     assert client.get("/api/returns/on-the-way").get_json()["counts"]["archive"] == 1
     calls = len(tt.calls); move = lambda r, on: client.post("/api/returns/tiktok/%s/archive" % r, json={"on": on}, headers=h)
     assert move(rid, False).get_json()["ok"] and set(ids()) == {rid, other} and ids("archive") == []
