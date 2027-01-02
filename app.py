@@ -25279,6 +25279,17 @@ def _ret_tt(c, cid, full=False):
         d.update(may_answer=_ret_answers(),send_on=bool(st["send_"]),read_on=bool(st["read_"]),paused=_tt_is_paused(org),photos_ok=_tt_ret_photos_ok(org,r["shop_id"]),items=r["items"])
     return d
 
+def _line_products(c, ln, label):
+    """What one line of a box really was: [(product sku, units in each)]. The product that left the shelf for it,
+    or else the match of its sticker in that live. [] when nobody matched it."""
+    if ln["dq"]:
+        out=[(ln["depleted_sku"],1)] if ln["depleted_sku"] and ln["depleted_sku"]!=_KIT else []
+        return out+[(k,max(1,n//max(1,ln["q"]))) for k,n in _line_kit_taken(c,ln["id"]).items() if n]
+    st=(ln["sku"] or "").strip()
+    kit=[(k["sku"],k["qty"] or 1) for k in _sticker_kit(c,label,st,_part_num(ln["product_name"] or ""))]
+    p=_resolve_item_product(*_ship_bindings(c,label,[st]),st,ln["product_name"]) or ""
+    return ([(p,1)] if p and not p.startswith("NOBC-") and p not in [k for k,_ in kit] else [])+kit
+
 def _ret_products(c, case, it):
     """What a returned item really is: ([(product sku, units each)], ""), or ([], why not). The product that left the
     shelf for this line, then the match of its sticker. A sticker number is never taken for a product."""
@@ -25291,15 +25302,9 @@ def _ret_products(c, case, it):
         rows=[r for r in rows if RT._same(r["product_name"],it["product_name"])] or rows
         rows.sort(key=lambda r:(r["order_id"]!=case["order_id"],r["x"],-r["dq"],r["id"]))
         if rows:
-            ln=rows[0]
-            if ln["x"] and not ln["dq"]: return [],"back"              # the cancellation already put it back
-            if ln["dq"]:
-                out=[(ln["depleted_sku"],1)] if ln["depleted_sku"] and ln["depleted_sku"]!=_KIT else []
-                return out+[(k,max(1,n//max(1,ln["q"]))) for k,n in _line_kit_taken(c,ln["id"]).items() if n],""
-            box=c.execute("SELECT import_label FROM shipments WHERE shipment_id=?",(sid,)).fetchone(); label=(box["import_label"] if box else "") or ""
-            kit=[(k["sku"],k["qty"] or 1) for k in _sticker_kit(c,label,st,_part_num(ln["product_name"] or ""))]
-            p=_resolve_item_product(*_ship_bindings(c,label,[st]),st,ln["product_name"]) or ""
-            out=([(p,1)] if p and not p.startswith("NOBC-") and p not in [k for k,_ in kit] else [])+kit
+            if rows[0]["x"] and not rows[0]["dq"]: return [],"back"              # the cancellation already put it back
+            box=c.execute("SELECT import_label FROM shipments WHERE shipment_id=?",(sid,)).fetchone()
+            out=_line_products(c,dict(rows[0],sku=st),(box["import_label"] if box else "") or "")
             if out: return out,""
     if st and not (st.isdigit() and len(st)<=5) and c.execute("SELECT 1 FROM products WHERE sku=?",(st,)).fetchone(): return [(st,1)],""
     return [],"unknown"
@@ -25660,6 +25665,102 @@ def api_returns_on_the_way():
     finally: c.close()
     return jsonify({"ok":True,"read_on":bool(st["read_"]),"send_on":bool(st["send_"]),"busy":bool(st["asked"]),"at":st["at"],"error":st["error"] or "","paused":_tt_is_paused(org),
                     "admin":"admin" in session_roles(),"money":_ret_sees_money(),"late_days":RT.LATE_DAYS,**out})
+
+def _media_there(kind, fn):
+    """False only when the file is surely gone: recordings are deleted after about a month, their log line can stay."""
+    org=current_org() or DEFAULT_ORG; fn=secure_filename(fn)
+    if not r2: return os.path.exists(os.path.join(video_dir() if kind=="videos" else photo_dir(),fn))
+    for key in ["%s/%s/%s"%(org,kind,fn)]+(["%s/%s"%(kind,fn)] if org==DEFAULT_ORG else []):
+        try: r2.head_object(Bucket=R2_BUCKET,Key=key); return True
+        except Exception as e:
+            if str((getattr(e,"response",None) or {}).get("Error",{}).get("Code")) not in ("404","NoSuchKey","NotFound"): return True
+    return False
+
+def _ret_videos(trk):
+    """The packing recordings of a box, newest first."""
+    want=RT.key(trk)[-22:]; out=[]
+    if not want or not os.path.exists(log_file()): return out
+    with open(log_file()) as f:
+        for r in csv.DictReader(f):
+            vf=(r.get("video_file") or "").strip()
+            if vf and vf!="None" and RT.key(r.get("tracking_number"))[-22:]==want: out.append({"file":vf,"date":r.get("date") or "","time":r.get("time") or "","seconds":r.get("duration_seconds") or "","worker":r.get("worker") or "","station":r.get("station") or ""})
+    return out[::-1][:5]
+
+_PICK_HOW={"item_scanned":"scan","item_photo":"photo","item_skipped_nobarcode":"skip","item_picked":"tick"}
+
+def _ret_box(c, tt):
+    """The box we sent: every product in it, how it was picked, and who picked and packed it. None when the order is not here."""
+    _kit_ensure(c); skus={i["sku"] for i in tt["items"]}
+    boxes=[dict(r) for r in c.execute("""SELECT s.shipment_id,s.import_label,s.tracking_code,s.status,s.picked_by,s.picked_at,s.pick_started_by,s.packed_by,s.packed_at,
+                                                SUM(TRIM(COALESCE(i.sku,'')) IN (%s)) hit FROM shipments s JOIN shipment_items i ON i.shipment_id=s.shipment_id
+                                         WHERE i.order_id=? GROUP BY s.shipment_id ORDER BY hit DESC, s.imported_at DESC"""%(",".join("?"*len(skus)) or "NULL"),(*skus,tt["order_id"])).fetchall()] if tt["order_id"] else []
+    if not boxes: return None
+    b=boxes[0]; trk=(b["tracking_code"] or "").strip()
+    labels={b["shipment_id"]:b["import_label"] or ""}
+    if trk:                                                     # one parcel can hold several orders of the same buyer
+        labels.update({r["shipment_id"]:r["import_label"] or "" for r in c.execute("SELECT shipment_id,import_label FROM shipments WHERE tracking_code=? AND COALESCE(status,'')<>'cancelled'",(trk,)).fetchall()})
+    qm=",".join("?"*len(labels)); how={}; seen={}
+    for e in c.execute("SELECT shipment_id,actor,action,detail,at FROM order_events WHERE shipment_id IN (%s) ORDER BY id"%qm,list(labels)).fetchall():
+        m=re.match(r"#(\S+)",e["detail"] or "")
+        if m and e["action"] in _PICK_HOW: how[(e["shipment_id"],m.group(1))]={"how":_PICK_HOW[e["action"]],"who":e["actor"],"at":e["at"]}
+    left={}
+    for i in tt["items"]: k=(i["sku"]," ".join(i["name"].split()).lower()); left[k]=left.get(k,0)+1
+    items=[]
+    for r in c.execute("""SELECT id,shipment_id,order_id,sku,product_name,COALESCE(quantity,1) q,COALESCE(cancelled,0) x,COALESCE(picked,0) picked,picked_at,COALESCE(depleted_qty,0) dq,depleted_sku
+                          FROM shipment_items WHERE shipment_id IN (%s) ORDER BY id"""%qm,list(labels)).fetchall():
+        ln=dict(r); st=(ln["sku"] or "").strip(); label=labels[ln["shipment_id"]]; part=int(_part_num(ln["product_name"] or "") or 0); prods=[]; photo=""
+        for sku,n in _line_products(c,ln,label):
+            if sku not in seen: seen[sku]=c.execute("SELECT name,variant_name,image_key,image_url FROM products WHERE sku=?",(sku,)).fetchone()
+            p=seen[sku]; prods.append({"sku":sku,"qty":n,"name":" ".join(x for x in ((p["name"],p["variant_name"]) if p else ()) if x)})
+            if p and not photo: photo=("/product-image/"+_urlparse.quote(sku,safe="")) if p["image_key"] else (p["image_url"] or "")
+        shot=c.execute("SELECT 1 FROM show_product_map WHERE import_label=? AND sticker_sku=? AND part=? AND COALESCE(photo_url,'')<>''",(label,st,part)).fetchone()
+        if shot: photo=_sticker_photo_viewurl(label,st,part)
+        k=(st," ".join((ln["product_name"] or "").split()).lower()); mine=ln["order_id"]==tt["order_id"]; back=min(ln["q"],left.get(k,0)) if mine else 0
+        if back: left[k]-=back
+        items.append({"sticker":st,"name":ln["product_name"] or "","qty":ln["q"],"cancelled":bool(ln["x"]),"picked":bool(ln["picked"]),"picked_at":ln["picked_at"],"how":how.get((ln["shipment_id"],st)),
+                      "products":prods,"photo":photo if photo.startswith(("/","https://")) else "","back":back,"other_order":not mine})
+    items.sort(key=lambda i:(not i["back"],i["other_order"],_sticker_order(i["sticker"])))
+    return {"live":b["import_label"] or "","tracking":trk,"status":b["status"],"picked_by":b["picked_by"] or "","pick_started_by":b["pick_started_by"] or "","picked_at":b["picked_at"],
+            "packed_by":b["packed_by"] or "","packed_at":b["packed_at"],"items":items,"not_in_box":sum(left.values()),"orders":len(labels)}
+
+@app.route("/api/returns/tiktok/<rid>")
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_tiktok_one(rid):
+    """One return in its window: what TikTok says, the box we sent, its recording, and the notes."""
+    now=int(time.time()); roles=set(session_roles()); may_video=bool({"admin","manager","cs","superadmin"}&roles); c=sdb()
+    try:
+        tt=RT.get(c,rid)
+        if not tt: return jsonify({"ok":False,"error":"Not found"}),404
+        a=RT.answer_of(c,rid); arch=RT.is_archived(c,rid,now); box=_ret_box(c,tt); notes=RT.notes(c,rid)
+        if tt["case_id"]: notes+=[{"at":r["at"],"who":r["actor"],"note":r["new_value"]} for r in c.execute("SELECT CAST(strftime('%s',at) AS INTEGER) at,actor,new_value FROM return_log WHERE case_id=? AND action='note' ORDER BY id DESC",(tt["case_id"],)).fetchall()]
+    finally: c.close()
+    videos=_ret_videos(box["tracking"]) if box else []
+    for v in videos: v["url"]="/media/video/"+v["file"] if may_video and _media_there("videos",v["file"]) else ""; v["gone"]=may_video and not v["url"]; del v["file"]
+    return jsonify({"ok":True,"ret":{**RT._shown(tt,RT.group(tt,now) or "done",False,_ret_sees_money()),"status":tt["status"],"created":tt["created"]},"answer":{k:a[k] for k in ("decision","who","at","state")} if a else None,
+                    "archived":arch,"shelf_who":tt["shelf_who"],"shelf_at":tt["shelf_at"],"may_archive":may_video,"may_video":may_video,"box":box,"videos":videos,"notes":sorted(notes,key=lambda n:-(n["at"] or 0))})
+
+@app.route("/api/returns/tiktok/<rid>/note", methods=["POST"])
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_tiktok_note(rid):
+    note=str((request.get_json() or {}).get("note") or "").strip()[:2000]; c=sdb()
+    try:
+        if not note: return jsonify({"ok":False,"error":"Write something first"})
+        if not RT.get(c,rid): return jsonify({"ok":False,"error":"Not found"}),404
+        c.execute("INSERT INTO tt_return_note(return_id,at,who,note) VALUES(?,?,?,?)",(rid,int(time.time()),(session.get("name") or session.get("user") or "")[:60],note)); c.commit()
+        return jsonify({"ok":True})
+    finally: c.close()
+
+@app.route("/api/returns/tiktok/<rid>/archive", methods=["POST"])
+@req_role("admin","cs","manager")
+def api_returns_tiktok_archive(rid):
+    """Put a return in the archive, or bring it back. It changes our list only: TikTok hears nothing."""
+    on=(request.get_json() or {}).get("on"); c=sdb()
+    try:
+        if not isinstance(on,bool): return jsonify({"ok":False,"error":"Nothing to do"}),400
+        if not RT.get(c,rid): return jsonify({"ok":False,"error":"Not found"}),404
+        RT.shelve(c,rid,on,(session.get("name") or session.get("user") or "")[:60],int(time.time())); c.commit()
+    finally: c.close()
+    alog("tiktok.return.archive" if on else "tiktok.return.unarchive","return "+rid); return jsonify({"ok":True})
 
 @app.route("/api/returns/tiktok-switch", methods=["POST"])
 @_admin_role_only
