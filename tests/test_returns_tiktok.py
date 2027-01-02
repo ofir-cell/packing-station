@@ -72,7 +72,7 @@ def tt(appmod, monkeypatch):
 
 def wipe(A):
     A._tt_ret_ctl(A.DEFAULT_ORG); p = A.pdb(); p.execute("DELETE FROM tiktok_returns_ctl"); p.commit(); p.close()
-    c = A.sdb(A.DEFAULT_ORG); c.execute("DELETE FROM tt_return"); c.execute("DELETE FROM tt_return_send"); c.commit(); c.close()
+    c = A.sdb(A.DEFAULT_ORG); c.execute("DELETE FROM tt_return"); c.execute("DELETE FROM tt_return_send"); c.execute("DELETE FROM tt_return_note"); c.commit(); c.close()
 
 
 def who(client, A, role="admin", name="Dana Sample"):
@@ -148,10 +148,11 @@ def test_the_list_its_groups_and_paging(appmod, client, tt):
     now = int(time.time())
     tt.put(status="AWAITING_BUYER_SHIP"); tt.put(track=track(), update_time=now - 20 * 86400)
     tt.put(track=track(), seller_next_action_response=[{"action": RT.CHECK, "deadline": now + 3600}])
+    tt.put(track=track(), seller_next_action_response=[{"action": RT.CHECK, "deadline": now + 20 * 86400}])      # mailed, and weeks to answer: still on its way
     tt.put(status="RETURN_OR_REFUND_REQUEST_PENDING"); tt.put(return_type="REFUND"); tt.put(track=track())
     who(client, appmod); switch(appmod, read=1); appmod._tt_ret_all()
     d = client.get("/api/returns/on-the-way").get_json()
-    assert d["counts"] == {"answer": 0, "check": 1, "transit": 2, "label": 1, "refunded": 0, "late": 1, "all": 4}
+    assert d["counts"] == {"answer": 0, "check": 1, "transit": 3, "label": 1, "refunded": 0, "late": 1, "all": 5, "archive": 0}
     assert d["rows"][0]["group"] == "check" and d["rows"][-1]["group"] == "label" and d["rows"][0]["refund"] == 12.5
     assert len(client.get("/api/returns/on-the-way?filter=late").get_json()["rows"]) == 1
     assert tt.answers() == []                                   # reading sends nothing
@@ -399,6 +400,91 @@ def test_a_photo_is_signed_and_sent_as_a_file(appmod, monkeypatch):
     assert "sign=" in seen["url"] and b"\xff\xd8pic" in seen["body"] and b"DESCRIPTION_IMAGE" in seen["body"] and seen["t"] == 60
     monkeypatch.setattr(appmod, "STAGING_SAFE", True)
     with pytest.raises(appmod.TTError): appmod._tt_upload_image(appmod.DEFAULT_ORG, SHOP, b"x", "image/jpeg")
+
+
+# ── one return in its window, notes and the archive ──────────────────────────
+
+def one(client, rid): return client.get("/api/returns/tiktok/" + rid).get_json()
+
+
+def log_video(A, trk, fn, real=True):
+    import csv, os
+    path = A.log_file(A.DEFAULT_ORG); old = open(path).read() if os.path.exists(path) else ""; head = ",".join(A.LOG_FIELDS)
+    with open(path, "w", newline="") as f:                      # like the real file: the names of the columns come first
+        f.write(old if old.startswith(head) else head + "\r\n" + old)
+        csv.DictWriter(f, A.LOG_FIELDS).writerow({"tracking_number": trk, "station": "Station 2", "date": "2026-12-20", "time": "10:15:00", "duration_seconds": "41", "video_file": fn, "photo_file": "", "worker": "Pat Packer"})
+    if real: open(os.path.join(A.video_dir(A.DEFAULT_ORG), fn), "wb").write(b"sample")
+
+
+def packed(A, lines, label=None):
+    order, label = sold(A, lines, label); c = A.sdb(A.DEFAULT_ORG); sid = c.execute("SELECT shipment_id FROM shipment_items WHERE order_id=?", (order,)).fetchone()[0]
+    c.execute("UPDATE shipments SET picked_by='Kim Picker',picked_at='2026-12-20 14:00:00',packed_by='Pat Packer',packed_at='2026-12-20 15:15:00' WHERE shipment_id=?", (sid,))
+    for st, act in (("17", "item_scanned"), ("18", "item_photo"), ("19", "item_skipped_nobarcode"), ("20", "item_picked")):
+        c.execute("INSERT INTO order_events(shipment_id,actor,action,detail) VALUES(?,?,?,?)", (sid, "Kim Picker", act, "#%s sample" % st))
+    trk = c.execute("SELECT tracking_code FROM shipments WHERE shipment_id=?", (sid,)).fetchone()[0]; c.commit(); c.close(); return order, label, sid, trk
+
+
+def test_the_window_shows_the_box_the_people_and_the_video(appmod, client, tt):
+    A = appmod; h = who(client, A); sku = product(A, "SKU-" + uuid.uuid4().hex[:6])
+    order, _, sid, trk = packed(A, [("17", "Serum PART 1", 1, {"depleted_qty": 1, "depleted_sku": sku}), ("18", "Mask", 1), ("19", "Cream", 1), ("20", "Oil", 1), ("21", "Brush", 1), ("22", "Gone", 1, {"cancelled": 1})])
+    fn = "v" + uuid.uuid4().hex[:8] + ".webm"; log_video(A, trk, fn); rid = tt.put(order=order, track=track()); A._tt_ret_once(A.DEFAULT_ORG)
+    d = one(client, rid); b = d["box"]; by = {i["sticker"]: i for i in b["items"]}
+    assert (b["picked_by"], b["packed_by"], b["tracking"]) == ("Kim Picker", "Pat Packer", trk) and b["not_in_box"] == 0
+    assert b["items"][0]["sticker"] == "17" and by["17"]["back"] == 1 and by["17"]["products"] == [{"sku": sku, "qty": 1, "name": "Product " + sku}]
+    assert [by[k]["how"] and by[k]["how"]["how"] for k in ("17", "18", "19", "20", "21")] == ["scan", "photo", "skip", "tick", None]
+    assert by["22"]["cancelled"] and not any(by[k]["back"] for k in ("18", "19", "20", "21", "22")) and by["18"]["products"] == []
+    assert d["videos"][0]["url"] == "/media/video/" + fn and d["videos"][0]["worker"] == "Pat Packer" and not d["videos"][0]["gone"]
+    assert "sample_buyer" not in json.dumps(d) and "Sample Buyer" not in json.dumps(d)
+
+
+def test_what_is_missing_is_said(appmod, client, tt):
+    A = appmod; who(client, A); gone = tt.put(order="570000000000000001", track=track())
+    order, _, _, trk = packed(A, [("18", "Mask", 1)]); log_video(A, trk, "gone%s.webm" % uuid.uuid4().hex[:6], real=False); rid = tt.put(order=order, track=track()); A._tt_ret_once(A.DEFAULT_ORG); A._tt_ret_once(A.DEFAULT_ORG)
+    assert one(client, gone)["box"] is None and one(client, gone)["videos"] == []
+    d = one(client, rid); assert d["box"]["not_in_box"] == 1 and d["videos"][0]["url"] == "" and d["videos"][0]["gone"]
+    assert client.get("/api/returns/tiktok/nope").status_code == 404
+
+
+def test_the_floor_sees_the_box_without_video_and_money(appmod, client, tt):
+    A = appmod; order, _, _, trk = packed(A, [("17", "Serum PART 1", 1)]); fn = "v" + uuid.uuid4().hex[:8] + ".webm"; log_video(A, trk, fn); rid = tt.put(order=order, track=track()); A._tt_ret_once(A.DEFAULT_ORG)
+    h = who(client, A, "picker"); d = one(client, rid)
+    assert d["ok"] and d["ret"]["refund"] is None and not d["may_video"] and d["videos"][0]["url"] == "" and fn not in json.dumps(d)
+    assert client.post("/api/returns/tiktok/%s/archive" % rid, json={"on": True}, headers=h).status_code == 403
+
+
+def test_a_note_says_who_and_when(appmod, client, tt):
+    A = appmod; rid = tt.put(track=track()); A._tt_ret_once(A.DEFAULT_ORG); h = who(client, A, "worker", "Lee Floor"); url = "/api/returns/tiktok/%s/note" % rid
+    assert not client.post(url, json={"note": "  "}, headers=h).get_json()["ok"]
+    assert client.post(url, json={"note": "Box is <b>open</b>"}, headers=h).get_json()["ok"]
+    n = one(client, rid)["notes"]; assert n[0]["who"] == "Lee Floor" and n[0]["note"] == "Box is <b>open</b>" and abs(n[0]["at"] - time.time()) < 60
+    r = client.get("/api/returns/on-the-way").get_json()["rows"][0]; assert (r["notes"], r["note"]) == (1, "Box is <b>open</b>")
+    assert client.post("/api/returns/tiktok/nope/note", json={"note": "x"}, headers=h).status_code == 404
+
+
+def test_an_answered_return_goes_to_the_archive_and_can_come_back(appmod, client, tt):
+    A = appmod; h = who(client, A); switch(A, read=True, send=True); rid, cid = box(client, A, tt, h); other = tt.put(track=track()); A._tt_ret_once(A.DEFAULT_ORG); A._tt_ret_once(A.DEFAULT_ORG)
+    ids = lambda w="", q="": [r["return_id"] for r in client.get("/api/returns/on-the-way?filter=%s&q=%s" % (w, q)).get_json()["rows"]]
+    assert set(ids()) == {rid, other} and ids("archive") == []
+    assert press(client, h, cid)["ok"]
+    assert ids() == [other] and ids("archive") == [rid] and one(client, rid)["archived"]
+    assert ids("archive", "serum") == [rid] and ids("archive", tt.returns[rid]["return_tracking_number"][-8:]) == [rid] and ids("archive", "100%") == [] and ids("archive", "nothing_like_it") == []
+    assert client.get("/api/returns/on-the-way").get_json()["counts"]["archive"] == 1
+    calls = len(tt.calls); move = lambda r, on: client.post("/api/returns/tiktok/%s/archive" % r, json={"on": on}, headers=h)
+    assert move(rid, False).get_json()["ok"] and set(ids()) == {rid, other} and ids("archive") == []
+    assert move(other, True).get_json()["ok"] and ids() == [rid] and ids("archive") == [other] and one(client, other)["shelf_who"] == "Dana Sample"
+    assert move(other, "yes").status_code == 400 and len(tt.calls) == calls
+    A._tt_ret_once(A.DEFAULT_ORG); assert ids("archive") == [other], "a new look at TikTok keeps what a person decided"
+
+
+def test_rejected_and_cancelled_ones_are_archived_and_a_refund_without_a_box_is_not(appmod, client, tt):
+    A = appmod; h = who(client, A); a = tt.put(track=track()); b = tt.put(track=track()); A._tt_ret_once(A.DEFAULT_ORG)
+    tt.returns[a].update(return_status=RT.REJECTED, update_time=int(time.time())); tt.returns[b].update(return_status=RT.REFUNDED[0], update_time=int(time.time())); A._tt_ret_once(A.DEFAULT_ORG)
+    d = client.get("/api/returns/on-the-way").get_json(); assert [(r["return_id"], r["group"]) for r in d["rows"]] == [(b, "refunded")] and d["counts"]["archive"] == 1
+
+
+def test_another_company_has_no_window(appmod, tt):
+    rid = tt.put(track=track()); appmod._tt_ret_once(appmod.DEFAULT_ORG); other = "orgr" + uuid.uuid4().hex[:6]; appmod.provision_org(other)
+    c = appmod.sdb(other); assert RT.get(c, rid) is None; c.close()
 
 
 def test_the_screen_has_the_tab(appmod, client):
