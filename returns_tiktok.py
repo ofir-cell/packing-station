@@ -31,12 +31,16 @@ def ensure(c):
     for col in ("tracking_key", "order_id", "case_id"): c.execute("CREATE INDEX IF NOT EXISTS idx_tt_return_%s ON tt_return(%s)" % (col, col))
     c.execute("""CREATE TABLE IF NOT EXISTS tt_return_send(return_id TEXT PRIMARY KEY, case_id INTEGER, decision TEXT, body TEXT, amount REAL, who TEXT,
                  at INTEGER, tries INTEGER DEFAULT 0, state TEXT, answer TEXT)""")
-    have = {r[1] for r in c.execute("PRAGMA table_info(return_items)")}
-    for col, kind in (("product_sku", "TEXT"), ("restocked_qty", "INTEGER DEFAULT 0")):
-        if have and col not in have:
-            try: c.execute("ALTER TABLE return_items ADD COLUMN %s %s" % (col, kind))
-            except Exception as e:
-                if "duplicate" not in str(e).lower(): raise      # another worker added it just now
+    c.execute("CREATE TABLE IF NOT EXISTS tt_return_note(id INTEGER PRIMARY KEY AUTOINCREMENT, return_id TEXT, at INTEGER, who TEXT, note TEXT)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_tt_return_note ON tt_return_note(return_id)")
+    # shelf: NULL = by itself (see LIVE), 1 = a person archived it, 0 = a person brought it back
+    for table, cols in (("return_items", (("product_sku", "TEXT"), ("restocked_qty", "INTEGER DEFAULT 0"))), ("tt_return", (("shelf", "INTEGER"), ("shelf_who", "TEXT"), ("shelf_at", "INTEGER")))):
+        have = {r[1] for r in c.execute("PRAGMA table_info(%s)" % table)}
+        for col, kind in cols:
+            if have and col not in have:
+                try: c.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, kind))
+                except Exception as e:
+                    if "duplicate" not in str(e).lower(): raise  # another worker added it just now
 
 
 def key(code): return re.sub(r"[^0-9A-Z]", "", str(code or "").upper())
@@ -167,6 +171,22 @@ def attach(c, row, cid):
 
 # ── the screen ────────────────────────────────────────────────────────────────
 
+# On the list, and not in the archive: still open at TikTok and not answered by us, or refunded while the box was never
+# received here. A person's own choice goes first. s = our answer. Takes ON_WAY, REFUNDED and the oldest mailing day.
+LIVE = """(CASE WHEN r.shelf IS NOT NULL THEN r.shelf=0 WHEN COALESCE(s.state,'')='sent' THEN 0 WHEN r.status IN (?,?) THEN 1
+           ELSE r.status IN (?,?) AND r.case_id IS NULL AND COALESCE(r.mailed_at,0)>? END)"""
+FROM = "FROM tt_return r LEFT JOIN tt_return_send s ON s.return_id=r.return_id WHERE "
+
+
+def is_archived(c, rid, now): return not c.execute("SELECT 1 " + FROM + "r.return_id=? AND " + LIVE, (rid,) + ON_WAY + REFUNDED + (now - KEEP_DAYS * 86400,)).fetchone()
+
+
+def shelve(c, rid, on, who, now): c.execute("UPDATE tt_return SET shelf=?, shelf_who=?, shelf_at=? WHERE return_id=?", (1 if on else 0, who, now, rid))
+
+
+def notes(c, rid): return [dict(r) for r in c.execute("SELECT at,who,note FROM tt_return_note WHERE return_id=? ORDER BY id DESC", (rid,))]
+
+
 def group(r, now):
     if r["case_id"]: return "answer" if r["status"] == MAILED else ""
     if r["status"] in REFUNDED: return "refunded"
@@ -175,19 +195,33 @@ def group(r, now):
 
 def on_the_way(c, now, which="", q="", money=False, limit=300):
     """The list of the tab and how many are in each group. answer = received here, TikTok still waits for an answer."""
-    rows = [_row(r) for r in c.execute("SELECT * FROM tt_return WHERE status IN (?,?) OR (case_id IS NULL AND status IN (?,?) AND mailed_at>?)", ON_WAY + REFUNDED + (now - KEEP_DAYS * 86400,))]
-    counts = dict.fromkeys(GROUPS + ("late", "all"), 0); out = []; q = (q or "").strip().lower()
+    args = ON_WAY + REFUNDED + (now - KEEP_DAYS * 86400,); q = (q or "").strip().lower()
+    counts = dict.fromkeys(GROUPS + ("late", "all"), 0); counts["archive"] = c.execute("SELECT COUNT(*) " + FROM + "NOT " + LIVE, args).fetchone()[0]; out = []
+    if which == "archive":
+        like = "%" + q.replace("\\", "").replace("%", "").replace("_", "\\_") + "%"
+        found = FROM + "NOT " + LIVE + " AND LOWER(r.order_id||' '||COALESCE(r.tracking,'')||' '||r.return_id||' '||COALESCE(r.reason,'')||' '||COALESCE(r.items,'')) LIKE ? ESCAPE '\\'"
+        total = c.execute("SELECT COUNT(*) " + found, args + (like,)).fetchone()[0]
+        for r in c.execute("SELECT r.* " + found + " ORDER BY COALESCE(r.shelf_at,s.at,r.updated) DESC LIMIT ?", args + (like, limit)).fetchall(): out.append(_shown(_row(r), "done", False, money))
+    rows = [_row(r) for r in c.execute("SELECT r.* " + FROM + LIVE, args)]
     for r in rows:
-        g = group(r, now)
-        if not g: continue
+        g = group(r, now) or "done"                                # done = a closed one that a person brought back
         late = g in ("transit", "check") and (r["mailed_at"] or now) < now - LATE_DAYS * 86400
-        counts[g] += 1; counts["all"] += 1; counts["late"] += late
-        if which and which != "all" and not (which == g or (which == "late" and late)): continue
+        if g in counts: counts[g] += 1
+        counts["all"] += 1; counts["late"] += late
+        if which == "archive" or which and which != "all" and not (which == g or (which == "late" and late)): continue
         if q and q not in " ".join([r["order_id"], r["tracking"] or "", r["return_id"], r["reason"] or ""] + [i["name"] + " " + i["variant"] + " " + i["sku"] for i in r["items"]]).lower(): continue
-        out.append({"return_id": r["return_id"], "order_id": r["order_id"], "group": g, "late": late, "says": says(r["status"]), "reason": r["reason"], "tracking": r["tracking"], "carrier": r["carrier"],
-                    "mailed_at": r["mailed_at"], "deadline": r["deadline"] if r["status"] == MAILED else None, "items": r["items"], "case_id": r["case_id"], "refund": r["refund"] if money else None, "currency": r["currency"]})
-    out.sort(key=lambda x: (GROUPS.index(x["group"]) if x["group"] in ("label", "refunded") else 0, x["deadline"] or 1 << 40, x["mailed_at"] or 0, x["return_id"]))
+        out.append(_shown(r, g, late, money))
+    said = {r["return_id"]: (r["n"], r["note"]) for r in c.execute("SELECT return_id,COUNT(*) n,note,MAX(id) FROM tt_return_note GROUP BY return_id")}
+    for x in out: x["notes"], x["note"] = said.get(x["return_id"], (0, ""))
+    if which == "archive": return {"rows": out, "counts": counts, "more": max(0, total - limit)}
+    out.sort(key=lambda x: ({"label": 1, "refunded": 2, "done": 3}.get(x["group"], 0), x["deadline"] or 1 << 40, x["mailed_at"] or 0, x["return_id"]))
     return {"rows": out[:limit], "counts": counts, "more": max(0, len(out) - limit)}
+
+
+def _shown(r, g, late, money):
+    """One return as the screens get it. The refund only for those who may see it."""
+    return {"return_id": r["return_id"], "order_id": r["order_id"], "group": g, "late": late, "says": says(r["status"]), "reason": r["reason"], "tracking": r["tracking"], "carrier": r["carrier"],
+            "mailed_at": r["mailed_at"], "deadline": r["deadline"] if r["status"] == MAILED else None, "items": r["items"], "case_id": r["case_id"], "refund": r["refund"] if money else None, "currency": r["currency"]}
 
 
 # ── our answer ────────────────────────────────────────────────────────────────
