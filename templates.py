@@ -15892,7 +15892,7 @@ tr.row{cursor:pointer}tr.row:hover td{background:#faf8ff}tr.urgent td{background
 __NAVBAR__
 <div class="wrap">
   <h1>↩︎ Returns</h1>
-  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button><button class="tab__WHY__" id="tabWhy">📊 Why</button></div>
+  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button><button class="tab__WHY__" id="tabWhy">📊 Analytics</button></div>
 
   <!-- RECEIVE -->
   <div id="vRec">
