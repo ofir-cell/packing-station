@@ -49,7 +49,7 @@ def test_photo_then_assign_name_price_records_once(appmod, client):
     p = c.execute("SELECT name, on_hand, avg_cost FROM products WHERE sku=?", (sku,)).fetchone()
     assert p["name"] == "Glow Serum" and p["on_hand"] == -3 and p["avg_cost"] == 4.0
     moves = c.execute("SELECT COALESCE(SUM(qty),0) s, COUNT(*) n FROM stock_moves WHERE sku=?", (sku,)).fetchone()
-    assert moves["s"] == -3 and moves["n"] == 1          # deducted once
+    assert moves["s"] == -3 and moves["n"] == 3          # once per sold box (each can be undone on its own)
     ls = c.execute("SELECT SUM(qty) q, MAX(unit_cost) uc FROM live_sales WHERE product_sku=?", (sku,)).fetchone()
     assert ls["q"] == 3 and ls["uc"] == 4.0              # our cost recorded; sale price filled by CSV
     c.close()

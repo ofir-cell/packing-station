@@ -322,6 +322,7 @@
       return;
     }
     if (s.status === 'cancelled') { M.haptic('error'); $('stop').hidden = false; return; }
+    if (d.held) { M.haptic('error'); M.toast('⛔ STOP: ' + ((d.hold && d.hold.reason) || 'on hold'), 'error'); return; }
     if (d.already_picked || s.status === 'picked') {
       var who = d.picked_by || s.picked_by || t('someone');
       var when = String(d.picked_at || s.picked_at || '').replace('T', ' ').slice(0, 16);

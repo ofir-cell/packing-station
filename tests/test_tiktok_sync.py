@@ -91,7 +91,7 @@ def test_regroup_keeps_status_items_and_restores_labels(appmod, admin, sdb, monk
     a, b = f"rgA-{tag}", f"rgB-{tag}"
     _mk(c, a, "packed"); _mk(c, b, "picked"); c.commit(); c.close()
 
-    def fake_pull(org, days=30):          # re-pull only reaches shipment A
+    def fake_pull(org, days=30, *_):         # re-pull only reaches shipment A
         s = sdb()
         s.execute("UPDATE shipments SET import_label=COALESCE(import_label,'Live New') WHERE shipment_id=?", (a,))
         s.commit(); s.close()

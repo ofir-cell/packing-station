@@ -47,9 +47,9 @@ def test_manual_pull_still_works_when_autosync_off(appmod, admin, monkeypatch):
     """The deliberate per-live pull must never be gated by the auto-sync switch."""
     monkeypatch.setattr(appmod, "_tt_autosync_on", lambda: False)
     captured = {}
-    def fake_pull(org, days=30, room_id=None):
+    def fake_pull(org, room_id, *a, **k):
         captured["room"] = room_id; return {"ok": True, "loaded": 3, "shows": ["Live X"]}
-    monkeypatch.setattr(appmod, "_tt_pull_core", fake_pull)
+    monkeypatch.setattr(appmod, "_tt_load_live", fake_pull)
     r = admin.post("/api/tiktok/pull-live", json={"room_id": "ROOM9", "days": 45}, headers=admin.csrf)
     assert r.status_code == 200 and r.get_json()["ok"] is True
     assert captured["room"] == "ROOM9"

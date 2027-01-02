@@ -112,6 +112,7 @@ def _navbar(active_page=""):
             ("matchlog", "/admin/match-log", "Match Log") if _allowed("matchlog") else None,
             ("scanit", "/scanit", "Scanit") if _allowed("scanit") else None,
             ("preshow", "/admin/preshow", "Match Products") if _allowed("preshow") else None,
+            ("livescan", "/admin/live-scan", "Live Scan") if _allowed("livescan") else None,
             ("pack", "/", "Pack station") if _allowed("pack") else None,
             ("pick", "/pick", "Picking") if _allowed("pick") else None,
             ("shows", "/admin/shows", "Shows & orders") if _allowed("shows") else None,
@@ -121,7 +122,6 @@ def _navbar(active_page=""):
           ])),
           ("Fulfillment", "📦", _vis([
             ("shipments", "/admin/shipments", "Shipments") if _allowed("shipments") else None,
-            ("shipstatus", "/shipping-status", "Shipment Health") if _allowed("shipstatus") else None,
             ("track", "/admin/track", "Track") if _allowed("track") else None,
             ("cleanup", "/admin/cleanup", "Table Cleanup") if _allowed("cleanup") else None,
             ("issues", "/admin/issues", "Picking / Packing Issues") if _allowed("issues") else None,
@@ -134,16 +134,13 @@ def _navbar(active_page=""):
             ("control", "/admin/control", "Warehouse Control") if _allowed("control") else None,
           ])),
           ("Inventory", "📥", _vis([
-            ("inventory", "/admin/inventory", "Inventory") if _allowed("inventory") else None,
-            ("inventory2", "/admin/inventory2", "Inventory ✨ New") if _allowed("inventory") else None,
+            ("inventory2", "/admin/inventory2", "Inventory") if _allowed("inventory") else None,
             ("productcleanup", "/admin/product-cleanup", "After-Live Cleanup") if _allowed("productcleanup") else None,
             ("purchasing", "/admin/purchasing", "Purchasing") if _allowed("purchasing") else None,
-            ("sku_lookup", "/admin/sku-lookup", "SKU Reconciliation") if _allowed("sku_lookup") else None,
-            ("reprint", "/admin/reprint", "Reprint Label") if _allowed("reprint") else None,
-            ("stocktake", "/admin/stocktake", "Stock Take") if _allowed("stocktake") else None,
           ])),
           ("Analytics", "📊", _vis([
             ("packer", "/admin/packer-analytics", "Warehouse Analytics") if _allowed("packer") else None,
+            ("packpace", "/admin/pack-pace", "Packing Pace") if has("admin") else None,   # never grantable
             ("hosts", "/admin/hosts", "Host Analytics") if _allowed("hosts") else None,
             ("profit", "/admin/profit", "Profit") if _allowed("profit") else None,
             ("geo", "/admin/geo-analytics", "Geography") if _allowed("geo") else None,
@@ -786,12 +783,12 @@ body.sw{background:linear-gradient(135deg,#ffffff,#fffbeb)}
 body.se{background:linear-gradient(135deg,#ffffff,#fff1f2)}
 body.sf{background:linear-gradient(135deg,#ffffff,#f0fdf4)}
 </style></head><body class="sr">
-<div class="top"><div class="brand-tag"><span class="brand-mark-mini">__BRANDMARK__</span><span class="badge">__STATION__ — __NAME__</span><span class="badge" id="todayStat" style="display:none;margin-left:8px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#065f46;font-weight:800">📦 —</span></div><div class="top-r"><div class="cam" id="cm"><div class="cam-d"></div><span data-i18n="camera">Camera</span></div><button class="role-switch" id="langBtn" onclick="toggleLang()" style="cursor:pointer">ES</button><a href="/pick" class="role-switch" data-i18n="switchpick">📋 Switch to Picking</a><a href="/home" class="portal-b" data-i18n="portal">🏠 Portal</a><button class="out-b" id="endBtn" data-i18n="endshift">End Shift</button></div></div>
+<div class="top"><div class="brand-tag"><span class="brand-mark-mini">__BRANDMARK__</span><span class="badge">__STATION__ — __NAME__</span><span class="badge" id="todayStat" style="margin-left:8px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);color:#065f46;font-weight:800">📦 <span data-i18n="packedtoday">Packed today:</span> <b class="todayN">—</b></span></div><div class="top-r"><div class="cam" id="cm"><div class="cam-d"></div><span data-i18n="camera">Camera</span></div><button class="role-switch" id="langBtn" onclick="toggleLang()" style="cursor:pointer">ES</button><a href="/pick" class="role-switch" data-i18n="switchpick">📋 Switch to Picking</a><a href="/home" class="portal-b" data-i18n="portal">🏠 Portal</a><button class="out-b" id="endBtn" data-i18n="endshift">End Shift</button></div></div>
 <div class="pv"><video id="pv" autoplay muted playsinline></video></div>
 
 <div class="x on" id="xw"><div class="w-icon">👋</div><div class="w-title"><span data-i18n="welcomeg">Welcome</span>, __NAME__!</div><div class="w-sub"><span data-i18n="youareat">You are at</span> <b>__STATION__</b></div><div class="w-msg" data-i18n="greatshift">Have a great shift! Your camera is being set up...</div></div>
 
-<div class="x" id="xr"><div class="r-icon">📦</div><div class="r-title" data-i18n="scantracking">Scan Tracking Number</div><div class="r-sub" data-i18n="scantostart">Scan the barcode to start recording</div><div class="inp-w"><input class="inp" id="mi" placeholder="Waiting for scan..." data-i18n-ph="waitscan" autocomplete="off"></div><div class="hint"><span class="pd"></span><span data-i18n="scannerready">Scanner ready</span></div><div class="ctr"><span data-i18n="recorded">Recorded:</span> <b id="cn">0</b></div></div>
+<div class="x" id="xr"><div class="r-icon">📦</div><div class="r-title" data-i18n="scantracking">Scan Tracking Number</div><div class="r-sub" data-i18n="scantostart">Scan the barcode to start recording</div><div class="inp-w"><input class="inp" id="mi" placeholder="Waiting for scan..." data-i18n-ph="waitscan" autocomplete="off"></div><div class="hint"><span class="pd"></span><span data-i18n="scannerready">Scanner ready</span></div><div class="ctr"><span data-i18n="packedtoday">Packed today:</span> <b class="todayN">—</b></div></div>
 
 <div class="x" id="xc"><div class="rp"><div class="rd"></div><div class="rl" data-i18n="recording">RECORDING</div></div><div class="rk" id="rk"></div><div class="rm" id="rmm">00:00</div>
 <div class="steps" id="stepsLight"><div class="step ok"><div class="si">✓</div><span data-i18n="step_scan">Scan tracking number</span></div><div class="step now"><div class="si">2</div><span data-i18n="step_pack">Pack the order in front of the camera</span></div><div class="step"><div class="si">3</div><span data-i18n="step_again">Scan again to finish</span></div></div>
@@ -858,7 +855,7 @@ var LANG=localStorage.getItem('lang')||'en';
 var T={en:{
  camera:'Camera',choosecam:'Choose camera',switchpick:'📋 Switch to Picking',portal:'🏠 Portal',endshift:'End Shift',welcomeg:'Welcome',youareat:'You are at',
  greatshift:'Have a great shift! Your camera is being set up...',scantracking:'Scan Tracking Number',scantostart:'Scan the barcode to start recording',
- waitscan:'Waiting for scan...',scannerready:'Scanner ready',recorded:'Recorded:',recording:'RECORDING',step_scan:'Scan tracking number',
+ waitscan:'Waiting for scan...',scannerready:'Scanner ready',packedtoday:'Packed today:',recording:'RECORDING',step_scan:'Scan tracking number',
  step_pack:'Pack the order in front of the camera',step_again:'Scan again to finish',lookingup:'Looking up order…',itemsinpkg:'items in package',
  iteminpkg:'item in package',ifmissing:'If an item is missing — set the package aside',donotpack:'DO NOT PACK',ordercancelled:'This order has been cancelled',
  buyer:'Buyer:',reason:'Reason:',gotitreturn:'Got it — return to scan',addgiveaway:'ADD GIVEAWAY',
@@ -869,7 +866,7 @@ var T={en:{
 },es:{
  camera:'Cámara',choosecam:'Elegir cámara',switchpick:'📋 Cambiar a Recolección',portal:'🏠 Portal',endshift:'Terminar Turno',welcomeg:'Bienvenido',youareat:'Estás en',
  greatshift:'¡Que tengas un buen turno! Tu cámara se está configurando...',scantracking:'Escanea el Número de Rastreo',scantostart:'Escanea el código para empezar a grabar',
- waitscan:'Esperando escaneo...',scannerready:'Escáner listo',recorded:'Grabados:',recording:'GRABANDO',step_scan:'Escanea el número de rastreo',
+ waitscan:'Esperando escaneo...',scannerready:'Escáner listo',packedtoday:'Empacados hoy:',recording:'GRABANDO',step_scan:'Escanea el número de rastreo',
  step_pack:'Empaca el pedido frente a la cámara',step_again:'Escanea de nuevo para terminar',lookingup:'Buscando pedido…',itemsinpkg:'artículos en el paquete',
  iteminpkg:'artículo en el paquete',ifmissing:'Si falta un artículo — aparta el paquete',donotpack:'NO EMPACAR',ordercancelled:'Este pedido fue cancelado',
  buyer:'Comprador:',reason:'Motivo:',gotitreturn:'Entendido — volver a escanear',addgiveaway:'AGREGAR REGALO',
@@ -1266,12 +1263,13 @@ var noVideo=vx==='.mp4'&&vb.size<1024&&dur>=3;if(noVideo)blockMp4('empty recordi
 var moved=function(){return ct!==my&&st==='c'};   // the next box is already recording: don't touch its screen
 return capPhoto().then(function(pb){if(noVideo)return {json:function(){return {ok:false}}};var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('video',vb,my+vx);if(pb)fd.append('photo',pb,my+'.jpg');
 return fetch('/api/upload',{method:'POST',body:fd})}).then(function(r){return r.json()}).then(function(d){
-if(d.ok&&moved()){n++;document.getElementById('cn').textContent=n;loadMyStats();return}
+if(d.ok&&d.held){showHoldFlash(d.held,my)}
+if(d.ok&&moved()){showToday(d.today);return}
 if(!d.ok&&moved()){psFb(t('uploadfailed')||'Previous upload failed','bad');return}
-if(d.ok){n++;document.getElementById('cn').textContent=n;document.getElementById('dkk').textContent=my;
+if(d.ok){showToday(d.today);document.getElementById('dkk').textContent=my;
 var miss=(d.pack&&d.pack.check==='missing')?d.pack.missing.map(function(m){return '#'+m.sticker}).join(', '):'';
 document.getElementById('ddd').innerHTML='Duration: '+dur+'s'+(miss?'<div style="margin-top:10px;background:#fef3c7;color:#92400e;border-radius:12px;padding:8px 14px;font-weight:800">⚠ '+pt('missing')+' '+pesc(miss)+'</div>':'');
-PS=null;document.body.classList.remove('packscan');loadMyStats();go('d');setTimeout(function(){if(st==='d')go('r')},miss?4500:3000)}
+PS=null;document.body.classList.remove('packscan');go('d');setTimeout(function(){if(st==='d')go('r')},miss?4500:3000)}
 else{go('e');setTimeout(function(){if(st==='e')go('r')},2500)}}).catch(function(){if(moved())return;go('e');setTimeout(function(){if(st==='e')go('r')},2500)})}
 // (the delayed return to "ready" only fires if nothing else happened meanwhile — a next box that
 //  started recording during the done/error screen must never be reset to "ready")
@@ -1286,12 +1284,13 @@ if(PSMODE){var ov=document.getElementById('countOverlay');if(ov)ov.classList.rem
 nextBox(t);});
 function startTmr(){stopTmr();ti=setInterval(function(){var s=Math.floor((Date.now()-t0)/1000);document.getElementById('rmm').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')},200)}
 function stopTmr(){if(ti){clearInterval(ti);ti=null}}
-// Packer's own daily count + rank (no other names/counts shown — privacy by design).
-function loadMyStats(){fetch('/api/pack/mystats').then(function(r){return r.json()}).then(function(d){
-  if(!d||!d.ok)return;var el=document.getElementById('todayStat');if(!el)return;
-  var t='📦 '+d.count+(d.count===1?' today':' today');
-  if(d.rank&&d.total>1){t+=' · #'+d.rank+'/'+d.total;}
-  el.textContent=t;}).catch(function(){});}
+// The packer's own count for today, nobody else's and no rank. Every saved box brings the new number
+// back on its own upload; the timer only catches midnight and boxes packed at another station.
+var daySeq=0;
+function showToday(v){daySeq++;if(typeof v!=='number'){loadMyStats();return}
+  document.querySelectorAll('.todayN').forEach(function(e){e.textContent=v});}
+function loadMyStats(){var q=++daySeq;fetch('/api/pack/mystats').then(function(r){return r.json()}).then(function(d){
+  if(d&&d.ok&&typeof d.count==='number'&&q===daySeq)showToday(d.count);}).catch(function(){});}   // q: an answer older than the last box is dropped
 loadMyStats();setInterval(loadMyStats,120000);
 // showHoldFlash() + the broadcast popup are injected globally into every page (see _BROADCAST_SHIM).
 </script></body></html>'''
@@ -4141,6 +4140,7 @@ __NAVBAR__
       <div class="page-title">📦 Shipments</div>
       <div class="page-sub">Imported from TikTok and Whatnot · weight verification per package</div>
     </div>
+    <div id="ttWaiting" style="display:none;font-size:13px;font-weight:700;color:#92400e;background:#fef3c7;border-radius:10px;padding:10px 14px"></div>
     <div class="import-btn-group">
       <button class="import-btn" data-kind="tiktok_orders">＋ TikTok Orders</button>
       <button class="import-btn import-btn-warn" data-kind="tiktok_cancel">＋ TikTok Cancellations</button>
@@ -4178,7 +4178,8 @@ __NAVBAR__
     </div>
     <div class="fld">
       <label id="modalLabel">CSV file <span class="req-star">*</span></label>
-      <input type="file" id="csvFile" accept=".csv">
+      <input type="file" id="csvFile" accept=".csv" multiple>
+      <div class="fld-hint" id="twoFiles">One live is two files at TikTok, To ship and Canceled. Choose both together and they become one live.</div>
     </div>
     <div class="modal-result" id="modalResult"></div>
     <div class="modal-actions">
@@ -4368,6 +4369,18 @@ function renderTable(){
   });
 }
 
+// Admin only: how many TikTok orders wait for the CSV of their live. The server refuses anyone else.
+var IS_ADMIN=false;
+function loadWaiting(){
+  fetch('/api/tiktok/waiting').then(function(r){return r.ok?r.json():null}).then(function(w){
+    IS_ADMIN=!!(w&&w.ok);
+    var el=document.getElementById('ttWaiting');if(!el)return;
+    el.style.display=(w&&w.ok&&w.orders)?'block':'none';
+    if(w&&w.ok&&w.orders)el.textContent=w.orders+' TikTok order(s) wait for a CSV, since '+w.since_text+(w.late?' · '+w.late+' of them came after the CSV of their live':'');
+  }).catch(function(){});
+}
+loadWaiting();
+
 // Import modal — three entry points (TikTok orders / TikTok cancellations / Whatnot)
 // share a single modal but with context-appropriate copy.
 var modal=document.getElementById('modal');
@@ -4397,6 +4410,9 @@ document.querySelectorAll('.import-btn[data-kind]').forEach(function(btn){
     document.getElementById('modalSub').textContent=ctx.sub;
     document.getElementById('modalLabel').firstChild.nodeValue=ctx.label+' ';
     document.getElementById('csvFile').value='';
+    var tt=IMPORT_KIND==='tiktok_orders';
+    document.getElementById('csvFile').multiple=tt;
+    document.getElementById('twoFiles').style.display=tt?'':'none';
     document.getElementById('modalResult').className='modal-result';
     document.getElementById('modalResult').innerHTML='';
     // Pull recent show names (last 5 days) for the autocomplete dropdown.
@@ -4428,16 +4444,43 @@ document.getElementById('csvFile').addEventListener('change',function(){
   }).catch(function(){});
 });
 
-function runImport(force){
-  var f=document.getElementById('csvFile').files[0];
+// What the file and TikTok disagree on (or what was joined), as lists. Everything is escaped.
+function checkRows(x){
+  var h='<div style="margin-top:8px"><b>'+escapeHtml(x.title)+(x.count?': '+x.count:'')+'</b>';
+  if(x.rows&&x.rows.length){
+    h+='<div style="max-height:150px;overflow:auto;margin-top:3px;font-size:12px;color:#4b5563">';
+    x.rows.forEach(function(r){
+      var t=[];
+      if(r.order)t.push(r.order);if(r.buyer)t.push(r.buyer);if(r.show)t.push(r.show);if(r.part)t.push(r.part);if(r.sold)t.push('sold '+r.sold);
+      if(r.file!==undefined)t.push(r.file+' in the file, '+r.tiktok+' on TikTok');
+      if(r.boxes)t.push(r.boxes+' boxes'+(r.left?', '+r.left+' stay there':''));
+      if(r.box)t.push('box '+r.box);if(r.status)t.push(r.status);if(r.why)t.push(r.why);
+      h+='<div>'+escapeHtml(t.join(' · '))+'</div>';
+    });
+    if(x.count>x.rows.length)h+='<div>… and '+(x.count-x.rows.length)+' more</div>';
+    h+='</div>';
+  }
+  return h+'</div>';
+}
+function checkParts(c){
+  if(!c.parts||!c.parts.length)return '';
+  return '<div style="margin-top:8px;font-size:12px;color:#4b5563">'+c.parts.map(function(p){
+    return '<div>'+(p.missing?'⚠️ ':'✓ ')+escapeHtml(p.part)+' · '+escapeHtml(p.start)+' · '+p.file+' of '+p.tiktok+' orders in the file'+(p.cancelled?' · '+p.cancelled+' cancelled':'')+'</div>';
+  }).join('')+'</div>';
+}
+
+function runImport(force,accept){
+  var fs=document.getElementById('csvFile').files,f=fs[0];
   var label=document.getElementById('showName').value.trim();
   var res=document.getElementById('modalResult');
   if(!label){res.className='modal-result err show';res.textContent='Show name is required';document.getElementById('showName').focus();return}
   if(!f){res.className='modal-result err show';res.textContent='Pick a CSV file';return}
-  var fd=new FormData();fd.append('file',f);fd.append('label',label);fd.append('kind',IMPORT_KIND);
+  var fd=new FormData();for(var i=0;i<fs.length;i++)fd.append('file',fs[i]);
+  fd.append('label',label);fd.append('kind',IMPORT_KIND);
   var ss=document.getElementById('showStart');if(ss&&ss.value)fd.append('show_start',ss.value);
   var hn=document.getElementById('hostName');if(hn&&hn.value.trim())fd.append('host',hn.value.trim());
   if(force)fd.append('force','1');
+  if(accept)fd.append('accept',accept);
   var btn=document.getElementById('doImport');btn.disabled=true;btn.textContent='Importing…';
   res.className='modal-result show';res.textContent='Importing… large shows can take up to a minute, please wait.';
   fetch('/api/shipments/import',{method:'POST',body:fd}).then(function(r){
@@ -4450,7 +4493,7 @@ function runImport(force){
         // A cancellations file returns its OWN counts — show those, not the orders-import summary
         // (otherwise every number reads "undefined" and you can't tell it worked).
         var matched=(d.orders_matched_existing||0), added=(d.orders_inserted_as_cancelled||0);
-        res.innerHTML='<b>✓ Cancellations applied</b><br>'+
+        res.innerHTML='<b>✓ Cancellations applied'+(d.label_typed&&d.label!==d.label_typed?' to '+escapeHtml(d.label)+', the live these orders belong to':'')+'</b><br>'+
           '<b>'+matched+'</b> matched existing orders · <b>'+added+'</b> added as cancelled<br>'+
           '<b>'+(d.shipments_recomputed||0)+'</b> shipments updated'+
           ((matched+added)===0?'<br><span style="opacity:.85">⚠️ Nothing matched — check this is the right show name and cancellations file.</span>':'<br><span style="opacity:.85">These items are flagged so workers won\\'t pack them.</span>');
@@ -4459,8 +4502,29 @@ function runImport(force){
           '<b>'+(d.shipments_new||0)+'</b> new shipments · <b>'+(d.shipments_updated||0)+'</b> updated<br>'+
           '<b>'+(d.items||0)+'</b> items · <b>'+(d.skipped_rows||0)+'</b> rows skipped (cancelled/failed)<br>'+
           '<b>'+(d.unique_skus||0)+'</b> unique products · <b>'+(d.skus_missing_weight||0)+'</b> still need weights set';
+        if(d.joined){
+          var j=d.joined;
+          res.innerHTML+='<br><br><b>'+(j.accepted?'⚠️ Opened with the differences you accepted':j.fresh?'✓ The file matches TikTok':'✓ Opened by the file, without the full check against TikTok')+'</b><br>'+
+            '<b>'+j.matched+'</b> of '+j.orders+' orders matched by order number · one live, '+j.parts.length+' part(s)'+checkParts(j)+
+            (j.notes||[]).map(checkRows).join('');
+        }
       }
-      loadShipments();
+      loadShipments();loadWaiting();
+      return;
+    }
+    if(d.check){
+      // The file and TikTok differ: show exactly where, and let the admin decide. Nothing was imported.
+      res.className='modal-result show err';
+      res.innerHTML='<b>⚠️ This file does not match what TikTok sent</b><br>Nothing was imported yet.'+checkParts(d.check)+
+        d.check.issues.map(checkRows).join('')+
+        (d.check.notes.length?'<div style="margin-top:12px;opacity:.85">Good to know</div>'+d.check.notes.map(checkRows).join(''):'')+'<br>'+
+        (d.can_accept?'<button id="chkYes" class="btn btn-p" style="padding:8px 16px">Open the live by the file anyway</button> ':'<b>Only the admin can open a live that does not match.</b> ')+
+        '<button id="chkNo" class="btn btn-s" style="padding:8px 16px">Cancel</button>';
+      var yes=document.getElementById('chkYes');
+      if(yes)yes.addEventListener('click',function(){runImport(force,d.check.key)});
+      document.getElementById('chkNo').addEventListener('click',function(){
+        res.className='modal-result';res.innerHTML='';document.getElementById('csvFile').value='';
+      });
       return;
     }
     if(d.duplicate){
@@ -5585,8 +5649,9 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 .btn-cancel:active{background:rgba(17,24,39,0.064)}
 .btn-submit{background:#f43f5e;color:#fff;border:none;border-radius:12px;padding:11px 22px;font-size:14px;font-weight:800;cursor:pointer;font-family:inherit;letter-spacing:.4px}
 .btn-submit:active{transform:scale(.97)}
-/* cycle-109: floor staff don't see their running pack count — fewer distractions */
-body[data-role="worker"] .stats-row,body[data-role="picker"] .stats-row,body[data-role="packer"] .stats-row{display:none!important}
+/* Floor staff see one number, what they picked today; session and week stay hidden (cycle-109). */
+body[data-role="worker"] .stats-row,body[data-role="picker"] .stats-row,body[data-role="packer"] .stats-row{grid-template-columns:1fr;max-width:260px}
+body[data-role="worker"] .session-stat:not(.brand),body[data-role="picker"] .session-stat:not(.brand),body[data-role="packer"] .session-stat:not(.brand){display:none}
 </style>
 </head><body data-role="__ROLE__">
 <div class="top">
@@ -5635,7 +5700,7 @@ body[data-role="worker"] .stats-row,body[data-role="picker"] .stats-row,body[dat
     <div class="scan-status"><span class="dot"></span><span data-i18n="scannerready">Scanner ready</span></div>
     <div class="stats-row">
       <div class="session-stat"><div class="num" id="sessionCount">0</div><div class="txt" data-i18n="st_session">this session</div></div>
-      <div class="session-stat brand"><div class="num" id="todayCount">0</div><div class="txt" data-i18n="st_today">today total</div></div>
+      <div class="session-stat brand"><div class="num" id="todayCount">0</div><div class="txt" data-i18n="st_today">picked today</div></div>
       <div class="session-stat"><div class="num" id="weekCount">0</div><div class="txt" data-i18n="st_week">past 7 days</div></div>
     </div>
   </div>
@@ -5768,7 +5833,7 @@ var T={en:{
  switchpack:'📦 Switch to Packing',logout:'Logout',step1:'Step 1',whichshow:'Which show are you picking?',
  showhelp:"Pick the show you'll be collecting orders for. You can switch later if you change tables.",
  readyscan:'Ready to scan',aimscan:'Aim the scanner at the barcode on the packing label.',waitscan:'Waiting for scan…',
- scannerready:'Scanner ready',st_session:'this session',st_today:'today total',st_week:'past 7 days',
+ scannerready:'Scanner ready',st_session:'this session',st_today:'picked today',st_week:'past 7 days',
  backscan:'← Cancel — back to scan',of:'of',pickedw:'picked',tapitems:'Scan items above as you pick them',
  reportproblem:'🚧 Report a problem with this order',problemtitle:'Problem with this order',
  problemhelp:'Tell the manager what\\'s wrong so they can fix it. The order moves to the "Issues" queue and you can continue picking the next one.',
@@ -5796,7 +5861,7 @@ var T={en:{
  switchpack:'📦 Cambiar a Empaque',logout:'Salir',step1:'Paso 1',whichshow:'¿Qué show estás recolectando?',
  showhelp:'Elige el show del que recolectarás pedidos. Puedes cambiar después si cambias de mesa.',
  readyscan:'Listo para escanear',aimscan:'Apunta el escáner al código de barras de la etiqueta de envío.',waitscan:'Esperando escaneo…',
- scannerready:'Escáner listo',st_session:'esta sesión',st_today:'total de hoy',st_week:'últimos 7 días',
+ scannerready:'Escáner listo',st_session:'esta sesión',st_today:'recolectados hoy',st_week:'últimos 7 días',
  backscan:'← Cancelar — volver a escanear',of:'de',pickedw:'recolectados',tapitems:'Escanea los artículos a medida que los recolectas',
  reportproblem:'🚧 Reportar un problema con este pedido',problemtitle:'Problema con este pedido',
  problemhelp:'Dile al gerente qué está mal para que lo arregle. El pedido pasa a la cola de "Problemas" y puedes seguir con el siguiente.',
@@ -5937,7 +6002,15 @@ function loadShows(){
         if(!r.ok)throw new Error('HTTP '+r.status);
         return r.json();
     }).then(function(rows){
-        availableShows=rows||[];
+        // Hide finished shows from the picker list: nothing left to pick AND no table to clear.
+        // A show with 0 to pick but still "X to clear" / "clean out first" is kept, because its
+        // card is the way into the clean-out screen. (A reverted order makes pending>0 again, so
+        // the show simply reappears when there is work.)
+        availableShows=(rows||[]).filter(function(sh){
+            var pend=sh.pending||0;
+            var dirty=sh.cleanup && !sh.cleanup.is_clean && (sh.cleanup.groups_total||0)>0;
+            return pend>0 || dirty || !!sh.needs_cleanout;
+        });
         if(currentShow){
             // Already chose one — go straight to scan
             switchState('scan');
@@ -6394,7 +6467,7 @@ function pkUpload(blob,itemId){
 // ─── Bundle (kit) mode during picking (cycle-82): one sold sticker that is physically several
 // products. The picker taps 🧩 Bundle, scans each product into the sticker, then taps Done. The
 // first scan becomes the sticker's primary product + marks it picked (like a normal scan); extra
-// scans are stored as kit components so stock comes off every one at pack time.
+// scans are stored as kit components so stock comes off every one as it is scanned.
 var bundleItemId=null, bundleComps=[];
 function _pbRow(name,sku,primary,photo){
   var mark=primary?'★':(photo?'📷':'＋');
@@ -6486,8 +6559,11 @@ function toggleGiveaway(gid){
     }).catch(function(){g.added=!newAdded;renderItems();sndError()});
 }
 
+var daySeq=0;
 function refreshMyStats(){
+    var q=++daySeq;
     fetch('/api/pick/my-stats').then(function(r){return r.json()}).then(function(d){
+        if(q!==daySeq)return;   // an answer older than the last finished order
         document.getElementById('todayCount').textContent=d.today||0;
         document.getElementById('weekCount').textContent=d.week||0;
     });
@@ -6522,6 +6598,7 @@ function completePick(){
         currentDetail=null;currentItems=[];
         showToast('✓ Picked — bring to packer',true);
         switchState('scan');
+        if(typeof d.today==='number')document.getElementById('todayCount').textContent=d.today;
         refreshMyStats();
     });
 }
@@ -15458,7 +15535,17 @@ body{font-family:'DM Sans',-apple-system,sans-serif;background:#ffffff;color:var
 .nbbar input{border:1.5px solid var(--border);border-radius:8px;padding:9px 10px;font-size:14px;font-family:inherit}
 .nbbar #nbAssign{border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:800;padding:10px 14px;cursor:pointer;white-space:nowrap}
 .nbbar #nbAssign:disabled{opacity:.5;cursor:not-allowed}
+.nbstick{position:sticky;top:0;z-index:5;background:#eff6ff;padding:8px 0 6px;margin-bottom:4px}
+.nbstick input,.nbstick #nbAssign{min-height:44px}
 .nbhint{font-size:12px;color:#1e40af;margin-bottom:8px}
+.nbsug{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px}
+.nbsug:empty{display:none}
+.nbopt{flex:0 0 auto;width:210px;display:flex;gap:8px;align-items:center;text-align:left;background:#fff;border:2px solid var(--border);border-radius:10px;padding:7px 9px;min-height:54px;cursor:pointer;font-family:inherit;color:var(--text)}
+.nbopt.on{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.2)}
+.nbopt img{width:38px;height:38px;object-fit:cover;border-radius:6px;flex:0 0 auto}
+.nbopt b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:12.5px;line-height:1.25}
+.nbopt span{font-size:11.5px;color:#4b5563}
+.nbbig{align-self:flex-start;background:none;border:0;color:#2563eb;font-weight:800;font-size:12px;cursor:pointer;padding:6px 0;font-family:inherit}
 .nbgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
 .nbcard{position:relative;background:#fff;border:2px solid var(--border);border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;cursor:pointer}
 .nbcard.sel{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.2)}
@@ -15488,13 +15575,14 @@ function loadShows(){
     if(!d.ok||!d.shows.length){el.innerHTML='';document.getElementById('main').innerHTML='<div class="empty">No products were scanned in a live in the last 3 weeks.</div>';return;}
     el.innerHTML=d.shows.map(function(s,i){
       return '<button class="show'+(s.label===SHOW?' on':'')+'" data-i="'+i+'"><div class="nm">'+esc(s.label)+'</div>'+
-        '<div class="meta">'+(s.todo?'<span class="badge b-todo">'+s.todo+' to do</span>':'<span class="badge b-done">all done</span>')+
+        '<div class="meta">'+(s.photos?'<span class="badge b-todo">'+s.photos+' photos to name</span> ':'')+
+        (s.todo?'<span class="badge b-todo">'+s.todo+' to do</span>':(s.photos?'':'<span class="badge b-done">all done</span>'))+
         ' &middot; '+s.products+' products</div></button>';
     }).join('');
     Array.prototype.forEach.call(el.querySelectorAll('.show'),function(b){
       b.addEventListener('click',function(){pick(d.shows[+b.getAttribute('data-i')].label);});
     });
-    if(!SHOW){var first=d.shows.filter(function(s){return s.todo;})[0]||d.shows[0];pick(first.label);}
+    if(!SHOW){var first=d.shows.filter(function(s){return s.photos;})[0]||d.shows.filter(function(s){return s.todo;})[0]||d.shows[0];pick(first.label);}
   });
 }
 function pick(label){
@@ -15510,61 +15598,86 @@ function render(){
   m.innerHTML='<div id="nbwrap"></div><div class="bar-row"><div class="bar"><i style="width:'+pct+'%"></i></div>'+
     '<div class="bar-txt" id="bartxt">'+d.done+' of '+d.total+' done</div>'+
     '<label class="tgl"><input type="checkbox" id="onlytodo"'+(ONLY_TODO?' checked':'')+'> Only what needs work</label></div>'+
-    (rows.length?'<div class="list">'+rows.map(card).join('')+'</div>':'<div class="empty">Everything from this live is done.</div>');
+    (rows.length?'<div class="list">'+rows.map(card).join('')+'</div>':'<div class="empty">No other product from this live needs work.</div>');
   document.getElementById('onlytodo').addEventListener('change',function(e){ONLY_TODO=e.target.checked;render();});
   Array.prototype.forEach.call(m.querySelectorAll('.card'),wire);
   loadNB();
 }
-// No-barcode photos taken during the live: see the photos, select the ones that are the SAME item,
-// then give them one name + our COST (the sale price comes from the CSV later).
+// No-barcode photos: select the ones that are the SAME item, then say which product it is. Picking a
+// product we already have takes the units off that product; a new name makes a new product.
+var NBPICK=null,NBT=null,NBQ=0;
 function nbSelCount(){return document.querySelectorAll('.nbcard.sel').length;}
-function nbUpdateBar(){var n=nbSelCount();var b=document.getElementById('nbAssign');if(b){b.textContent='Assign to selected ('+n+')';b.disabled=(n===0);}}
+function nbUpdateBar(){var n=nbSelCount(),b=document.getElementById('nbAssign');if(!b)return;
+  var nm=document.getElementById('nbName').value.trim();
+  b.textContent=(nm&&!NBPICK?'Save as a new product':'Assign to selected')+' ('+n+')';b.disabled=(n===0||!nm);}
+function nbSuggest(){
+  var q=document.getElementById('nbName').value.trim(),box=document.getElementById('nbSug'),me=++NBQ;
+  if(q.length<2){box.innerHTML='';return;}
+  fetch('/api/live/name-suggest?q='+encodeURIComponent(q)).then(function(r){return r.json();}).then(function(d){
+    if(me!==NBQ||!d.ok)return;
+    box.innerHTML=d.items.map(function(p,i){return '<button type="button" class="nbopt" data-i="'+i+'">'+(p.image_url?'<img src="'+esc(p.image_url)+'" alt="">':'')+
+      '<div><b>'+esc(p.name)+'</b><span>'+(p.on_hand||0)+' in stock</span></div></button>';}).join('');
+    document.getElementById('nbMsg').textContent=d.items.length?'Is it one of these? Tap it, so the units come off that product.':'';document.getElementById('nbMsg').className='nbmsg';
+    Array.prototype.forEach.call(box.querySelectorAll('.nbopt'),function(el){el.addEventListener('click',function(){
+      NBPICK=d.items[+el.getAttribute('data-i')];document.getElementById('nbName').value=NBPICK.name;
+      Array.prototype.forEach.call(box.querySelectorAll('.nbopt'),function(x){x.classList.toggle('on',x===el);});
+      document.getElementById('nbMsg').textContent='';nbUpdateBar();});});
+  }).catch(function(){});
+}
 function loadNB(){
-  if(!SHOW)return;var w=document.getElementById('nbwrap');if(!w)return;
-  fetch('/api/live/gaps?show='+encodeURIComponent(SHOW)).then(function(r){return r.json();}).then(function(d){
+  if(!SHOW)return;var w=document.getElementById('nbwrap');if(!w)return;var label=SHOW;NBPICK=null;
+  fetch('/api/live/gaps?show='+encodeURIComponent(label)).then(function(r){return r.json();}).then(function(d){
+    if(label!==SHOW)return;
     if(!d||!d.ok){w.innerHTML='';return;}
-    var ph=d.gaps.filter(function(g){return g.has_photo&&g.missing.indexOf('product')>=0;});
-    if(!ph.length){w.innerHTML='';return;}
-    w.innerHTML='<div class="nbsec"><div class="nbhd">📷 No-barcode photos — select the same item, then name + cost ('+ph.length+')</div>'+
-      '<div class="nbbar"><input id="nbName" placeholder="Product name" style="flex:2;min-width:150px">'+
-        '<input id="nbCost" inputmode="decimal" placeholder="$ our cost" style="flex:1;min-width:90px">'+
+    var need=d.gaps.filter(function(g){return g.missing.indexOf('product')>=0;});
+    var ph=need.filter(function(g){return g.has_photo;}),blind=need.length-ph.length;
+    var note=blind?'<div class="nbhint" id="nbBlind">'+blind+' more sold stickers in this live have no product and no photo. They can\\u2019t be named here, so their units stay in stock.</div>':'';
+    if(!ph.length){w.innerHTML=note;return;}
+    w.innerHTML='<div class="nbsec"><div class="nbhd">\\uD83D\\uDCF7 No-barcode photos: which product is it? ('+ph.length+')</div>'+
+      '<div class="nbstick"><div class="nbbar"><input id="nbName" autocomplete="off" aria-label="Product name" placeholder="Product name, a few words" style="flex:2;min-width:150px">'+
+        '<input id="nbCost" inputmode="decimal" aria-label="Our cost" placeholder="$ our cost" style="flex:1;min-width:90px">'+
         '<button id="nbAssign" disabled>Assign to selected (0)</button></div>'+
-      '<div class="nbhint">Tap the photos that are the same product, enter name + cost, then Assign — applies to all selected.</div>'+
-      '<div class="nbmsg" id="nbMsg"></div>'+
-      '<div class="nbgrid">'+ph.map(function(g){var pb=(g.part?('P'+g.part+'·'):'');
+      '<div class="nbsug" id="nbSug"></div><div class="nbmsg" id="nbMsg"></div></div>'+
+      '<div class="nbhint">Tap every photo of the same item, type a few words of its name and pick it from the list. One save covers all the photos you selected.</div>'+note+
+      '<div class="nbgrid">'+ph.map(function(g){var pb=(g.part?('P'+g.part+'\\u00b7'):'');
         var isComp=(g.kind==='bundle_component');
         return '<div class="nbcard" data-s="'+esc(g.sticker)+'" data-p="'+(g.part||0)+'" data-q="'+(g.qty||1)+'"'+
           ' data-kind="'+(isComp?'bundle_component':'sticker')+'" data-csku="'+esc(g.component_sku||'')+'">'+
-          '<div class="nbtick">✓</div>'+
-          '<img src="'+esc(g.photo_view_url)+'" class="nbimg">'+
-          '<div class="nbst">'+(isComp?'🧩 bundle · ':'')+pb+'#'+esc(g.sticker)+(isComp?'':(' · '+(g.qty||1)+' sold'))+'</div></div>';
+          '<div class="nbtick">\\u2713</div>'+
+          '<img src="'+esc(g.photo_view_url)+'" class="nbimg" alt="" loading="lazy">'+
+          '<div class="nbst">'+(isComp?'\\uD83E\\uDDE9 bundle \\u00b7 ':'')+pb+'#'+esc(g.sticker)+(isComp?'':(' \\u00b7 '+(g.qty||1)+' sold'))+'</div>'+
+          '<button type="button" class="nbbig">Bigger photo</button></div>';
       }).join('')+'</div></div>';
     Array.prototype.forEach.call(w.querySelectorAll('.nbcard'),function(el){
-      el.addEventListener('click',function(ev){
-        // tap the image to zoom (new tab) only via long-press is overkill; single tap toggles select
-        el.classList.toggle('sel');nbUpdateBar();
-      });
+      el.addEventListener('click',function(){el.classList.toggle('sel');nbUpdateBar();});
+      el.querySelector('.nbbig').addEventListener('click',function(ev){ev.stopPropagation();window.open(el.querySelector('.nbimg').src,'_blank');});
     });
+    document.getElementById('nbName').addEventListener('input',function(){NBPICK=null;nbUpdateBar();clearTimeout(NBT);NBT=setTimeout(nbSuggest,250);});
     document.getElementById('nbAssign').addEventListener('click',function(){
       var sel=Array.prototype.slice.call(document.querySelectorAll('.nbcard.sel'));
       if(!sel.length)return;
       var name=document.getElementById('nbName').value.trim();
       var cost=document.getElementById('nbCost').value.trim();
-      var msg=document.getElementById('nbMsg');
+      var msg=document.getElementById('nbMsg'),chosen=NBPICK?NBPICK.sku:'';
       if(!name){msg.textContent='Enter a product name';msg.className='nbmsg err';return;}
-      var b=document.getElementById('nbAssign');b.disabled=true;msg.textContent='Saving…';msg.className='nbmsg';
-      var seq=Promise.resolve(),ok=0,fail=0;
+      var b=document.getElementById('nbAssign');b.disabled=true;msg.textContent='Saving\\u2026';msg.className='nbmsg';
+      var seq=Promise.resolve(),ok=0,why='';
       sel.forEach(function(el){seq=seq.then(function(){
         var isComp=el.getAttribute('data-kind')==='bundle_component';
         var url=isComp?'/api/live/kit-component-assign':'/api/live/sticker-assign';
-        var body=isComp?{component_sku:el.getAttribute('data-csku'),name:name,cost:cost}
-                       :{show:SHOW,sticker:el.getAttribute('data-s'),part:+el.getAttribute('data-p'),
-                         qty:+el.getAttribute('data-q'),name:name,cost:cost};
+        var body=isComp?{component_sku:el.getAttribute('data-csku'),name:name,cost:cost,product_sku:chosen}
+                       :{show:label,sticker:el.getAttribute('data-s'),part:+el.getAttribute('data-p'),
+                         qty:+el.getAttribute('data-q'),name:name,cost:cost,product_sku:chosen};
         return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify(body)}).then(function(r){return r.json();})
-          .then(function(x){if(x.ok)ok++;else fail++;});
+          .then(function(x){if(x.ok){ok++;el.remove();}else why=x.error||'Could not save';}).catch(function(){why='Network error, try again';});
       });});
-      seq.then(function(){msg.textContent='✓ Assigned '+ok+(fail?(' · '+fail+' failed'):'');msg.className='nbmsg '+(fail?'err':'ok');pick(SHOW);});
+      seq.then(function(){
+        msg.textContent=ok?('\\u2713 '+ok+(ok===1?' photo':' photos')+' named'+(why?' \\u00b7 '+(sel.length-ok)+' not saved: '+why:'')):why;msg.className='nbmsg '+(why?'err':'ok');
+        if(!why){document.getElementById('nbName').value='';document.getElementById('nbCost').value='';document.getElementById('nbSug').innerHTML='';NBPICK=null;}
+        nbUpdateBar();
+        var left=document.querySelectorAll('.nbcard').length,h=document.querySelector('.nbhd');if(h)h.textContent='\\uD83D\\uDCF7 No-barcode photos: which product is it? ('+left+')';
+        loadShows();});
     });
   });
 }
@@ -15583,9 +15696,9 @@ function card(x){
     '<div class="fields">'+
       '<div class="f name"><label>Name</label><input class="i-name'+miss('name')+'" value="'+esc(nm)+'" placeholder="e.g. Rare Beauty Blush - Joy"></div>'+
       '<div class="f"><label>Category</label><input class="i-cat'+miss('review')+'" value="'+esc(cat)+'" placeholder="e.g. Blush"></div>'+
+      (d_isAdmin()?'<div class="f"><label>Cost $</label><input class="i-cost'+miss('cost')+'" inputmode="decimal" value="'+money(x.avg_cost||'')+'"></div>':'<div class="f"></div>')+
       '<div class="f"><label>Target $</label><input class="i-tp'+miss('target_price')+'" inputmode="decimal" value="'+money(x.target_price||'')+'"></div>'+
       '<div class="f"><label>MSRP $</label><input class="i-rp" inputmode="decimal" value="'+money(x.retail_price||'')+'"></div>'+
-      (d_isAdmin()?'<div class="f"><label>Cost $</label><input class="i-cost'+miss('cost')+'" inputmode="decimal" value="'+money(x.avg_cost||'')+'"></div>':'<div class="f"></div>')+
     '</div><div style="display:flex;align-items:center;gap:12px;margin-top:10px"><button class="save">Save</button><div class="msg"></div></div></div></div>';
 }
 function d_isAdmin(){return !!(DATA&&DATA.is_admin);}
@@ -15720,6 +15833,7 @@ load();
 </body></html>'''
 
 
+from templates_returns_way import WAY_CSS, WAY_VIEW, WAY_JS
 RETURNS_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Returns</title>
 __NAVBAR_CSS__
@@ -15770,11 +15884,11 @@ tr.row{cursor:pointer}tr.row:hover td{background:#faf8ff}tr.urgent td{background
 .acts .green{border-color:#a7f3d0;color:#166534;background:#ecfdf5}
 .muted{color:#6b7280}.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:12px 20px;border-radius:12px;font-weight:700;display:none;z-index:50}
 .hidden{display:none}
-</style></head><body>
+/*WAY_CSS*/</style></head><body>
 __NAVBAR__
 <div class="wrap">
   <h1>↩︎ Returns</h1>
-  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabQ">📦 Queue</button></div>
+  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button></div>
 
   <!-- RECEIVE -->
   <div id="vRec">
@@ -15784,7 +15898,7 @@ __NAVBAR__
       <div id="recMatch"></div>
     </div>
   </div>
-
+<!--WAY_VIEW-->
   <!-- QUEUE -->
   <div id="vQ" class="hidden">
     <div class="filters">
@@ -15808,23 +15922,26 @@ function fmtTags(v){ // ai_tags may arrive as a JSON-string array, a real array,
   if(!Array.isArray(arr))arr=[arr];
   return arr.map(function(x){x=String(x).trim();return x?('<span style="display:inline-block;font-size:11px;font-weight:800;background:#ede9fe;color:#6d28d9;border-radius:20px;padding:2px 9px;margin:2px">'+esc(x)+'</span>'):''}).join('');
 }
-function show(v){['vRec','vQ','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
-document.getElementById('tabRec').onclick=function(){this.classList.add('on');document.getElementById('tabQ').classList.remove('on');show('vRec');};
-document.getElementById('tabQ').onclick=function(){this.classList.add('on');document.getElementById('tabRec').classList.remove('on');show('vQ');loadQueue();};
+function show(v){['vRec','vWay','vQ','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
+function tab(id,v,then){document.getElementById(id).onclick=function(){['tabRec','tabWay','tabQ'].forEach(function(t){document.getElementById(t).classList.toggle('on',t===id)});show(v);if(then)then();};}
+tab('tabRec','vRec'); tab('tabWay','vWay',function(){loadWay();}); tab('tabQ','vQ',function(){loadQueue();});
 
 // ---- RECEIVE ----
 var CUR=null, CUR_TYPE='customer_return';
 var CONDS=['Sealed — resellable','Opened — resellable','Damaged','Empty','Wrong item'];
 document.getElementById('recTrk').addEventListener('keydown',function(e){
   if(e.key!=='Enter')return; e.preventDefault();
-  var trk=this.value.trim(); if(!trk)return;
+  var trk=this.value.trim(); if(trk)receive(trk);
+});
+var NEXT=[];   // other TikTok returns in the same box
+function receive(trk){
   fetch('/api/returns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tracking_in:trk})})
    .then(function(r){return r.json()}).then(function(d){
      if(d.duplicate){ if(confirm(d.error+' Open it?')){openCase(d.existing_id);} return; }
      if(!d.ok){toast(d.error||'Failed');return;}
-     CUR=d.id; loadRecCase(d.id);
+     NEXT=d.more||[]; CUR=d.id; loadRecCase(d.id);
    });
-});
+}
 function loadRecCase(id){
   fetch('/api/returns/'+id).then(function(r){return r.json()}).then(function(d){
     var c=d.case; CUR_TYPE=c.return_type||'customer_return';
@@ -15834,7 +15951,9 @@ function loadRecCase(id){
        '<div class="kv"><span>Order</span><b>'+esc(c.order_id||'—')+'</b></div>'+
        '<div class="kv"><span>Customer</span><b>'+esc((c.customer_username||'')+' · '+(c.customer_name||''))+'</b></div>'+
        '<div class="kv"><span>Live</span><b>'+esc(c.import_label||'—')+'</b></div>')
-      :'<div class="kv" style="color:#b91c1c;font-weight:800">⚠ No matching outbound shipment — you can still save this return.</div>';
+      :'<div class="kv" style="color:#b91c1c;font-weight:800">⚠ No matching outbound shipment — you can still save this return.</div><button class="chip" id="recFind" style="margin:6px 0">Find it in On the way</button>';
+    if(NEXT.length)head='<div style="background:#fef3c7;border-radius:10px;padding:9px 12px;font-weight:800;font-size:13.5px;margin-bottom:8px">This box holds '+(NEXT.length+1)+' returns. Save this one and the next one opens.</div>'+head;
+    head+=ttBlock(c,false);
     var types=[['customer_return','Customer return'],['rts','RTS'],['refused','Refused'],['unknown','Unknown']];
     var tChips=types.map(function(t){return '<span class="chip'+(t[0]===CUR_TYPE?' on':'')+'" data-t="'+t[0]+'">'+t[1]+'</span>'}).join('');
     var labels=['outside','contents','damage'];
@@ -15844,7 +15963,7 @@ function loadRecCase(id){
     }).join('')+'<label class="ph">＋<input type="file" accept="image/*" capture="environment" data-label="other" style="display:none"></label>';
     var items=(c.items||[]).map(function(it,i){
       var opts=CONDS.map(function(x){return '<option'+((it.condition===x)?' selected':'')+'>'+x+'</option>'}).join('');
-      return '<div class="item"><span class="sk">'+esc(it.sku||'#')+'</span><span class="nm">'+esc(it.product_name||'')+'</span>'+
+      return '<div class="item"><span class="sk">'+esc(it.sku||'#')+'</span><span class="nm">'+esc(it.product_name||'')+(c.tiktok||it.product_why?prodLine(c,it):'')+'</span>'+
         '<input type="number" class="rqty" data-i="'+i+'" value="'+(it.qty_received||it.qty_expected||1)+'" style="width:52px" title="qty received">'+
         '<select class="rcond" data-i="'+i+'">'+opts+'</select></div>';
     }).join('')||'<div class="muted" style="padding:8px">No items linked — add via the detail screen.</div>';
@@ -15855,6 +15974,8 @@ function loadRecCase(id){
       '<label>Items — qty received + condition</label>'+items+
       '<button class="btn" id="recSave">✓ Save return → next package</button>';
     // wire
+    wireTT(c,'recMatch'); wireProd(c,'recMatch',function(){loadRecCase(id);});
+    var fb=document.getElementById('recFind'); if(fb)fb.onclick=function(){WPICK=id;WF='';document.getElementById('tabWay').click();};
     document.querySelectorAll('#recTypes .chip').forEach(function(ch){ch.onclick=function(){
       CUR_TYPE=this.getAttribute('data-t');document.querySelectorAll('#recTypes .chip').forEach(function(x){x.classList.remove('on')});this.classList.add('on');};});
     document.querySelectorAll('#recPhotos input[type=file]').forEach(function(inp){inp.onchange=function(){
@@ -15868,7 +15989,7 @@ function loadRecCase(id){
         return {sku:it.sku,product_name:it.product_name,qty_expected:it.qty_expected,qty_received:q?+q.value:0,condition:cd?cd.value:''};});
       var p1=fetch('/api/returns/'+CUR+'/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:its})});
       var p2=fetch('/api/returns/'+CUR,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({return_type:CUR_TYPE,status:'received'})});
-      Promise.all([p1,p2]).then(function(){toast('✓ Saved return #'+CUR);document.getElementById('recTrk').value='';document.getElementById('recMatch').innerHTML='';CUR=null;document.getElementById('recTrk').focus();});
+      Promise.all([p1,p2]).then(function(){toast('✓ Saved return #'+CUR); if(NEXT.length){CUR=NEXT.shift();loadRecCase(CUR);return;}document.getElementById('recTrk').value='';document.getElementById('recMatch').innerHTML='';CUR=null;document.getElementById('recTrk').focus();});
     };
   });
 }
@@ -15884,7 +16005,7 @@ function loadQueue(){
       return '<tr class="row" data-id="'+c.id+'"><td><b>#'+c.id+'</b></td><td class="muted">'+esc((c.created_at||'').replace('T',' ').slice(5,16))+'</td>'+
         '<td class="muted">…'+esc((c.tracking_in||'').slice(-6))+'</td><td>'+(c.platform?('<span class="pill '+esc(pl)+'">'+esc(c.platform)+'</span>'):'—')+'</td>'+
         '<td>'+esc(c.customer_username||c.customer_name||'—')+'</td><td>'+(c.item_count||'')+'</td><td>'+(c.photo_count||0)+'</td>'+
-        '<td><span class="st '+esc(c.status)+'">'+esc(c.status)+'</span></td></tr>';
+        '<td><span class="st '+esc(c.status)+'">'+esc(c.status)+'</span>'+(c.tiktok&&c.tiktok.open&&!(c.tiktok.answer&&c.tiktok.answer.state==='sent')?'<div style="margin-top:4px">'+(dueBy(c.tiktok.deadline)||'<span class="sm">Answer TikTok</span>')+'</div>':'')+'</td></tr>';
     }).join(''):'<tr><td colspan="8" class="muted" style="padding:14px">No returns yet</td></tr>';
     document.querySelectorAll('#qrows .row').forEach(function(tr){tr.onclick=function(){openCase(+this.getAttribute('data-id'))};});
   });
@@ -15901,12 +16022,12 @@ function openCase(id){
     var gal=(c.photos||[]).map(function(p){return '<img src="'+p.view_url+'" title="'+esc(p.label)+'">'}).join('')||'<span class="muted">No photos</span>';
     var decChips=DEC.map(function(x){return '<span class="chip'+(c.decision===x?' on':'')+'" data-d="'+x+'">'+x.replace(/_/g,' ')+'</span>'}).join('');
     var log=(c.log||[]).map(function(l){return '<div class="log"><span class="who">'+esc(l.actor)+'</span> '+esc(l.action)+(l.new_value?(' → <b>'+esc(l.new_value)+'</b>'):'')+' <span class="muted">· '+esc((l.at||'').replace('T',' ').slice(5,16))+'</span></div>'}).join('');
-    var items=(c.items||[]).map(function(it){return '<div class="kv"><span>'+esc((it.sku||'')+' '+(it.product_name||''))+'</span><b>'+esc(it.condition||'—')+' · ×'+(it.qty_received||0)+'</b></div>'}).join('');
+    var items=(c.items||[]).map(function(it){return '<div class="kv"><span>'+esc((it.sku||'')+' '+(it.product_name||''))+prodLine(c,it)+'</span><b>'+esc(it.condition||'—')+' · ×'+(it.qty_received||0)+'</b></div>'}).join('');
     document.getElementById('vDet').innerHTML=
       '<button class="chip" id="backBtn" style="margin-bottom:10px">← Queue</button>'+
       '<div class="card"><h1 style="font-size:19px">Case #'+c.id+' <span class="st '+esc(c.status)+'">'+esc(c.status)+'</span></h1>'+
         '<div class="muted" style="font-size:13px">'+esc((c.customer_username||'')+' · '+(c.platform||'')+' · order '+(c.platform_order_no||c.order_id||'—')+' · '+(c.import_label||''))+'</div>'+
-        '<div class="gal">'+gal+'</div></div>'+
+        '<div class="gal">'+gal+'</div></div>'+ttBlock(c,true)+
       '<div class="block"><h3>Items returned</h3>'+(items||'<span class="muted">—</span>')+'</div>'+
       '<div class="block ai"><h3>🤖 AI Chief of Staff</h3>'+
         '<div class="kv"><span>Order #</span><b>'+esc(c.platform_order_no||'—')+'</b></div>'+
@@ -15920,6 +16041,7 @@ function openCase(id){
         '<div style="display:flex;gap:8px;margin-top:8px"><input id="noteIn" placeholder="Add a note…" style="flex:1;border:1.5px solid var(--border,#e4e7ec);border-radius:10px;padding:8px"><button class="chip" id="noteBtn">Add</button></div></div>'+
       '<label>Warehouse action</label><div class="acts"><button class="green" data-a="restocked">✓ Restocked</button><button data-a="discarded">🗑 Discarded</button><button data-a="reshipped">📮 Reshipped</button></div>';
     show('vDet');
+    wireTT(c,'vDet'); wireProd(c,'vDet',function(){openCase(id);});
     document.getElementById('backBtn').onclick=function(){document.getElementById('tabQ').click();};
     document.querySelectorAll('#decChips .chip').forEach(function(ch){ch.onclick=function(){
       var dec=this.getAttribute('data-d');
@@ -15929,13 +16051,17 @@ function openCase(id){
       fetch('/api/returns/'+id+'/notes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:n})}).then(function(){openCase(id);});};
     document.querySelectorAll('.acts button').forEach(function(b){b.onclick=function(){var a=this.getAttribute('data-a');
       if(!confirm('Mark as '+a+'?'))return;
-      fetch('/api/returns/'+id+'/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})})
-       .then(function(r){return r.json()}).then(function(x){if(x.ok){toast('✓ '+a);openCase(id);}else toast(x.error||'Failed');});};});
+      var go=function(b){post('/api/returns/'+id+'/action',b).then(function(x){
+        if(x.ok){toast('✓ '+a+(a==='restocked'?', '+x.units+' unit(s) back in stock':''));openCase(id);}
+        else if(x.need_product){if(confirm(x.error+' Press OK only to close it without adding these to stock.'))go({action:a,without_stock:true});}
+        else toast(x.error||'Failed');});};
+      go({action:a});};});
   });
 }
+/*WAY_JS*/
 document.getElementById('recTrk').focus();
 </script>
-</body></html>'''
+</body></html>'''.replace('/*WAY_CSS*/',WAY_CSS).replace('<!--WAY_VIEW-->',WAY_VIEW).replace('/*WAY_JS*/',WAY_JS)
 
 
 # ── CS Hub (cycle-66d) — Inbox + Ticket page + Dashboard in one screen ─────────
