@@ -98,22 +98,24 @@ function ttBlock(c,onCase){
   if(onCase&&t.open&&t.may_answer&&!(a&&a.state==='sent')){
     var why=!t.send_on?'These buttons are switched off. Nothing is sent to TikTok.':t.paused?'TikTok is paused here.':(c.status==='matched'||c.status==='unmatched')?'Save the box on the Receive screen first.':'';
     var noRej=why||(t.quick?'Already refunded quickly, so it can\'t be rejected.':!t.photos_ok?'TikTok has not allowed this app to send photos yet, so a rejection is done in Seller Center.':!(c.photos||[]).length?'A rejection needs at least one photo.':'');
-    btn='<div class="ttact"><button id="ttYes"'+(why?' disabled':'')+'>Approve, refund '+cash(t.refund,t.currency)+'</button><button id="ttNo" class="no"'+(noRej?' disabled':'')+'>Reject</button></div>'+((why||noRej)?'<div class="muted" style="font-size:12.5px;margin-top:6px">'+esc(why||noRej)+'</div>':'');
+    btn='<div class="ttact"><button class="ttYes"'+(why?' disabled':'')+'>Approve, refund '+cash(t.refund,t.currency)+'</button><button class="ttNo no"'+(noRej?' disabled':'')+'>Reject</button></div>'+((why||noRej)?'<div class="muted" style="font-size:12.5px;margin-top:6px">'+esc(why||noRej)+'</div>':'');
   }else if(onCase&&t.open&&!t.may_answer)btn='<div class="muted" style="font-size:12.5px;margin-top:6px">An admin or a manager answers TikTok.</div>';
   return '<div class="block tt" style="margin-top:10px"><h3>TikTok return</h3>'+
     '<div class="kv"><span>Status</span><b>'+esc(t.says)+'</b></div><div class="kv"><span>Why it came back</span><b style="max-width:62%;text-align:right">'+esc(t.reason||'—')+'</b></div>'+
     (t.deadline?'<div class="kv"><span>Answer TikTok by</span><span style="text-align:right">'+dueBy(t.deadline)+'</span></div>':'')+(t.refund!=null?'<div class="kv"><span>Refund</span><b>'+cash(t.refund,t.currency)+'</b></div>':'')+ans+
-    (t.read_on?'<button class="chip" id="ttPh" style="margin-top:8px">See the buyer\'s photos</button><div id="ttPhBox"></div>':'')+btn+'</div>';
+    (t.read_on?'<button class="chip ttPh" style="margin-top:8px">See the buyer\'s photos</button><div class="ttPhBox"></div>':'')+btn+'</div>';
 }
-function wireTT(c){
-  var p=document.getElementById('ttPh'); if(p)p.onclick=function(){var b=document.getElementById('ttPhBox');p.disabled=true;b.textContent='Asking TikTok…';
+// box: the same block can stand on Receive and on the case page at once
+function wireTT(c,box){
+  var at=function(k){return document.querySelector('#'+box+' .'+k)};
+  var p=at('ttPh'); if(p)p.onclick=function(){var b=at('ttPhBox');p.disabled=true;b.textContent='Asking TikTok…';
     fetch('/api/returns/'+c.id+'/buyer-photos').then(function(r){return r.json()}).then(function(d){p.disabled=false;
       if(!d.ok){b.textContent=d.error||'Failed';return;} var ok=function(u){return /^https:\/\//.test(u||'');};
       b.innerHTML=d.notes.map(function(n){return '<div style="font-size:13px;margin-top:6px">“'+esc(n)+'”</div>'}).join('')+'<div class="gal">'+d.photos.filter(ok).map(function(u){return '<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer"><img referrerpolicy="no-referrer" alt="Photo from the buyer" src="'+esc(u)+'"></a>'}).join('')+
         d.videos.filter(function(v){return ok(v.url)}).map(function(v){return '<a class="chip" href="'+esc(v.url)+'" target="_blank" rel="noopener noreferrer">▶ Video</a>'}).join('')+'</div>'+(d.notes.length||d.photos.length||d.videos.length?'':'<div class="muted" style="font-size:13px">The buyer sent no photos.</div>');
     }).catch(function(){p.disabled=false;b.textContent='No connection';});};
-  var y=document.getElementById('ttYes'); if(y)y.onclick=function(){askTT(c,'approve');};
-  var n=document.getElementById('ttNo'); if(n)n.onclick=function(){askTT(c,'reject');};
+  var y=at('ttYes'); if(y)y.onclick=function(){askTT(c,'approve');};
+  var n=at('ttNo'); if(n)n.onclick=function(){askTT(c,'reject');};
 }
 function askTT(c,what){
   var t=c.tiktok,yes=what==='approve',it=(t.items||[]).map(function(i){return esc(i.name)}).join('<br>'),v=document.createElement('div');v.className='veil';
@@ -140,6 +142,6 @@ function prodLine(c,it){
   if(it.product_why==='back')return '<div class="prod">Already back in stock since the order was cancelled</div>';
   return '<div class="prod q">Product not known</div><div class="prodscan"><input data-pi="'+(+it.id)+'" placeholder="Scan the product barcode" aria-label="Scan the product barcode"></div>';
 }
-function wireProd(c,again){document.querySelectorAll('.prodscan input').forEach(function(i){i.addEventListener('keydown',function(e){if(e.key!=='Enter')return;e.preventDefault();var v=this.value.trim();if(!v)return;
+function wireProd(c,box,again){document.querySelectorAll('#'+box+' .prodscan input').forEach(function(i){i.addEventListener('keydown',function(e){if(e.key!=='Enter')return;e.preventDefault();var v=this.value.trim();if(!v)return;
   post('/api/returns/'+c.id+'/items/'+this.getAttribute('data-pi')+'/product',{code:v}).then(function(x){toast(x.ok?'✓ '+(x.name||x.sku):(x.error||'Failed'));if(x.ok)again();});});});}
 '''
