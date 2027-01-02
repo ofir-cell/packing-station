@@ -15806,6 +15806,7 @@ load();
 </body></html>'''
 
 
+from templates_returns_way import WAY_CSS, WAY_VIEW, WAY_JS
 RETURNS_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Returns</title>
 __NAVBAR_CSS__
@@ -15856,11 +15857,11 @@ tr.row{cursor:pointer}tr.row:hover td{background:#faf8ff}tr.urgent td{background
 .acts .green{border-color:#a7f3d0;color:#166534;background:#ecfdf5}
 .muted{color:#6b7280}.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#111827;color:#fff;padding:12px 20px;border-radius:12px;font-weight:700;display:none;z-index:50}
 .hidden{display:none}
-</style></head><body>
+/*WAY_CSS*/</style></head><body>
 __NAVBAR__
 <div class="wrap">
   <h1>↩︎ Returns</h1>
-  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabQ">📦 Queue</button></div>
+  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button></div>
 
   <!-- RECEIVE -->
   <div id="vRec">
@@ -15870,7 +15871,7 @@ __NAVBAR__
       <div id="recMatch"></div>
     </div>
   </div>
-
+<!--WAY_VIEW-->
   <!-- QUEUE -->
   <div id="vQ" class="hidden">
     <div class="filters">
@@ -15894,23 +15895,26 @@ function fmtTags(v){ // ai_tags may arrive as a JSON-string array, a real array,
   if(!Array.isArray(arr))arr=[arr];
   return arr.map(function(x){x=String(x).trim();return x?('<span style="display:inline-block;font-size:11px;font-weight:800;background:#ede9fe;color:#6d28d9;border-radius:20px;padding:2px 9px;margin:2px">'+esc(x)+'</span>'):''}).join('');
 }
-function show(v){['vRec','vQ','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
-document.getElementById('tabRec').onclick=function(){this.classList.add('on');document.getElementById('tabQ').classList.remove('on');show('vRec');};
-document.getElementById('tabQ').onclick=function(){this.classList.add('on');document.getElementById('tabRec').classList.remove('on');show('vQ');loadQueue();};
+function show(v){['vRec','vWay','vQ','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
+function tab(id,v,then){document.getElementById(id).onclick=function(){['tabRec','tabWay','tabQ'].forEach(function(t){document.getElementById(t).classList.toggle('on',t===id)});show(v);if(then)then();};}
+tab('tabRec','vRec'); tab('tabWay','vWay',function(){loadWay();}); tab('tabQ','vQ',function(){loadQueue();});
 
 // ---- RECEIVE ----
 var CUR=null, CUR_TYPE='customer_return';
 var CONDS=['Sealed — resellable','Opened — resellable','Damaged','Empty','Wrong item'];
 document.getElementById('recTrk').addEventListener('keydown',function(e){
   if(e.key!=='Enter')return; e.preventDefault();
-  var trk=this.value.trim(); if(!trk)return;
+  var trk=this.value.trim(); if(trk)receive(trk);
+});
+var NEXT=[];   // other TikTok returns in the same box
+function receive(trk){
   fetch('/api/returns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tracking_in:trk})})
    .then(function(r){return r.json()}).then(function(d){
      if(d.duplicate){ if(confirm(d.error+' Open it?')){openCase(d.existing_id);} return; }
      if(!d.ok){toast(d.error||'Failed');return;}
-     CUR=d.id; loadRecCase(d.id);
+     NEXT=d.more||[]; CUR=d.id; loadRecCase(d.id);
    });
-});
+}
 function loadRecCase(id){
   fetch('/api/returns/'+id).then(function(r){return r.json()}).then(function(d){
     var c=d.case; CUR_TYPE=c.return_type||'customer_return';
@@ -15920,7 +15924,9 @@ function loadRecCase(id){
        '<div class="kv"><span>Order</span><b>'+esc(c.order_id||'—')+'</b></div>'+
        '<div class="kv"><span>Customer</span><b>'+esc((c.customer_username||'')+' · '+(c.customer_name||''))+'</b></div>'+
        '<div class="kv"><span>Live</span><b>'+esc(c.import_label||'—')+'</b></div>')
-      :'<div class="kv" style="color:#b91c1c;font-weight:800">⚠ No matching outbound shipment — you can still save this return.</div>';
+      :'<div class="kv" style="color:#b91c1c;font-weight:800">⚠ No matching outbound shipment — you can still save this return.</div><button class="chip" id="recFind" style="margin:6px 0">Find it in On the way</button>';
+    if(NEXT.length)head='<div style="background:#fef3c7;border-radius:10px;padding:9px 12px;font-weight:800;font-size:13.5px;margin-bottom:8px">This box holds '+(NEXT.length+1)+' returns. Save this one and the next one opens.</div>'+head;
+    head+=ttBlock(c,false);
     var types=[['customer_return','Customer return'],['rts','RTS'],['refused','Refused'],['unknown','Unknown']];
     var tChips=types.map(function(t){return '<span class="chip'+(t[0]===CUR_TYPE?' on':'')+'" data-t="'+t[0]+'">'+t[1]+'</span>'}).join('');
     var labels=['outside','contents','damage'];
@@ -15930,7 +15936,7 @@ function loadRecCase(id){
     }).join('')+'<label class="ph">＋<input type="file" accept="image/*" capture="environment" data-label="other" style="display:none"></label>';
     var items=(c.items||[]).map(function(it,i){
       var opts=CONDS.map(function(x){return '<option'+((it.condition===x)?' selected':'')+'>'+x+'</option>'}).join('');
-      return '<div class="item"><span class="sk">'+esc(it.sku||'#')+'</span><span class="nm">'+esc(it.product_name||'')+'</span>'+
+      return '<div class="item"><span class="sk">'+esc(it.sku||'#')+'</span><span class="nm">'+esc(it.product_name||'')+(c.tiktok||it.product_why?prodLine(c,it):'')+'</span>'+
         '<input type="number" class="rqty" data-i="'+i+'" value="'+(it.qty_received||it.qty_expected||1)+'" style="width:52px" title="qty received">'+
         '<select class="rcond" data-i="'+i+'">'+opts+'</select></div>';
     }).join('')||'<div class="muted" style="padding:8px">No items linked — add via the detail screen.</div>';
@@ -15941,6 +15947,8 @@ function loadRecCase(id){
       '<label>Items — qty received + condition</label>'+items+
       '<button class="btn" id="recSave">✓ Save return → next package</button>';
     // wire
+    wireTT(c); wireProd(c,function(){loadRecCase(id);});
+    var fb=document.getElementById('recFind'); if(fb)fb.onclick=function(){WPICK=id;WF='';document.getElementById('tabWay').click();};
     document.querySelectorAll('#recTypes .chip').forEach(function(ch){ch.onclick=function(){
       CUR_TYPE=this.getAttribute('data-t');document.querySelectorAll('#recTypes .chip').forEach(function(x){x.classList.remove('on')});this.classList.add('on');};});
     document.querySelectorAll('#recPhotos input[type=file]').forEach(function(inp){inp.onchange=function(){
@@ -15954,7 +15962,7 @@ function loadRecCase(id){
         return {sku:it.sku,product_name:it.product_name,qty_expected:it.qty_expected,qty_received:q?+q.value:0,condition:cd?cd.value:''};});
       var p1=fetch('/api/returns/'+CUR+'/items',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items:its})});
       var p2=fetch('/api/returns/'+CUR,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({return_type:CUR_TYPE,status:'received'})});
-      Promise.all([p1,p2]).then(function(){toast('✓ Saved return #'+CUR);document.getElementById('recTrk').value='';document.getElementById('recMatch').innerHTML='';CUR=null;document.getElementById('recTrk').focus();});
+      Promise.all([p1,p2]).then(function(){toast('✓ Saved return #'+CUR); if(NEXT.length){CUR=NEXT.shift();loadRecCase(CUR);return;}document.getElementById('recTrk').value='';document.getElementById('recMatch').innerHTML='';CUR=null;document.getElementById('recTrk').focus();});
     };
   });
 }
@@ -15970,7 +15978,7 @@ function loadQueue(){
       return '<tr class="row" data-id="'+c.id+'"><td><b>#'+c.id+'</b></td><td class="muted">'+esc((c.created_at||'').replace('T',' ').slice(5,16))+'</td>'+
         '<td class="muted">…'+esc((c.tracking_in||'').slice(-6))+'</td><td>'+(c.platform?('<span class="pill '+esc(pl)+'">'+esc(c.platform)+'</span>'):'—')+'</td>'+
         '<td>'+esc(c.customer_username||c.customer_name||'—')+'</td><td>'+(c.item_count||'')+'</td><td>'+(c.photo_count||0)+'</td>'+
-        '<td><span class="st '+esc(c.status)+'">'+esc(c.status)+'</span></td></tr>';
+        '<td><span class="st '+esc(c.status)+'">'+esc(c.status)+'</span>'+(c.tiktok&&c.tiktok.open&&!(c.tiktok.answer&&c.tiktok.answer.state==='sent')?'<div style="margin-top:4px">'+(dueBy(c.tiktok.deadline)||'<span class="sm">Answer TikTok</span>')+'</div>':'')+'</td></tr>';
     }).join(''):'<tr><td colspan="8" class="muted" style="padding:14px">No returns yet</td></tr>';
     document.querySelectorAll('#qrows .row').forEach(function(tr){tr.onclick=function(){openCase(+this.getAttribute('data-id'))};});
   });
@@ -15987,12 +15995,12 @@ function openCase(id){
     var gal=(c.photos||[]).map(function(p){return '<img src="'+p.view_url+'" title="'+esc(p.label)+'">'}).join('')||'<span class="muted">No photos</span>';
     var decChips=DEC.map(function(x){return '<span class="chip'+(c.decision===x?' on':'')+'" data-d="'+x+'">'+x.replace(/_/g,' ')+'</span>'}).join('');
     var log=(c.log||[]).map(function(l){return '<div class="log"><span class="who">'+esc(l.actor)+'</span> '+esc(l.action)+(l.new_value?(' → <b>'+esc(l.new_value)+'</b>'):'')+' <span class="muted">· '+esc((l.at||'').replace('T',' ').slice(5,16))+'</span></div>'}).join('');
-    var items=(c.items||[]).map(function(it){return '<div class="kv"><span>'+esc((it.sku||'')+' '+(it.product_name||''))+'</span><b>'+esc(it.condition||'—')+' · ×'+(it.qty_received||0)+'</b></div>'}).join('');
+    var items=(c.items||[]).map(function(it){return '<div class="kv"><span>'+esc((it.sku||'')+' '+(it.product_name||''))+prodLine(c,it)+'</span><b>'+esc(it.condition||'—')+' · ×'+(it.qty_received||0)+'</b></div>'}).join('');
     document.getElementById('vDet').innerHTML=
       '<button class="chip" id="backBtn" style="margin-bottom:10px">← Queue</button>'+
       '<div class="card"><h1 style="font-size:19px">Case #'+c.id+' <span class="st '+esc(c.status)+'">'+esc(c.status)+'</span></h1>'+
         '<div class="muted" style="font-size:13px">'+esc((c.customer_username||'')+' · '+(c.platform||'')+' · order '+(c.platform_order_no||c.order_id||'—')+' · '+(c.import_label||''))+'</div>'+
-        '<div class="gal">'+gal+'</div></div>'+
+        '<div class="gal">'+gal+'</div></div>'+ttBlock(c,true)+
       '<div class="block"><h3>Items returned</h3>'+(items||'<span class="muted">—</span>')+'</div>'+
       '<div class="block ai"><h3>🤖 AI Chief of Staff</h3>'+
         '<div class="kv"><span>Order #</span><b>'+esc(c.platform_order_no||'—')+'</b></div>'+
@@ -16006,6 +16014,7 @@ function openCase(id){
         '<div style="display:flex;gap:8px;margin-top:8px"><input id="noteIn" placeholder="Add a note…" style="flex:1;border:1.5px solid var(--border,#e4e7ec);border-radius:10px;padding:8px"><button class="chip" id="noteBtn">Add</button></div></div>'+
       '<label>Warehouse action</label><div class="acts"><button class="green" data-a="restocked">✓ Restocked</button><button data-a="discarded">🗑 Discarded</button><button data-a="reshipped">📮 Reshipped</button></div>';
     show('vDet');
+    wireTT(c); wireProd(c,function(){openCase(id);});
     document.getElementById('backBtn').onclick=function(){document.getElementById('tabQ').click();};
     document.querySelectorAll('#decChips .chip').forEach(function(ch){ch.onclick=function(){
       var dec=this.getAttribute('data-d');
@@ -16015,13 +16024,17 @@ function openCase(id){
       fetch('/api/returns/'+id+'/notes',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note:n})}).then(function(){openCase(id);});};
     document.querySelectorAll('.acts button').forEach(function(b){b.onclick=function(){var a=this.getAttribute('data-a');
       if(!confirm('Mark as '+a+'?'))return;
-      fetch('/api/returns/'+id+'/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})})
-       .then(function(r){return r.json()}).then(function(x){if(x.ok){toast('✓ '+a);openCase(id);}else toast(x.error||'Failed');});};});
+      var go=function(b){post('/api/returns/'+id+'/action',b).then(function(x){
+        if(x.ok){toast('✓ '+a+(a==='restocked'?', '+x.units+' unit(s) back in stock':''));openCase(id);}
+        else if(x.need_product){if(confirm(x.error+' Press OK only to close it without adding these to stock.'))go({action:a,without_stock:true});}
+        else toast(x.error||'Failed');});};
+      go({action:a});};});
   });
 }
+/*WAY_JS*/
 document.getElementById('recTrk').focus();
 </script>
-</body></html>'''
+</body></html>'''.replace('/*WAY_CSS*/',WAY_CSS).replace('<!--WAY_VIEW-->',WAY_VIEW).replace('/*WAY_JS*/',WAY_JS)
 
 
 # ── CS Hub (cycle-66d) — Inbox + Ticket page + Dashboard in one screen ─────────
