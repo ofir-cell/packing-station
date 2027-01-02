@@ -15508,7 +15508,17 @@ body{font-family:'DM Sans',-apple-system,sans-serif;background:#ffffff;color:var
 .nbbar input{border:1.5px solid var(--border);border-radius:8px;padding:9px 10px;font-size:14px;font-family:inherit}
 .nbbar #nbAssign{border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:800;padding:10px 14px;cursor:pointer;white-space:nowrap}
 .nbbar #nbAssign:disabled{opacity:.5;cursor:not-allowed}
+.nbstick{position:sticky;top:0;z-index:5;background:#eff6ff;padding:8px 0 6px;margin-bottom:4px}
+.nbstick input,.nbstick #nbAssign{min-height:44px}
 .nbhint{font-size:12px;color:#1e40af;margin-bottom:8px}
+.nbsug{display:flex;gap:8px;overflow-x:auto;padding:2px 0 6px}
+.nbsug:empty{display:none}
+.nbopt{flex:0 0 auto;width:210px;display:flex;gap:8px;align-items:center;text-align:left;background:#fff;border:2px solid var(--border);border-radius:10px;padding:7px 9px;min-height:54px;cursor:pointer;font-family:inherit;color:var(--text)}
+.nbopt.on{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.2)}
+.nbopt img{width:38px;height:38px;object-fit:cover;border-radius:6px;flex:0 0 auto}
+.nbopt b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:12.5px;line-height:1.25}
+.nbopt span{font-size:11.5px;color:#4b5563}
+.nbbig{align-self:flex-start;background:none;border:0;color:#2563eb;font-weight:800;font-size:12px;cursor:pointer;padding:6px 0;font-family:inherit}
 .nbgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
 .nbcard{position:relative;background:#fff;border:2px solid var(--border);border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px;cursor:pointer}
 .nbcard.sel{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.2)}
@@ -15538,13 +15548,14 @@ function loadShows(){
     if(!d.ok||!d.shows.length){el.innerHTML='';document.getElementById('main').innerHTML='<div class="empty">No products were scanned in a live in the last 3 weeks.</div>';return;}
     el.innerHTML=d.shows.map(function(s,i){
       return '<button class="show'+(s.label===SHOW?' on':'')+'" data-i="'+i+'"><div class="nm">'+esc(s.label)+'</div>'+
-        '<div class="meta">'+(s.todo?'<span class="badge b-todo">'+s.todo+' to do</span>':'<span class="badge b-done">all done</span>')+
+        '<div class="meta">'+(s.photos?'<span class="badge b-todo">'+s.photos+' photos to name</span> ':'')+
+        (s.todo?'<span class="badge b-todo">'+s.todo+' to do</span>':(s.photos?'':'<span class="badge b-done">all done</span>'))+
         ' &middot; '+s.products+' products</div></button>';
     }).join('');
     Array.prototype.forEach.call(el.querySelectorAll('.show'),function(b){
       b.addEventListener('click',function(){pick(d.shows[+b.getAttribute('data-i')].label);});
     });
-    if(!SHOW){var first=d.shows.filter(function(s){return s.todo;})[0]||d.shows[0];pick(first.label);}
+    if(!SHOW){var first=d.shows.filter(function(s){return s.photos;})[0]||d.shows.filter(function(s){return s.todo;})[0]||d.shows[0];pick(first.label);}
   });
 }
 function pick(label){
@@ -15560,61 +15571,86 @@ function render(){
   m.innerHTML='<div id="nbwrap"></div><div class="bar-row"><div class="bar"><i style="width:'+pct+'%"></i></div>'+
     '<div class="bar-txt" id="bartxt">'+d.done+' of '+d.total+' done</div>'+
     '<label class="tgl"><input type="checkbox" id="onlytodo"'+(ONLY_TODO?' checked':'')+'> Only what needs work</label></div>'+
-    (rows.length?'<div class="list">'+rows.map(card).join('')+'</div>':'<div class="empty">Everything from this live is done.</div>');
+    (rows.length?'<div class="list">'+rows.map(card).join('')+'</div>':'<div class="empty">No other product from this live needs work.</div>');
   document.getElementById('onlytodo').addEventListener('change',function(e){ONLY_TODO=e.target.checked;render();});
   Array.prototype.forEach.call(m.querySelectorAll('.card'),wire);
   loadNB();
 }
-// No-barcode photos taken during the live: see the photos, select the ones that are the SAME item,
-// then give them one name + our COST (the sale price comes from the CSV later).
+// No-barcode photos: select the ones that are the SAME item, then say which product it is. Picking a
+// product we already have takes the units off that product; a new name makes a new product.
+var NBPICK=null,NBT=null,NBQ=0;
 function nbSelCount(){return document.querySelectorAll('.nbcard.sel').length;}
-function nbUpdateBar(){var n=nbSelCount();var b=document.getElementById('nbAssign');if(b){b.textContent='Assign to selected ('+n+')';b.disabled=(n===0);}}
+function nbUpdateBar(){var n=nbSelCount(),b=document.getElementById('nbAssign');if(!b)return;
+  var nm=document.getElementById('nbName').value.trim();
+  b.textContent=(nm&&!NBPICK?'Save as a new product':'Assign to selected')+' ('+n+')';b.disabled=(n===0||!nm);}
+function nbSuggest(){
+  var q=document.getElementById('nbName').value.trim(),box=document.getElementById('nbSug'),me=++NBQ;
+  if(q.length<2){box.innerHTML='';return;}
+  fetch('/api/live/name-suggest?q='+encodeURIComponent(q)).then(function(r){return r.json();}).then(function(d){
+    if(me!==NBQ||!d.ok)return;
+    box.innerHTML=d.items.map(function(p,i){return '<button type="button" class="nbopt" data-i="'+i+'">'+(p.image_url?'<img src="'+esc(p.image_url)+'" alt="">':'')+
+      '<div><b>'+esc(p.name)+'</b><span>'+(p.on_hand||0)+' in stock</span></div></button>';}).join('');
+    document.getElementById('nbMsg').textContent=d.items.length?'Is it one of these? Tap it, so the units come off that product.':'';document.getElementById('nbMsg').className='nbmsg';
+    Array.prototype.forEach.call(box.querySelectorAll('.nbopt'),function(el){el.addEventListener('click',function(){
+      NBPICK=d.items[+el.getAttribute('data-i')];document.getElementById('nbName').value=NBPICK.name;
+      Array.prototype.forEach.call(box.querySelectorAll('.nbopt'),function(x){x.classList.toggle('on',x===el);});
+      document.getElementById('nbMsg').textContent='';nbUpdateBar();});});
+  }).catch(function(){});
+}
 function loadNB(){
-  if(!SHOW)return;var w=document.getElementById('nbwrap');if(!w)return;
-  fetch('/api/live/gaps?show='+encodeURIComponent(SHOW)).then(function(r){return r.json();}).then(function(d){
+  if(!SHOW)return;var w=document.getElementById('nbwrap');if(!w)return;var label=SHOW;NBPICK=null;
+  fetch('/api/live/gaps?show='+encodeURIComponent(label)).then(function(r){return r.json();}).then(function(d){
+    if(label!==SHOW)return;
     if(!d||!d.ok){w.innerHTML='';return;}
-    var ph=d.gaps.filter(function(g){return g.has_photo&&g.missing.indexOf('product')>=0;});
-    if(!ph.length){w.innerHTML='';return;}
-    w.innerHTML='<div class="nbsec"><div class="nbhd">📷 No-barcode photos — select the same item, then name + cost ('+ph.length+')</div>'+
-      '<div class="nbbar"><input id="nbName" placeholder="Product name" style="flex:2;min-width:150px">'+
-        '<input id="nbCost" inputmode="decimal" placeholder="$ our cost" style="flex:1;min-width:90px">'+
+    var need=d.gaps.filter(function(g){return g.missing.indexOf('product')>=0;});
+    var ph=need.filter(function(g){return g.has_photo;}),blind=need.length-ph.length;
+    var note=blind?'<div class="nbhint" id="nbBlind">'+blind+' more sold stickers in this live have no product and no photo. They can\\u2019t be named here, so their units stay in stock.</div>':'';
+    if(!ph.length){w.innerHTML=note;return;}
+    w.innerHTML='<div class="nbsec"><div class="nbhd">\\uD83D\\uDCF7 No-barcode photos: which product is it? ('+ph.length+')</div>'+
+      '<div class="nbstick"><div class="nbbar"><input id="nbName" autocomplete="off" aria-label="Product name" placeholder="Product name, a few words" style="flex:2;min-width:150px">'+
+        '<input id="nbCost" inputmode="decimal" aria-label="Our cost" placeholder="$ our cost" style="flex:1;min-width:90px">'+
         '<button id="nbAssign" disabled>Assign to selected (0)</button></div>'+
-      '<div class="nbhint">Tap the photos that are the same product, enter name + cost, then Assign — applies to all selected.</div>'+
-      '<div class="nbmsg" id="nbMsg"></div>'+
-      '<div class="nbgrid">'+ph.map(function(g){var pb=(g.part?('P'+g.part+'·'):'');
+      '<div class="nbsug" id="nbSug"></div><div class="nbmsg" id="nbMsg"></div></div>'+
+      '<div class="nbhint">Tap every photo of the same item, type a few words of its name and pick it from the list. One save covers all the photos you selected.</div>'+note+
+      '<div class="nbgrid">'+ph.map(function(g){var pb=(g.part?('P'+g.part+'\\u00b7'):'');
         var isComp=(g.kind==='bundle_component');
         return '<div class="nbcard" data-s="'+esc(g.sticker)+'" data-p="'+(g.part||0)+'" data-q="'+(g.qty||1)+'"'+
           ' data-kind="'+(isComp?'bundle_component':'sticker')+'" data-csku="'+esc(g.component_sku||'')+'">'+
-          '<div class="nbtick">✓</div>'+
-          '<img src="'+esc(g.photo_view_url)+'" class="nbimg">'+
-          '<div class="nbst">'+(isComp?'🧩 bundle · ':'')+pb+'#'+esc(g.sticker)+(isComp?'':(' · '+(g.qty||1)+' sold'))+'</div></div>';
+          '<div class="nbtick">\\u2713</div>'+
+          '<img src="'+esc(g.photo_view_url)+'" class="nbimg" alt="" loading="lazy">'+
+          '<div class="nbst">'+(isComp?'\\uD83E\\uDDE9 bundle \\u00b7 ':'')+pb+'#'+esc(g.sticker)+(isComp?'':(' \\u00b7 '+(g.qty||1)+' sold'))+'</div>'+
+          '<button type="button" class="nbbig">Bigger photo</button></div>';
       }).join('')+'</div></div>';
     Array.prototype.forEach.call(w.querySelectorAll('.nbcard'),function(el){
-      el.addEventListener('click',function(ev){
-        // tap the image to zoom (new tab) only via long-press is overkill; single tap toggles select
-        el.classList.toggle('sel');nbUpdateBar();
-      });
+      el.addEventListener('click',function(){el.classList.toggle('sel');nbUpdateBar();});
+      el.querySelector('.nbbig').addEventListener('click',function(ev){ev.stopPropagation();window.open(el.querySelector('.nbimg').src,'_blank');});
     });
+    document.getElementById('nbName').addEventListener('input',function(){NBPICK=null;nbUpdateBar();clearTimeout(NBT);NBT=setTimeout(nbSuggest,250);});
     document.getElementById('nbAssign').addEventListener('click',function(){
       var sel=Array.prototype.slice.call(document.querySelectorAll('.nbcard.sel'));
       if(!sel.length)return;
       var name=document.getElementById('nbName').value.trim();
       var cost=document.getElementById('nbCost').value.trim();
-      var msg=document.getElementById('nbMsg');
+      var msg=document.getElementById('nbMsg'),chosen=NBPICK?NBPICK.sku:'';
       if(!name){msg.textContent='Enter a product name';msg.className='nbmsg err';return;}
-      var b=document.getElementById('nbAssign');b.disabled=true;msg.textContent='Saving…';msg.className='nbmsg';
-      var seq=Promise.resolve(),ok=0,fail=0;
+      var b=document.getElementById('nbAssign');b.disabled=true;msg.textContent='Saving\\u2026';msg.className='nbmsg';
+      var seq=Promise.resolve(),ok=0,why='';
       sel.forEach(function(el){seq=seq.then(function(){
         var isComp=el.getAttribute('data-kind')==='bundle_component';
         var url=isComp?'/api/live/kit-component-assign':'/api/live/sticker-assign';
-        var body=isComp?{component_sku:el.getAttribute('data-csku'),name:name,cost:cost}
-                       :{show:SHOW,sticker:el.getAttribute('data-s'),part:+el.getAttribute('data-p'),
-                         qty:+el.getAttribute('data-q'),name:name,cost:cost};
+        var body=isComp?{component_sku:el.getAttribute('data-csku'),name:name,cost:cost,product_sku:chosen}
+                       :{show:label,sticker:el.getAttribute('data-s'),part:+el.getAttribute('data-p'),
+                         qty:+el.getAttribute('data-q'),name:name,cost:cost,product_sku:chosen};
         return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify(body)}).then(function(r){return r.json();})
-          .then(function(x){if(x.ok)ok++;else fail++;});
+          .then(function(x){if(x.ok){ok++;el.remove();}else why=x.error||'Could not save';}).catch(function(){why='Network error, try again';});
       });});
-      seq.then(function(){msg.textContent='✓ Assigned '+ok+(fail?(' · '+fail+' failed'):'');msg.className='nbmsg '+(fail?'err':'ok');pick(SHOW);});
+      seq.then(function(){
+        msg.textContent=ok?('\\u2713 '+ok+(ok===1?' photo':' photos')+' named'+(why?' \\u00b7 '+(sel.length-ok)+' not saved: '+why:'')):why;msg.className='nbmsg '+(why?'err':'ok');
+        if(!why){document.getElementById('nbName').value='';document.getElementById('nbCost').value='';document.getElementById('nbSug').innerHTML='';NBPICK=null;}
+        nbUpdateBar();
+        var left=document.querySelectorAll('.nbcard').length,h=document.querySelector('.nbhd');if(h)h.textContent='\\uD83D\\uDCF7 No-barcode photos: which product is it? ('+left+')';
+        loadShows();});
     });
   });
 }

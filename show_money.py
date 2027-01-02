@@ -14,6 +14,7 @@ Where the figures come from
 Money is kept in whole cents. Costs are negative, as TikTok sends them, so a show's figures add up.
 """
 import re
+import time
 from datetime import datetime, timedelta
 
 import pack_pace
@@ -124,10 +125,19 @@ class Refused(Exception):
     pass
 
 
+AGAIN = (2, 5, 15)        # seconds before asking TikTok again
+
+
 def _pages(get, path, params, key, cap):
     token, out = "", []
     for _ in range(cap):
-        res = get(path, dict(params, **({"page_token": token} if token else {})))
+        for pause in AGAIN + (None,):
+            res = get(path, dict(params, **({"page_token": token} if token else {})))
+            # TikTok now and then answers one of the thousands of calls of a full load with an error of its own.
+            # Asked again it usually works; a missing permission (105...) doesn't.
+            if not res.get("code") or str(res["code"]).startswith("105") or pause is None:
+                break
+            time.sleep(pause)
         if res.get("code"):
             raise Refused("%s %s" % (res.get("code"), str(res.get("message") or "")[:160]))
         d = res.get("data") or {}

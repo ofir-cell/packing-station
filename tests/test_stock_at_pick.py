@@ -260,14 +260,22 @@ def test_recount_from_orders_agrees(w):
         assert (w.left("A"), w.left("B")) == before
 
 
-def test_past_orders_are_reported_not_changed(w):
-    w.product("A"); w.product("B"); w.match("1", "A"); w.match("2", "A")
-    base = w.client.get("/api/inventory/past-orders").get_json()
-    w.order("1", status="packed"); w.order("3", qty=2, status="packed"); k = w.order("2", status="packed"); w.order("1")
-    w.do("_kit_ensure"); w.q("INSERT INTO show_kit(import_label,sticker_sku,part,component_sku) VALUES(?,'2',0,?)", w.show, "B" + w.t)
-    w.q("UPDATE shipment_items SET depleted_qty=1, depleted_sku='**KIT**' WHERE shipment_id=?", k)
-    d = w.client.get("/api/inventory/past-orders").get_json()
-    assert [d[x]["units"] - base[x]["units"] for x in ("matched", "bundle_first", "no_product")] == [1, 1, 2] and w.left("A") == 100
+def test_the_check_from_scans_agrees_with_the_pick(w):
+    """The real app writes the logs, the stock check reads them: same answer, and it changes nothing."""
+    with w.A.app.test_request_context(): w.product("A", 0); w.do("_receive_stock", "A" + w.t, 50, 2); w.product("B", 0); w.do("_receive_stock", "B" + w.t, 50, 2)
+    a, b = (w.q("SELECT barcode FROM products WHERE sku=?", k + w.t)[0]["barcode"] for k in "AB")
+    s, p, k, gone = (w.order(str(i)) for i in range(1, 4 + 1)); un = w.order("9", status="packed")
+    w.scan(s, a); w.scan(s, a); w.scan(p, a); w.pack(p)
+    for code in (a, b): w.post("/api/pick/item/%d/kit-add" % w.line(k), code=code)
+    def row(x, url="/api/inventory/rebuild"):
+        d = w.client.get(url).get_json(); assert d["ok"]; return {r["sku"]: r for r in d["rows"]}.get(x + w.t), d
+    for x, n in (("A", 3), ("B", 1)):
+        r, d = row(x); assert (r["in"], r["out"], r["calc"], r["today"], r["why"]) == (50, n, 50 - n, 50 - n, []) and w.left(x) == 50 - n
+    assert d["total"]["unknown"] >= 1
+    w.q("UPDATE shipments SET import_label='Old' || ? WHERE shipment_id=?", w.t, gone); w.q("INSERT INTO order_events(shipment_id,action) VALUES(?,'packed')", p)
+    w.q("DELETE FROM shipment_items WHERE shipment_id=?", p); w.q("DELETE FROM shipments WHERE shipment_id=?", p)      # its show was deleted
+    w.q("DELETE FROM show_product_map WHERE import_label=? AND sticker_sku='2'", w.show)
+    r, d = row("A"); assert r["out"] == 3 and r["calc"] == 47 and d["total"]["deleted_boxes"] >= 1
 
 
 # ── what comes in ──
@@ -340,4 +348,4 @@ def test_only_an_admin_combines_or_sees_invoice_costs(w):
     with w.A.update_json(w.A.USERS_FILE) as users: users["mgr-p"] = {"password": "x", "role": "manager", "name": "M", "org": w.A.DEFAULT_ORG}
     with w.client.session_transaction() as s: s.update(user="mgr-p", role="manager", roles=["manager"], name="M")
     assert w.client.post("/api/products/combine", json={"keep": "a", "other": "b"}, headers=w.hdr).status_code == 403
-    for u in ("invoices", "past-orders"): assert w.client.get("/api/inventory/" + u).status_code == 403
+    for u in ("invoices", "rebuild"): assert w.client.get("/api/inventory/" + u).status_code == 403

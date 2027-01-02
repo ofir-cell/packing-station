@@ -51,7 +51,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .fcard .fv{font-size:25px;font-weight:800;letter-spacing:-.02em;line-height:1.2;margin-top:2px}.fcard .vs{font-size:12.5px;margin-top:3px}
 .linkbtn{border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;padding:0;text-align:left}
 .checks{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
-.past{font-size:13px;color:var(--t2);margin-bottom:20px}.past ul{margin:8px 0 0 18px}.past li{margin-top:3px}.past b{color:var(--ink)}
+.past{font-size:13px;color:var(--t2);margin-bottom:20px}
 .inv{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:10px;overflow:hidden}.inv.wait{border-color:#f0d49a;background:var(--amber-bg)}
 .inv summary,.inv .ih{display:flex;gap:14px;align-items:baseline;padding:13px 16px;cursor:pointer;flex-wrap:wrap}.inv .ih{cursor:default}
 .inv summary b,.inv .ih b{font-size:14.5px}.inv .sp{flex:1}.inv table{width:100%;border-collapse:collapse;font-size:13px}
@@ -174,6 +174,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .itable th{text-align:left;font-size:10px;font-weight:800;color:var(--t3);text-transform:uppercase;letter-spacing:.4px;padding:8px;border-bottom:1px solid var(--line)}
 .itable td{padding:7px 8px;border-bottom:1px solid var(--line2);vertical-align:middle}
 .itable input{border:1px solid var(--line);border-radius:8px;padding:6px 8px;font-size:13px;font-family:inherit;width:100%;font-variant-numeric:tabular-nums}
+.isame{max-width:190px;padding:7px 8px;border:1px solid #f59e0b;border-radius:8px;font:inherit;font-size:12.5px;background:#fff;color:inherit}
 .imatch{font-size:11px;font-weight:800;border-radius:999px;padding:3px 9px;white-space:nowrap}
 .imatch.y{background:var(--emer-bg);color:var(--emer)}.imatch.n{background:#f1f0ec;color:var(--t2)}
 .icode{font-family:ui-monospace,Menlo,monospace;font-weight:800;color:var(--accent)}
@@ -225,7 +226,7 @@ __NAVBAR__
   <div id="value"></div>
   <div id="flow"></div>
   <div class="checks" id="checks"></div>
-  <div class="past" id="past" style="display:none"><button type="button" class="linkbtn" id="pastBtn">Check past orders for units that never came off stock</button><div id="pastOut"></div></div>
+  <div class="past" id="past" style="display:none"><a class="linkbtn" href="/admin/stock-check" id="pastBtn" style="text-decoration:none">Does this look wrong? Compare it with all invoices and scans</a></div>
   <div class="searchbar"><div class="search"><span class="mg">⌕</span><input id="q" placeholder="Search by name, SKU or barcode…"></div></div>
   <div class="fbar"><span id="fbar"></span><span class="sp"></span>
     <select class="fsel" id="fCat" aria-label="Category"><option value="">All categories</option></select>
@@ -597,18 +598,7 @@ $('cleanBtn').addEventListener('click',function(){
   }).catch(function(){b.disabled=false;toast('Network error',true);});
 });
 
-// ---- past orders and invoices ----
-$('pastBtn').addEventListener('click',function(){
-  $('pastOut').textContent='Checking\u2026';
-  fetch('/api/inventory/past-orders').then(function(r){return r.json();}).then(function(d){
-    if(!d.ok){$('pastOut').textContent=d.error||'Could not check';return;}
-    var li=function(x,t){return x.units?('<li><b class="num">'+int(x.units)+'</b> units '+t+'</li>'):'';};
-    var h=li(d.matched,'of '+int(d.matched.products)+' products were packed and never came off')+
-      li(d.bundle_first,'were the first product in a bundle, and only the others came off ('+int(d.bundle_first.products)+' products)')+
-      li(d.no_product,'left without anyone saying which product they were. Name them in After-Live Cleanup');
-    $('pastOut').innerHTML=h?('<ul>'+h+'</ul><div style="margin-top:6px">Nothing was changed. A stock take sets the right number.</div>'):'Every packed unit came off stock.';
-  }).catch(function(){$('pastOut').textContent='Network error';});
-});
+// ---- invoices ----
 function when(t){if(!t)return'';var d=new Date(t.replace(' ','T')+(/Z|[+]/.test(t)?'':(t.indexOf('T')<0?'Z':'')));return isNaN(d)?esc(t):d.toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});}
 function openInvoices(){
   $('vmodal').classList.add('on');$('vBody').innerHTML='<div class="empty">Loading\u2026</div>';
@@ -649,7 +639,9 @@ function renderPO(){
     return '<tr>'+
       '<td>'+code+'</td>'+
       '<td><input data-i="'+i+'" data-k="name" value="'+esc(disp)+'"></td>'+
-      '<td>'+(inSys?'<span class="imatch y">\u2713 in system</span>':'<span class="imatch n">new</span>')+'</td>'+
+      '<td>'+((it.similar&&it.similar.length)?'<select class="isame" data-i="'+i+'" title="Is this a product you already have?"><option value="">New product</option>'+
+        it.similar.map(function(m){return '<option value="'+esc(m.sku)+'"'+(it.store_sku===m.sku?' selected':'')+'>Same as: '+esc(m.name)+' ('+int(m.on_hand)+' in stock)</option>';}).join('')+'</select>':
+        (inSys?'<span class="imatch y">\u2713 in system</span>':'<span class="imatch n">new</span>'))+'</td>'+
       '<td><input data-i="'+i+'" data-k="qty" type="number" value="'+(it.qty||0)+'"></td>'+
       '<td><input data-i="'+i+'" data-k="unit_cost" type="number" step="0.01" value="'+(it.unit_cost||'')+'"></td>'+
       '<td><input data-i="'+i+'" data-k="target_price" type="number" step="0.01" value="'+(it.target_price||'')+'" placeholder="\u2014"></td>'+
@@ -658,6 +650,7 @@ function renderPO(){
   }).join('');
   $('iRows').querySelectorAll('input').forEach(function(inp){inp.addEventListener('input',function(){
     PO[+inp.getAttribute('data-i')][inp.getAttribute('data-k')]=inp.value;});});
+  $('iRows').querySelectorAll('.isame').forEach(function(s){s.addEventListener('change',function(){PO[+s.getAttribute('data-i')].store_sku=s.value;});});
 }
 $('iImport').addEventListener('click',function(){
   if(!PO.length)return;
