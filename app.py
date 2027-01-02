@@ -13805,7 +13805,7 @@ def _money_notice(org, platform, money, state):
         return "The TikTok connection is paused. Fees, payouts and the reserve are as of "+(datetime.fromtimestamp(at).strftime("%b %-d, %-I:%M %p") if at else "the last update")+"."
     if money:
         o=money.get("orders") or {}; some="%s of %s orders"%(format(o.get("settled",0)+o.get("estimated",0),","),format(sum(o.values()),","))
-        if platform=="tiktok" and state.get("error"): return "The last update from TikTok failed, so these figures may be old or incomplete."
+        if platform=="tiktok" and state.get("error") and not money.get("loading"): return "The last update from TikTok failed, so these figures may be old or incomplete."
         if money.get("loading"): return "TikTok's older payouts are still loading, with "+some+" of this live in so far. Fees, shipping and payouts show here once nearly all are in."
         if money.get("partial"): return "TikTok has figures for "+some+" of this live. Fees, shipping and payouts below cover only those."
         return ""
@@ -13814,7 +13814,7 @@ def _money_notice(org, platform, money, state):
     if not shops: return "No TikTok shop is connected, so fees, shipping cost and the reserve can't be shown."
     if not any(show_money.SCOPE in s for s in shops):
         return "TikTok has not given this app permission to read fees, shipping cost, payouts and the reserve yet."
-    if state.get("error"): return "The last update of fees and payouts from TikTok failed. It is tried again every 3 hours."
+    if state.get("error"): return "The last update of fees and payouts from TikTok failed. It is tried again on its own."
     return "TikTok has no fees for this live's orders yet."
 
 @app.route("/api/show-money")
@@ -13838,8 +13838,10 @@ def api_show_money():
 def _money_sync_org(org):
     """Read-only: bring TikTok's statements, estimates and live sessions of one company up to date.
     Writes only the money tables and the list of lives: it never creates or changes a show. Nothing is asked while
-    the TikTok connection is paused, and a pause in the middle stops it at the next request."""
+    the TikTok connection is paused, and a pause in the middle stops it at the next request.
+    -> True when all is up to date, False when paused, None when TikTok refused something."""
     if _tt_is_paused(org): return False
+    ok=True
     c=pdb(); shops=[dict(r) for r in c.execute("SELECT shop_id,granted_scopes FROM tiktok_shops WHERE org_id=? AND active=1",(org,)).fetchall()]; c.close()
     if any("shop_analytics" in (s["granted_scopes"] or "") for s in shops): _tt_pull_live_sessions(org,days=30)
     for shop,get in _money_shops(org,shops):
@@ -13850,8 +13852,9 @@ def _money_sync_org(org):
             except Exception as e: c.rollback(); err=str(e)[:200]; _tt_log("money sync failed for %s: %s"%(org,err))
             if err=="paused": return False
             show_money.state(c,error=err,**({} if err else {"synced":int(time.time())})); c.commit()
+            if err: ok=None
         finally: c.close()
-    return True
+    return ok
 
 def _money_shops(org, shops, until=None):
     """(shop_id, get) for each shop that granted finance. `get` only reads; it stops on a pause and, if given, at `until`."""
@@ -13872,7 +13875,7 @@ MONEY_LIVE_TEXT={"done":"Fees, payouts and reserve loaded.","estimate":"Fees and
     "waiting":"TikTok has no fees for this live's orders yet. They are added on their own when it does.",
     "later":"Fees and payouts are still loading and will be added on their own.","paused":"The TikTok connection is paused, so fees and payouts were not loaded.",
     "no_permission":"TikTok has not granted finance, so fees and payouts were not loaded.","no_orders":"This live has no orders with a time, so there was nothing to load.",
-    "failed":"Fees and payouts could not be loaded now. They are tried again every 3 hours."}
+    "failed":"Fees and payouts could not be loaded now. They are tried again on their own."}
 
 def _money_for_live(org, label, budget=90):
     """The money step of loading one live. Call it after the live's rows are committed. It reads from TikTok (or Whatnot),
@@ -13925,7 +13928,8 @@ def _money_sync_loop():
             for o in orgs:
                 last=done.get(o["org_id"])      # every 3 hours, or soon after the shop is reconnected
                 if last and last[1]==o["sc"] and time.time()-last[0]<3*3600: continue
-                if _money_sync_org(o["org_id"]): done[o["org_id"]]=(time.time(),o["sc"])   # paused: looked at again in 5 minutes
+                ok=_money_sync_org(o["org_id"])      # paused: looked at again in 5 minutes. Refused: in 15, and it goes on where it stopped
+                if ok is not False: done[o["org_id"]]=(time.time()-(0 if ok else 3*3600-900),o["sc"])
         except Exception as e: _tt_log("money loop error: %r"%e)
 
 if not STAGING_SAFE:
