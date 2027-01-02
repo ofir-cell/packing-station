@@ -192,7 +192,7 @@ DRIVER = """<script>(async function(){
     out.flow=txs('#flow .fv');out.inout=txs('.dc.flow b',[].filter.call(document.querySelectorAll('.item'),function(e){return e.textContent.indexOf('Lip Oil')>=0})[0]);
     document.getElementById('invBtn').click();await until(function(){return document.querySelector('#vBody details')},'invoices');
     out.inv=[txs('#vBody details td').join('|'),document.querySelectorAll('#vBody .wait').length];document.getElementById('vClose').click();
-    document.getElementById('pastBtn').click();await until(function(){return /Every packed/.test(tx('#pastOut'))},'past orders');
+    out.check=document.getElementById('pastBtn').getAttribute('href');
     await go(function(){document.querySelector('#checks [data-f=nocost]').click()},1,'no cost');
     out.nocost=[tx('.item .vcell'),tx('#scope span')];
     await go(function(){document.getElementById('fClear').click()},4,'show everything');
@@ -286,7 +286,7 @@ def test_the_page_filters_and_adds_up(appmod, own_company, size):
     assert r["all"] == [4, "$103"] and r["cats"] == 4 and r["scope0"] is False      # 42.50 + 60.00
     assert r["checks"] == ["1", "1", "1", "6", "0"]                                  # no cost, below zero, no barcode, units waiting on an invoice, counted by hand
     assert r["flow"] == ["12", "1", "+8", "19"] and r["inout"] == ["12", "4"]         # 12 - 1 + 8 typed in = 19
-    assert r["inv"] == ["Lip Oil|12|10", 1]
+    assert r["inv"] == ["Lip Oil|12|10", 1] and r["check"] == "/admin/stock-check"
     assert r["nocost"] == ["No cost", "The totals above are only for: No cost"]
     assert r["edited"] == ["$21.00", True]                                           # and the box being typed in keeps focus
     assert r["after"] == "$124" and r["cat"] == ["$60", "$60.00"]

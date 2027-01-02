@@ -51,7 +51,7 @@ body{font-family:'DM Sans',ui-sans-serif,system-ui,sans-serif;background:var(--b
 .fcard .fv{font-size:25px;font-weight:800;letter-spacing:-.02em;line-height:1.2;margin-top:2px}.fcard .vs{font-size:12.5px;margin-top:3px}
 .linkbtn{border:none;background:none;color:var(--accent);font:inherit;font-weight:700;cursor:pointer;padding:0;text-align:left}
 .checks{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
-.past{font-size:13px;color:var(--t2);margin-bottom:20px}.past ul{margin:8px 0 0 18px}.past li{margin-top:3px}.past b{color:var(--ink)}
+.past{font-size:13px;color:var(--t2);margin-bottom:20px}
 .inv{background:var(--card);border:1px solid var(--line);border-radius:14px;margin-bottom:10px;overflow:hidden}.inv.wait{border-color:#f0d49a;background:var(--amber-bg)}
 .inv summary,.inv .ih{display:flex;gap:14px;align-items:baseline;padding:13px 16px;cursor:pointer;flex-wrap:wrap}.inv .ih{cursor:default}
 .inv summary b,.inv .ih b{font-size:14.5px}.inv .sp{flex:1}.inv table{width:100%;border-collapse:collapse;font-size:13px}
@@ -226,7 +226,7 @@ __NAVBAR__
   <div id="value"></div>
   <div id="flow"></div>
   <div class="checks" id="checks"></div>
-  <div class="past" id="past" style="display:none"><button type="button" class="linkbtn" id="pastBtn">Check past orders for units that never came off stock</button><div id="pastOut"></div></div>
+  <div class="past" id="past" style="display:none"><a class="linkbtn" href="/admin/stock-check" id="pastBtn" style="text-decoration:none">Does this look wrong? Compare it with all invoices and scans</a></div>
   <div class="searchbar"><div class="search"><span class="mg">⌕</span><input id="q" placeholder="Search by name, SKU or barcode…"></div></div>
   <div class="fbar"><span id="fbar"></span><span class="sp"></span>
     <select class="fsel" id="fCat" aria-label="Category"><option value="">All categories</option></select>
@@ -598,18 +598,7 @@ $('cleanBtn').addEventListener('click',function(){
   }).catch(function(){b.disabled=false;toast('Network error',true);});
 });
 
-// ---- past orders and invoices ----
-$('pastBtn').addEventListener('click',function(){
-  $('pastOut').textContent='Checking\u2026';
-  fetch('/api/inventory/past-orders').then(function(r){return r.json();}).then(function(d){
-    if(!d.ok){$('pastOut').textContent=d.error||'Could not check';return;}
-    var li=function(x,t){return x.units?('<li><b class="num">'+int(x.units)+'</b> units '+t+'</li>'):'';};
-    var h=li(d.matched,'of '+int(d.matched.products)+' products were packed and never came off')+
-      li(d.bundle_first,'were the first product in a bundle, and only the others came off ('+int(d.bundle_first.products)+' products)')+
-      li(d.no_product,'left without anyone saying which product they were. Name them in After-Live Cleanup');
-    $('pastOut').innerHTML=h?('<ul>'+h+'</ul><div style="margin-top:6px">Nothing was changed. A stock take sets the right number.</div>'):'Every packed unit came off stock.';
-  }).catch(function(){$('pastOut').textContent='Network error';});
-});
+// ---- invoices ----
 function when(t){if(!t)return'';var d=new Date(t.replace(' ','T')+(/Z|[+]/.test(t)?'':(t.indexOf('T')<0?'Z':'')));return isNaN(d)?esc(t):d.toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});}
 function openInvoices(){
   $('vmodal').classList.add('on');$('vBody').innerHTML='<div class="empty">Loading\u2026</div>';
