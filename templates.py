@@ -897,6 +897,22 @@ setInterval(function(){if(st==='r'&&document.activeElement!==mi)mi.focus();if(st
 // chosen camera per machine (localStorage), auto-prefer an external camera the first
 // time, and the "Camera" badge is clickable to switch between them.
 var CAM_KEY='packCamId', CAMS=[], curCamId=null;
+// ── Recording format ──
+// 'mp4'  = H.264 MP4 at 720p (what TikTok accepts and what the iPhone app already sends).
+// 'webm' = the original VP8 WebM, also at 720p. Used when this station is switched off in
+//          PACK_MP4_STATIONS, when the browser cannot record H.264, or for 24h after an
+//          MP4 recording failed on this computer (so one bad encoder never stops packing).
+var REC_WANT='__STATION_REC__', NOMP4_KEY='packNoMp4';
+var MP4_TYPES=['video/mp4;codecs=avc1.42E01F','video/mp4;codecs=avc1.4D401F','video/mp4;codecs=avc1.64001F'];
+var WEBM_TYPES=['video/webm;codecs=vp8','video/webm;codecs=vp9','video/webm','video/mp4'];
+function firstType(c){for(var i=0;i<c.length;i++){try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}return '';}
+function mp4Blocked(){try{return Date.now()-(+localStorage.getItem(NOMP4_KEY)||0)<86400000}catch(e){return !!window._noMp4}}
+function blockMp4(why){window._noMp4=why;try{localStorage.setItem(NOMP4_KEY,String(Date.now()));localStorage.setItem(NOMP4_KEY+'Why',why)}catch(e){}
+  try{console.warn('[rec] MP4 failed on this station, using WebM for 24h: '+why)}catch(e){}}
+// Why this station is not on MP4 (sent with the video, so the server log shows it). '' = it is.
+function recWhy(){if(REC_WANT!=='mp4')return 'switched off';if(!firstType(MP4_TYPES))return 'no H.264 in this browser';
+  if(!mp4Blocked())return '';var w=window._noMp4;try{w=w||localStorage.getItem(NOMP4_KEY+'Why')}catch(e){}return 'failed: '+(w||'unknown')}
+function recMode(){return (REC_WANT==='mp4'&&!mp4Blocked()&&firstType(MP4_TYPES))?'mp4':'webm'}
 function camConstraints(id){var v={width:{ideal:1280,max:1280},height:{ideal:720,max:720},frameRate:{ideal:15,max:24}};
   if(id)v.deviceId={exact:id}; return {video:v,audio:false};}
 function stopCam(){if(sm){try{sm.getTracks().forEach(function(t){t.stop()})}catch(e){}}}
@@ -955,8 +971,8 @@ function onDocCam(e){var m=document.getElementById('camMenu'),c=document.getElem
   if(m&&!m.contains(e.target)&&e.target!==c&&!c.contains(e.target))closeCamMenu();}
 (function(){var cm=document.getElementById('cm'); if(cm){cm.style.cursor='pointer'; cm.title='Switch camera'; cm.addEventListener('click',function(e){e.stopPropagation();toggleCamMenu();});}})();
 initCam();
-function pickMime(){var c=['video/webm;codecs=vp8','video/webm;codecs=vp9','video/webm','video/mp4'];
-  for(var i=0;i<c.length;i++){try{if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}return '';}
+// The H.264 codec is always asked for by name: a bare 'video/mp4' may be VP9 or AV1 inside.
+function pickMime(){return (recMode()==='mp4'&&firstType(MP4_TYPES))||firstType(WEBM_TYPES);}
 function startRec(trk){if(!sm){alert(t('nocamera'));return}
   // cycle-81: a HELD order must never open the camera or record. Check BEFORE recording —
   // the old flow started the recorder first and only showed the flash afterwards, so the
@@ -966,7 +982,11 @@ function startRec(trk){if(!sm){alert(t('nocamera'));return}
     _beginRec(trk, d);
   }).catch(function(){ _beginRec(trk, null); });   // network hiccup → don't block the floor; loadChecklist re-checks
 }
-function _beginRec(trk, pre){if(!sm){alert(t('nocamera'));return}ct=trk;ch=[];
+function _beginRec(trk, pre){if(!sm){alert(t('nocamera'));return}ct=trk;
+  if(!_startRecorder()){blockMp4('could not start');_startRecorder();}
+  t0=Date.now();startTmr();document.getElementById('rk').textContent=trk;go('c');loadChecklist(trk,pre);packBegin(trk)}
+// Starts recording the camera into a fresh buffer. False = an MP4 recorder would not start.
+function _startRecorder(){
   // Match bitrate to the ACTUAL capture resolution — a fixed rate starves VP8 at
   // 720p/1080p and the picture pixelates on motion with no keyframe to recover.
   // Target ~0.15 bit/pixel, clamped 1.5–6 Mbps (short clips stay small).
@@ -974,12 +994,18 @@ function _beginRec(trk, pre){if(!sm){alert(t('nocamera'));return}ct=trk;ch=[];
   var vs=(vt&&vt.getSettings)?vt.getSettings():{};
   var w=vs.width||854,h=vs.height||480,fps=vs.frameRate||15;
   var br=Math.round(w*h*fps*0.15);br=Math.max(1500000,Math.min(br,6000000));
-  var opts={videoBitsPerSecond:br};var mime=pickMime();if(mime)opts.mimeType=mime;
-  try{mr=new MediaRecorder(sm,opts)}catch(e){try{mr=new MediaRecorder(sm,{videoBitsPerSecond:br})}catch(e2){mr=new MediaRecorder(sm)}}
+  var opts={videoBitsPerSecond:br};var mime=pickMime(),mp4=/avc1/.test(mime);if(mime)opts.mimeType=mime;
+  try{mr=new MediaRecorder(sm,opts)}catch(e){if(mp4)return false;try{mr=new MediaRecorder(sm,{videoBitsPerSecond:br})}catch(e2){mr=new MediaRecorder(sm)}}
   try{console.log('[rec] '+w+'x'+h+'@'+fps+'fps '+Math.round(br/1000)+'kbps '+(mime||'default'))}catch(e){}
-  mr.ondataavailable=function(e){if(e.data.size>0)ch.push(e.data)};
-  mr.start();  // no timeslice → one complete blob on stop (no chunk-join risk)
-  t0=Date.now();startTmr();document.getElementById('rk').textContent=trk;go('c');loadChecklist(trk,pre);packBegin(trk)}
+  var r=mr,buf=[];ch=buf;   // each recorder owns its buffer: a failed one can never mix into the next
+  r.ondataavailable=function(e){if(e.data.size>0)buf.push(e.data)};
+  // The MP4 encoder died in the middle of a box: carry on filming this same box in WebM.
+  if(mp4)r.onerror=function(ev){
+    blockMp4((ev&&ev.error&&ev.error.name)||'encoder error');
+    if(mr===r&&st==='c')_startRecorder();
+  };
+  try{r.start()}catch(e){if(mp4)return false;throw e}   // no timeslice → one complete blob on stop (no chunk-join risk)
+  return true;}
 
 // ─── Packer item-count reminder (NO touch / NO buttons) ───
 // After each scan we look up the shipment and:
@@ -1230,11 +1256,15 @@ function packScan(raw,t){
     psFb(pt('offline'),'bad');beep(false);
   });
 }
-function stopRec(){return new Promise(function(res){mr.onstop=res;mr.stop()})}
+function stopRec(){return new Promise(function(res){if(!mr||mr.state==='inactive'){res();return}mr.onstop=res;mr.stop()})}
 function capPhoto(){var v=document.getElementById('pv'),c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);return new Promise(function(res){c.toBlob(res,'image/jpeg',.7)})}
-function upload(){var my=ct;go('u');var dur=Math.round((Date.now()-t0)/1000);var vb=new Blob(ch,{type:'video/webm'});
+function upload(){var my=ct;go('u');var dur=Math.round((Date.now()-t0)/1000);
+var vt=((mr&&mr.mimeType)||'video/webm').split(';')[0],vx=vt==='video/mp4'?'.mp4':'.webm',vb=new Blob(ch,{type:vt});
+// An encoder can also fail silently and hand back an empty file. Never save that as proof: show
+// "upload failed" so the box is filmed again, and it will be filmed in WebM.
+var noVideo=vx==='.mp4'&&vb.size<1024&&dur>=3;if(noVideo)blockMp4('empty recording');
 var moved=function(){return ct!==my&&st==='c'};   // the next box is already recording: don't touch its screen
-return capPhoto().then(function(pb){var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('video',vb,my+'.webm');if(pb)fd.append('photo',pb,my+'.jpg');
+return capPhoto().then(function(pb){if(noVideo)return {json:function(){return {ok:false}}};var fd=new FormData();fd.append('tracking',my);fd.append('station','__SID__');fd.append('duration',dur);fd.append('rec',recWhy());fd.append('video',vb,my+vx);if(pb)fd.append('photo',pb,my+'.jpg');
 return fetch('/api/upload',{method:'POST',body:fd})}).then(function(r){return r.json()}).then(function(d){
 if(d.ok&&d.held){showHoldFlash(d.held,my)}
 if(d.ok&&moved()){showToday(d.today);return}
@@ -15807,6 +15837,7 @@ load();
 
 
 from templates_returns_way import WAY_CSS, WAY_VIEW, WAY_JS
+from templates_returns_why import WHY_CSS, WHY_VIEW, WHY_JS
 RETURNS_HTML = '''<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Returns</title>
 __NAVBAR_CSS__
@@ -15861,7 +15892,7 @@ tr.row{cursor:pointer}tr.row:hover td{background:#faf8ff}tr.urgent td{background
 __NAVBAR__
 <div class="wrap">
   <h1>↩︎ Returns</h1>
-  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button></div>
+  <div class="tabs"><button class="tab on" id="tabRec">↩︎ Receive</button><button class="tab" id="tabWay">🚚 On the way</button><button class="tab" id="tabQ">📦 Queue</button><button class="tab__WHY__" id="tabWhy">📊 Why</button></div>
 
   <!-- RECEIVE -->
   <div id="vRec">
@@ -15895,9 +15926,9 @@ function fmtTags(v){ // ai_tags may arrive as a JSON-string array, a real array,
   if(!Array.isArray(arr))arr=[arr];
   return arr.map(function(x){x=String(x).trim();return x?('<span style="display:inline-block;font-size:11px;font-weight:800;background:#ede9fe;color:#6d28d9;border-radius:20px;padding:2px 9px;margin:2px">'+esc(x)+'</span>'):''}).join('');
 }
-function show(v){['vRec','vWay','vQ','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
-function tab(id,v,then){document.getElementById(id).onclick=function(){['tabRec','tabWay','tabQ'].forEach(function(t){document.getElementById(t).classList.toggle('on',t===id)});show(v);if(then)then();};}
-tab('tabRec','vRec'); tab('tabWay','vWay',function(){loadWay();}); tab('tabQ','vQ',function(){loadQueue();});
+function show(v){['vRec','vWay','vQ','vWhy','vDet'].forEach(function(x){document.getElementById(x).classList.add('hidden')});document.getElementById(v).classList.remove('hidden');}
+function tab(id,v,then){document.getElementById(id).onclick=function(){['tabRec','tabWay','tabQ','tabWhy'].forEach(function(t){document.getElementById(t).classList.toggle('on',t===id)});show(v);if(then)then();};}
+tab('tabRec','vRec'); tab('tabWay','vWay',function(){loadWay();}); tab('tabQ','vQ',function(){loadQueue();}); tab('tabWhy','vWhy',function(){loadWhy();});
 
 // ---- RECEIVE ----
 var CUR=null, CUR_TYPE='customer_return';
@@ -16034,7 +16065,7 @@ function openCase(id){
 /*WAY_JS*/
 document.getElementById('recTrk').focus();
 </script>
-</body></html>'''.replace('/*WAY_CSS*/',WAY_CSS).replace('<!--WAY_VIEW-->',WAY_VIEW).replace('/*WAY_JS*/',WAY_JS)
+</body></html>'''.replace('/*WAY_CSS*/',WAY_CSS+WHY_CSS).replace('<!--WAY_VIEW-->',WAY_VIEW+WHY_VIEW).replace('/*WAY_JS*/',WAY_JS+WHY_JS)
 
 
 # ── CS Hub (cycle-66d) — Inbox + Ticket page + Dashboard in one screen ─────────

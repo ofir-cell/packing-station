@@ -12,19 +12,24 @@ now = int(time.time()); D = 86400
 rows = [("Velvet Lip Tint", "Rose 03", "214", "14.00", "Item arrived damaged", T.ON, 3, 20), ("Vanilla Body Mist 240ml", "", "88", "22.50", "Changed my mind", T.ON, 4, 41), ("Glow Serum 30ml", "", "17", "18.00", "Wrong item was sent", T.ON, 2, None),
         ("Liquid Blush", "Coral", "305", "9.00", "Item arrived damaged", T.ON, 5, None), ("Hair Repair Oil", "", "41", "27.00", "Does not match the description", T.ON, 19, None), ("Eau de Parfum 50ml", "", "560", "46.00", "Changed my mind", "AWAITING_BUYER_SHIP", 1, None),
         ("Setting Spray", "", "73", "12.50", "Item arrived damaged", "AWAITING_BUYER_SHIP", 0, None)]
-trk = []; label = "Sample LIVE Dec 20"; fakeids = []
-EX = [("19", "Lash Mascara"), ("231", "Night Cream 50ml"), ("305", "Liquid Blush Coral"), ("402", "Surprise item PART 2")]; EX = [e + (1,) for e in EX]
-for n, (name, var, st, money, why, status, ago, hours) in enumerate(rows):
-    order, lab, sid, out = T.packed(A, [(st, name, 1)] + (EX if n == 0 else [("19", "Lash Mascara", 1)]), label + " %d" % n); t = T.track(); trk.append(t)
-    c = A.sdb(org); c.execute("DELETE FROM order_events WHERE shipment_id=?", (sid,))
-    for k, act in ((st, "item_scanned"), ("19", "item_scanned"), ("231", "item_photo"), ("305", "item_skipped_nobarcode")): c.execute("INSERT INTO order_events(shipment_id,actor,action,detail,at) VALUES(?,?,?,?,'2026-12-20 14:02:10')", (sid, "Kim Picker", act, "#%s x" % k))
-    for k, sku in ((st, "P%d" % n), ("19", "PM"), ("231", "PN")):
-        c.execute("INSERT OR REPLACE INTO products(sku,name,on_hand,avg_cost,image_url) VALUES(?,?,5,3,?)", (sku, {"PM": "Lash Mascara Volume Black", "PN": "Night Repair Cream 50ml"}.get(sku, (name + " " + var).strip()), "https://img.example/%d.png" % (n if k == st else 3 if k == "19" else 4))); c.execute("INSERT OR REPLACE INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,0,?)", (lab, k, sku))
-    c.commit(); c.close()
-    if n != 3: T.log_video(A, out, "sample%d.webm" % n, real=n != 4)
-    it = dict(T.item(name, st), sku_name=var, product_image={"url": "https://img.example/%d.png" % n})
-    fakeids.append(fake.put(order=order, track=t if status == T.ON else "", status=status, refund=money, items=[it], return_reason_text=why, update_time=now - ago * D, **({"seller_next_action_response": [{"action": RT.CHECK, "deadline": now + hours * 3600}]} if hours else {})))
-T.switch(A, read=1); A._tt_ret_all()
+import random, uuid; random.seed(4)
+T.switch(A, read=1); P = [("Velvet Lip Tint Rose 03", 9), ("Vanilla Body Mist 240ml", 3), ("Glow Serum 30ml", 5), ("Liquid Blush Coral", 4), ("Hair Repair Oil", 12), ("Eau de Parfum 50ml", 6), ("Setting Spray", 2), ("Lash Mascara Black", 3), ("Night Cream 50ml", 4), ("Clay Mask", 2), ("Lip Oil", 3), ("Body Scrub", 2)]
+W = [("Changed my mind", 30), ("Item does not match the description", 22), ("Item arrived damaged", 18), ("Wrong item was sent", 14), ("Missing item", 9), ("Package was not received", 7)]
+pick = [("Kim Sample", 1.0), ("Lee Sample", .7), ("Ana Sample", 1.9), ("New Sample", 1.0)]; pack = [("Pat Sample", 1.0), ("Max Sample", .8), ("Zoe Sample", 1.4)]
+c = A.sdb(org); A._kit_ensure(c); rets = []; ships = []; its = []; N = int(os.environ.get("BOXES", "60000"))
+for n, (name, _) in enumerate(P): c.execute("INSERT OR REPLACE INTO products(sku,name,on_hand,avg_cost) VALUES(?,?,5,3)", ("P%d" % n, name))
+for k in range(90):
+    for n in range(len(P)): c.execute("INSERT OR REPLACE INTO show_product_map(import_label,sticker_sku,part,product_sku) VALUES(?,?,0,?)", ("Sample LIVE %d" % (k // 6), str(10 + n), "P%d" % n))
+for i in range(N):
+    u = uuid.uuid4().hex[:12]; ago = random.random() * 88 + .2; order = "57" + str(uuid.uuid4().int)[:16]; kp, kf = pick[3] if i < 12 else random.choice(pick[:3]); pp, pf = random.choice(pack); at = now - ago * 86400
+    lab = "Sample LIVE %d" % (int(ago) // 6); ships.append((u, lab, "94" + u, kp, pp, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(at)))); ps = random.sample(range(len(P) + 1), 3)
+    for p in ps: its.append((u, order, str(10 + p), P[p][0] if p < len(P) else "Surprise item"))
+    p = ps[0]
+    if random.random() < .0035 * (P[p][1] if p < len(P) else 8) * kf * pf / 1.0 and ago > 4 or i < 3:
+        made = min(now - 3600, at + random.randint(3, 20) * 86400); rets.append({"return_id": "R" + u, "order_id": order, "return_type": random.choice(["RETURN_AND_REFUND"] * 4 + ["REFUND"]), "return_status": random.choice([RT.REFUNDED[1]] * 6 + [T.ON, "RETURN_OR_REFUND_REQUEST_CANCEL"]), "return_reason_text": random.choices([w for w, _ in W], [x for _, x in W])[0], "create_time": int(made), "update_time": int(made), "refund_amount": {"currency": "USD", "refund_total": "%.2f" % (8 + random.random() * 30)}, "return_line_items": [{"product_name": P[p][0] if p < len(P) else "Surprise item", "seller_sku": str(10 + p)}]})
+c.executemany("INSERT INTO shipments(shipment_id,status,platform,import_label,tracking_code,picked_by,packed_by,packed_at) VALUES(?,'shipped','tiktok',?,?,?,?,?)", ships); c.executemany("INSERT INTO shipment_items(shipment_id,order_id,sku,product_name,quantity) VALUES(?,?,?,?,1)", its); import returns_why as RW
+for r in rets: RW.keep(c, T.SHOP, RT.parse(r))
+c.commit(); c.close(); A._tt_ret_ctl(org, marks='{"%s":{"at":1,"seen":1}}' % T.SHOP); print("returns", len(rets))
 with A.update_json(A.USERS_FILE) as u:
     for r in ("admin", "worker"): u["s" + r] = {"password": A._h("sample-1234"), "role": r, "name": "Dana Sample", "org": org}
 from werkzeug.serving import make_server
@@ -42,27 +47,10 @@ with sync_playwright() as pw:
         cx.route("https://img.example/**", lambda r: r.fulfill(body=art(int("".join(filter(str.isdigit, r.request.url)) or 0)), content_type="image/png"))
         p = cx.new_page(); p.on("pageerror", lambda e: errs.append("page: " + str(e)[:300])); p.on("console", lambda m: errs.append("console: " + m.text[:300]) if m.type == "error" and "ERR_" not in m.text else None); p.on("dialog", lambda d: d.accept()); return p
     def snap(p, n): p.wait_for_timeout(900); p.screenshot(path="shots/%s.png" % n)
-    p = page("admin", 1280, 900); p.goto(B + "/admin/returns"); print("url", p.url)
-    vid = p.evaluate("""async()=>{const c=document.createElement('canvas');c.width=640;c.height=360;const x=c.getContext('2d');const r=new MediaRecorder(c.captureStream(20),{mimeType:'video/webm'});const b=[];r.ondataavailable=e=>b.push(e.data);r.start();
-      for(let i=0;i<40;i++){x.fillStyle='#3b4252';x.fillRect(0,0,640,360);x.fillStyle='#c89b6d';x.fillRect(170,130,300,180);x.fillStyle='#a97f54';x.fillRect(170,130,300,26);x.fillStyle='#f4a6b8';x.fillRect(250+i,40+i*2,60,90);x.fillStyle='#fff';x.font='22px sans-serif';x.fillText('SAMPLE PACKING VIDEO',20,34);await new Promise(z=>setTimeout(z,50));}
-      r.stop();await new Promise(z=>r.onstop=z);const a=new Uint8Array(await new Blob(b).arrayBuffer());let s='';a.forEach(v=>s+=String.fromCharCode(v));return btoa(s)}""")
-    import base64 as b64
-    for n in (0, 1, 2, 5, 6): open(os.path.join(A.video_dir(org), "sample%d.webm" % n), "wb").write(b64.b64decode(vid))
-    p.click("#tabWay"); p.wait_for_selector("#wRows .nm"); assert p.locator("#wRows tr").count() == 7
-    hrefs = p.eval_on_selector_all("#wRows a.trk", "x=>x.map(a=>a.href.split('=')[0])"); print("links", hrefs); assert len(hrefs) == 5 and all("tools.usps.com" in u for u in hrefs)
-    def row(n): return p.locator("#wRows tr", has_text=rows[n][0]).first
-    row(0).click(); p.wait_for_selector(".dlg.wide .bx"); p.fill(".newNote", "Buyer says the tint leaked. Check the cap when the box comes."); p.click(".addNote"); p.wait_for_selector(".nrow")
-    p.evaluate("document.querySelector('.dlg').scrollTop=0"); snap(p, "2-window-top"); p.wait_for_timeout(900); print("video", p.evaluate("(()=>{const v=document.querySelector('.dlg video');return [v.readyState,v.videoWidth]})()"))
-    assert p.locator(".bx.back").count() == 1
-    p.evaluate("(()=>{const v=document.querySelector('.dlg');(v.scrollHeight>v.clientHeight?v:document.querySelector('.veil')).scrollTop=99999})()"); snap(p, "3-window-bottom")
-    p.keyboard.press("Escape"); assert p.locator(".veil").count() == 0
-    for n in (3, 4): row(n).click(); p.wait_for_selector(".dlg.wide .gap"); print("gap", n, p.locator(".dlg .gap").all_inner_texts()); p.click(".dlg .x")
-    row(1).click(); p.wait_for_selector(".arch"); p.click(".arch"); p.wait_for_selector(".veil", state="detached"); p.wait_for_timeout(900); assert p.locator("#wRows tr").count() == 6
-    snap(p, "1-list"); p.click('#wChips [data-g="archive"]'); p.wait_for_timeout(900); assert p.locator("#wRows tr").count() == 1; snap(p, "4-archive")
-    row(1).click(); p.wait_for_selector(".arch"); assert "Bring back" in p.inner_text(".arch"); p.click(".arch"); p.wait_for_timeout(900); p.click('#wChips [data-g=""]'); p.wait_for_timeout(900); assert p.locator("#wRows tr").count() == 7
-    row(2).focus(); p.keyboard.press("Enter"); p.wait_for_selector(".dlg.wide .bx"); p.click(".dlg .x")
-    p = page("worker", 393, 852); p.goto(B + "/admin/returns"); p.click("#tabWay"); p.wait_for_selector("#wRows .nm"); p.locator("#wRows tr", has_text=rows[0][0]).first.click(); p.wait_for_selector(".dlg.wide .bx"); snap(p, "5-phone-floor"); tx = p.inner_text(".dlg"); assert "$" not in tx and "office only" in tx and p.locator(".arch").count() == 0
-    print("overflow", p.evaluate("[document.documentElement.scrollWidth-innerWidth, document.querySelector('.dlg').scrollWidth-document.querySelector('.dlg').clientWidth]")); assert not fake.answers()
+    p = page("admin", 1280, 900); p.goto(B + "/admin/returns"); t = time.time(); p.click("#tabWhy"); p.wait_for_selector(".ykpi"); print("took 30 days", round(time.time() - t, 2))
+    snap(p, "1-why"); p.screenshot(path="shots/1-why-all.png", full_page=True); t = time.time(); p.click('[data-d="90"]'); p.wait_for_function("document.querySelector('#yDays [data-d=\"90\"].on')&&document.querySelectorAll('.ywk div').length>9"); print("took 90 days", round(time.time() - t, 2)); p.hover(".ywk div:nth-child(5)"); snap(p, "2-why-90")
+    p.locator(".ybar", has_text="Wrong item").click(); p.wait_for_selector("#yOff"); p.wait_for_timeout(2500); p.screenshot(path="shots/3-why-wrong.png", full_page=True); assert p.locator(".ybar.off").count() == 5; p.click("#yOff"); p.wait_for_selector("#yOff", state="detached")
+    p = page("admin", 393, 852); p.goto(B + "/admin/returns"); p.click("#tabWhy"); p.wait_for_selector(".ykpi"); p.wait_for_timeout(500); p.screenshot(path="shots/4-phone.png", full_page=True); print("overflow", p.evaluate("document.documentElement.scrollWidth-innerWidth"))
 import base64, glob; sys.stdout.flush()
 for f in sorted(glob.glob("shots/*.png")):
     b = io.BytesIO(); Image.open(f).convert("RGB").save(b, "JPEG", quality=88); t = base64.b64encode(b.getvalue()).decode()
