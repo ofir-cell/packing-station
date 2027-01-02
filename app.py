@@ -56,6 +56,7 @@ import pack_pace
 import live_load
 import live_compare
 import follow   # after loading: stop what TikTok cancels
+import returns_tiktok as RT   # approved TikTok returns on their way back, and our answer about them
 import show_money   # one live: sales, fees, reserve, bank, working time (admin only)
 from templates_show_money import SHOW_MONEY_PANEL
 from templates import COMBINE_HTML  # Combine & Labels screen
@@ -1867,6 +1868,7 @@ def sdb_init(org):
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_tracking ON return_cases(tracking_in)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_status ON return_cases(status)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_return_items_case ON return_items(case_id)")
+    RT.ensure(c)
     # ── CS Hub tickets (cycle-66b) ────────────────────────────────────────────
     # One shared queue of customer requests/messages per account. The AI Chief of Staff
     # creates/updates tickets via the scoped API key; staff take and decide; the AI executes the
@@ -10692,7 +10694,7 @@ def _combine_products(c, keep, other, barcode, who):
     now=datetime.now().isoformat(timespec='seconds')
     for table,col in (("show_product_map","product_sku"),("shipment_items","depleted_sku"),("live_sales","product_sku"),
                       ("stock_moves","sku"),("supplier_sku_map","store_sku"),("po_items","sku"),("po_item_children","child_sku"),
-                      ("return_items","sku"),("live_match_log","product_sku"),("pack_scans","product_sku"),("products","parent_sku")):
+                      ("return_items","sku"),("return_items","product_sku"),("live_match_log","product_sku"),("pack_scans","product_sku"),("products","parent_sku")):
         c.execute("UPDATE %s SET %s=? WHERE %s=?"%(table,col,col),(keep,other))
     # Tables keyed by product: add the units where both are there, otherwise move the row.
     for table,keys,col,sums in (("show_kit",("import_label","sticker_sku","part"),"component_sku",("qty",)),
@@ -22407,6 +22409,119 @@ def api_tiktok_follow_approve():
     _tt_follow_mark(org,opened_at=0); alog("tiktok.follow.approve","%s: %d orders"%(show,n))
     return jsonify({"ok":True,"n":n})
 
+# ── Approved returns on their way back (see returns_tiktok.py) ─────────────────────────────────
+# Two switches on the Returns screen, both off at first: read (sends TikTok nothing) and send (our answer about one
+# received box). The pause of TikTok stops both.
+TT_RET_SEARCH="/return_refund/202602/returns/search"
+TT_RET_RECORDS="/return_refund/202610/returns/{pid}/records"
+TT_RET_MAY="/return_refund/202601/decision_eligibility"
+TT_RET_APPROVE="/return_refund/202309/returns/{pid}/approve"
+TT_RET_REJECT="/return_refund/202606/returns/{pid}/reject"
+TT_IMAGE_UPLOAD="/product/202309/images/upload"
+TT_RET_WORD={"approve":"APPROVE_RECEIVED_PACKAGE","reject":"REJECT_RECEIVED_PACKAGE"}
+TT_RET_WHOLE=6*3600
+TT_RET_UNSURE={"36009003","25020008","25007002","25001028"}      # TikTok's own trouble: it may have gone through
+
+def _tt_ret_ctl(org, **put):
+    """The two switches and the last look of one company. put: read_, send_, asked, marks, error, at."""
+    c=pdb()
+    try:
+        c.execute("""CREATE TABLE IF NOT EXISTS tiktok_returns_ctl(org_id TEXT PRIMARY KEY, read_ INTEGER DEFAULT 0, send_ INTEGER DEFAULT 0,
+                     asked INTEGER DEFAULT 0, at INTEGER DEFAULT 0, marks TEXT, error TEXT)""")
+        if put:
+            c.execute("INSERT OR IGNORE INTO tiktok_returns_ctl(org_id) VALUES(?)",(org,))
+            c.execute("UPDATE tiktok_returns_ctl SET %s WHERE org_id=?"%",".join(k+"=?" for k in put),(*put.values(),org))
+        c.commit(); r=c.execute("SELECT * FROM tiktok_returns_ctl WHERE org_id=?",(org,)).fetchone()
+        return dict(r) if r else {"org_id":org,"read_":0,"send_":0,"asked":0,"at":0,"marks":None,"error":""}
+    finally: c.close()
+
+def _tt_ret_fetch(org, shop, body):
+    """Every return TikTok has for this question. All of them, or a TTError: never a part."""
+    out=[]; page=""
+    for _ in range(200):
+        q={"page_size":50,"sort_field":"update_time","sort_order":"ASC"}
+        if page: q["page_token"]=page
+        d=_tt_shop_call(org,shop,"POST",TT_RET_SEARCH,params=q,body=body); out+=d.get("return_orders") or []; page=d.get("next_page_token") or ""
+        if not page: return out
+    raise TTError("TikTok sent more returns than expected")
+
+def _tt_ret_once(org):
+    """What changed since the last look, and every few hours each return that is still open. Keeps it here; sends nothing."""
+    st=_tt_ret_ctl(org); marks=json.loads(st["marks"] or "{}"); said=[]; good=0
+    for shop in _tt_follow_shops(org):
+        began=int(time.time()); m=marks.get(shop) or {}; last=m.get("at") or 0; whole=bool(st["asked"]) or began-(m.get("whole") or 0)>TT_RET_WHOLE or began-last>5*86400
+        try:
+            rows=_tt_ret_fetch(org,shop,{"update_time_ge":last-300}) if not whole else _tt_ret_fetch(org,shop,{"return_status":list(RT.ON_WAY)})
+            if whole:
+                c=sdb(org)
+                try: left=sorted(set(RT.open_ids(c,shop))-{str(r.get("return_id")) for r in rows})
+                finally: c.close()
+                for i in range(0,len(left),50): rows+=_tt_ret_fetch(org,shop,{"return_ids":left[i:i+50]})
+        except TTError as e: said.append(str(e)); continue
+        c=sdb(org)
+        try:
+            for r in rows: RT.save(c,shop,r,began)
+            c.commit()
+        finally: c.close()
+        marks[shop]={"at":began,"whole":began if whole else m.get("whole") or 0}; good+=1
+    _tt_ret_ctl(org,asked=0,marks=json.dumps(marks),error="" if good else ("; ".join(said) or "no connected shop")[:300],**({"at":int(time.time())} if good else {}))
+
+def _tt_ret_all(asked=False):
+    """Run by the one worker that has the loops. asked: only those where somebody is waiting for it."""
+    _tt_ret_ctl(DEFAULT_ORG); c=pdb()
+    try: orgs=[r["org_id"] for r in c.execute("SELECT org_id FROM tiktok_returns_ctl WHERE read_=1"+(" AND asked=1" if asked else "")).fetchall()]
+    finally: c.close()
+    for org in orgs:
+        if _tt_is_paused(org): continue
+        try: _tt_ret_once(org)
+        except Exception as e: _tt_log("returns failed for %s: %r"%(org,e)); _tt_ret_ctl(org,asked=0,error=str(e)[:300])
+
+def _tt_ret_now(org, row):
+    """What TikTok says about this return right now, kept here too."""
+    got=[r for r in _tt_ret_fetch(org,row["shop_id"],{"return_ids":[row["return_id"]]}) if str(r.get("return_id"))==row["return_id"]]
+    if not got: raise TTError("TikTok does not find this return")
+    c=sdb(org)
+    try: r=RT.save(c,row["shop_id"],got[0],int(time.time())); c.commit(); return r
+    finally: c.close()
+
+def _tt_ret_may(org, row, decision):
+    """TikTok's own word on whether this answer is allowed now, with its reasons for a rejection."""
+    d=_tt_shop_call(org,row["shop_id"],"GET",TT_RET_MAY,params={"return_or_cancel_id":row["return_id"],"check_decisions":TT_RET_WORD[decision],"locale":"en-US"})
+    return next((x for x in d.get("decisions") or [] if x.get("decision")==TT_RET_WORD[decision]),None) or {"eligible":False,"ineligible_reason":"TikTok gave no answer about it"}
+
+def _tt_ret_photos_ok(org, shop):
+    """Photos go to TikTok through the product permission, which is not the one for returns."""
+    c=pdb()
+    try: r=c.execute("SELECT granted_scopes FROM tiktok_shops WHERE org_id=? AND shop_id=? AND active=1",(org,str(shop))).fetchone()
+    finally: c.close()
+    return "seller.product.basic" in ((r["granted_scopes"] if r else "") or "")
+
+def _tt_upload_image(org, shop, data, mime):
+    """One photo to TikTok. Returns what a rejection needs: {image_id, width, height, mime_type}."""
+    if STAGING_SAFE: raise TTError("TikTok is switched off here")
+    tok=_tt_valid_token(org,shop)
+    if not tok or not tok.get("access_token"): raise TTError("No valid TikTok token for shop %s — reconnect it"%shop)
+    import urllib.request as _ur, urllib.parse as _up, urllib.error as _ue
+    edge="ps"+secrets.token_hex(16); ext=mime.split("/")[-1]
+    body=("--%s\r\nContent-Disposition: form-data; name=\"use_case\"\r\n\r\nDESCRIPTION_IMAGE\r\n--%s\r\nContent-Disposition: form-data; name=\"data\"; filename=\"return.%s\"\r\nContent-Type: %s\r\n\r\n"%(edge,edge,ext,mime)).encode()+data+("\r\n--%s--\r\n"%edge).encode()
+    p={"app_key":TIKTOK_APP_KEY,"timestamp":str(int(time.time()))}; p["sign"]=_tt_sign(TT_IMAGE_UPLOAD,p,"","multipart/form-data")
+    req=_ur.Request(TIKTOK_API_BASE+TT_IMAGE_UPLOAD+"?"+_up.urlencode(p),data=body,method="POST",headers={"content-type":"multipart/form-data; boundary="+edge,"x-tts-access-token":tok["access_token"]})
+    try:
+        try:
+            with _ur.urlopen(req,timeout=60) as r: res=json.loads(r.read().decode("utf-8") or "{}")
+        except _ue.HTTPError as e: res=json.loads(e.read().decode("utf-8") or "{}")
+    except Exception as e: raise TTError("The photo did not reach TikTok: %s"%str(e)[:150])
+    d=res.get("data") or {}
+    if res.get("code") or not d.get("uri"): raise TTError("TikTok did not take the photo: %s"%(res.get("message") or "no answer")[:150],code=res.get("code"))
+    return {"image_id":d["uri"],"mime_type":mime,**{k:int(d[k]) for k in ("width","height") if d.get(k)}}
+
+def _tt_ret_send(org, row, decision, key, body):
+    """The only place that answers TikTok about a return. Raises TTError; sent=True when we can't know."""
+    try: _tt_shop_call(org,row["shop_id"],"POST",TT_RET_APPROVE if decision=="approve" else TT_RET_REJECT,pid=row["return_id"],params={"idempotency_key":key},body=body)
+    except TTError as e:
+        if str(e.code) in TT_RET_UNSURE: e.sent=True
+        raise
+
 def _tt_sweep_loop():
     # One gunicorn worker wins the file lock and runs the sweep; the rest skip.
     try:
@@ -22416,7 +22531,7 @@ def _tt_sweep_loop():
         return
     except Exception:
         return
-    last_wide=0; idle_tick=0; last_follow=0
+    last_wide=0; idle_tick=0; last_follow=0; last_ret=0
     while True:
         time.sleep(5)
         now=time.time()
@@ -22426,6 +22541,10 @@ def _tt_sweep_loop():
             except Exception as e: _tt_log("follow loop error: %r"%e)
         try: _tt_follow_counts()
         except Exception as e: _tt_log("follow count error: %r"%e)
+        due=now-last_ret>=TT_FOLLOW_EVERY
+        if due: last_ret=now
+        try: _tt_ret_all(asked=not due)
+        except Exception as e: _tt_log("returns loop error: %r"%e)
         active = (now - _tt_last_live_event()) < 420   # a sale came in within the last 7 minutes (any worker)
         try:
             if now - last_wide >= 300:
@@ -22694,7 +22813,7 @@ def api_tiktok_webhook():
         _tt_follow_push(org, shop_id, ttype, order_id, status)
     return jsonify({"code":0,"message":"success"})
 
-TT_PERMISSIONS=(("Orders","seller.order.info"),("Labels and packages","seller.fulfillment.basic"),
+TT_PERMISSIONS=(("Orders","seller.order.info"),("Labels and packages","seller.fulfillment.basic"),("Returns","seller.return_refund.basic"),
                 ("Live sessions","data.shop_analytics.public.read"),("Finance: fees, payouts and reserve","seller.finance.info"))
 
 def _tt_permissions(shops):
@@ -25139,6 +25258,57 @@ def _ret_log(c, case_id, actor, action, old="", new=""):
 def _ret_photo_viewurl(pid):
     return "/return-photo/%d?v=%d"%(int(pid), int(time.time()))
 
+def _ret_sees_money():
+    """Refund amounts are for admin, manager and customer service (and the AI key), not for the floor."""
+    return "user" not in session or bool({"admin","manager","cs","superadmin"}&set(session_roles()))
+
+def _ret_answers():
+    """Only an admin or a manager answers TikTok: a person who is signed in, never an API key."""
+    return "user" in session and bool({"admin","manager"}&set(session_roles()))
+
+def _ret_tt(c, cid, full=False):
+    """What TikTok says about a case, and our answer. None when it is not a TikTok return."""
+    r=(RT.of_case(c,cid) or [None])[0]
+    if not r: return None
+    a=RT.answer_of(c,r["return_id"])
+    d={"return_id":r["return_id"],"order_id":r["order_id"],"status":r["status"],"says":RT.says(r["status"]),"open":r["status"]==RT.MAILED,"reason":r["reason"],"deadline":r["deadline"] if r["status"]==RT.MAILED else None,
+       "tracking":r["tracking"],"carrier":r["carrier"],"refund":r["refund"] if _ret_sees_money() else None,"currency":r["currency"],"quick":bool(r["quick"]),
+       "answer":{k:a[k] for k in ("decision","who","at","state","answer")} if a else None}
+    if full:
+        org=current_org() or (_returns_scoped_ident() or {}).get("org") or DEFAULT_ORG; st=_tt_ret_ctl(org)
+        d.update(may_answer=_ret_answers(),send_on=bool(st["send_"]),read_on=bool(st["read_"]),paused=_tt_is_paused(org),photos_ok=_tt_ret_photos_ok(org,r["shop_id"]),items=r["items"])
+    return d
+
+def _ret_products(c, case, it):
+    """What a returned item really is: ([(product sku, units each)], ""), or ([], why not). The product that left the
+    shelf for this line, then the match of its sticker. A sticker number is never taken for a product."""
+    if (it["product_sku"] or "").strip(): return [(it["product_sku"],1)],""
+    st=(it["sku"] or "").strip(); sid=case["outbound_shipment_id"]
+    if sid and st:
+        _kit_ensure(c)
+        rows=[dict(r) for r in c.execute("""SELECT id,order_id,product_name,COALESCE(quantity,1) q,COALESCE(cancelled,0) x,COALESCE(depleted_qty,0) dq,depleted_sku FROM shipment_items
+                                            WHERE shipment_id=? AND TRIM(COALESCE(sku,''))=?""",(sid,st)).fetchall()]
+        rows=[r for r in rows if RT._same(r["product_name"],it["product_name"])] or rows
+        rows.sort(key=lambda r:(r["order_id"]!=case["order_id"],r["x"],-r["dq"],r["id"]))
+        if rows:
+            ln=rows[0]
+            if ln["x"] and not ln["dq"]: return [],"back"              # the cancellation already put it back
+            if ln["dq"]:
+                out=[(ln["depleted_sku"],1)] if ln["depleted_sku"] and ln["depleted_sku"]!=_KIT else []
+                return out+[(k,max(1,n//max(1,ln["q"]))) for k,n in _line_kit_taken(c,ln["id"]).items() if n],""
+            box=c.execute("SELECT import_label FROM shipments WHERE shipment_id=?",(sid,)).fetchone(); label=(box["import_label"] if box else "") or ""
+            kit=[(k["sku"],k["qty"] or 1) for k in _sticker_kit(c,label,st,_part_num(ln["product_name"] or ""))]
+            p=_resolve_item_product(*_ship_bindings(c,label,[st]),st,ln["product_name"]) or ""
+            out=([(p,1)] if p and not p.startswith("NOBC-") and p not in [k for k,_ in kit] else [])+kit
+            if out: return out,""
+    if st and not (st.isdigit() and len(st)<=5) and c.execute("SELECT 1 FROM products WHERE sku=?",(st,)).fetchone(): return [(st,1)],""
+    return [],"unknown"
+
+def _ret_open_case(c, who, trk, tt):
+    """A box came whose label is a TikTok return: one case per return, with only what was sent back."""
+    cid=c.execute("INSERT INTO return_cases(received_by,tracking_in,return_type,status) VALUES(?,?,'customer_return','matched')",(who,trk)).lastrowid
+    RT.attach(c,tt,cid); _ret_log(c,cid,who,"received","","TikTok return "+tt["return_id"]); return cid
+
 @app.route("/api/returns", methods=["POST"])
 @req_role("admin","cs","worker","picker","manager")
 def api_returns_create():
@@ -25150,6 +25320,15 @@ def api_returns_create():
     rts=(d.get("rts_reason") or "").strip()
     who=session.get("name","") or session.get("user","")
     c=sdb()
+    # The label of a TikTok return is a new one, so it is looked up first. One box can hold several returns.
+    tts=RT.find(c,trk) if trk else []; new=[r for r in tts if not r["case_id"]]
+    if new:
+        c.execute("BEGIN IMMEDIATE"); tts=RT.find(c,trk); new=[r for r in tts if not r["case_id"]]      # two stations can scan the same box
+        ids=[_ret_open_case(c,who,trk,r) for r in new]; c.commit()
+    if new:
+        c.close(); return jsonify({"ok":True,"id":ids[0],"more":ids[1:],"matched":True,"tiktok":True,"status":"matched","dup_of":None})
+    if tts and not d.get("confirm_dup"):
+        c.close(); return jsonify({"ok":False,"duplicate":True,"existing_id":tts[0]["case_id"],"error":"This return was already received as case #%d."%tts[0]["case_id"]})
     m=_resolve_shipment_by_code(c, trk) if trk else None
     # Duplicate guard — warn (don't block) if this tracking was already received.
     dup=None
@@ -25230,9 +25409,14 @@ def return_photo(pid):
     return send_file(p) if os.path.exists(p) else ("",404)
 
 def _ret_case_dict(c, row, full=False):
-    d=dict(row)
+    d=dict(row); d["tiktok"]=_ret_tt(c,row["id"],full)
     if full:
         d["items"]=[dict(r) for r in c.execute("SELECT * FROM return_items WHERE case_id=?",(row["id"],)).fetchall()]
+        for it in d["items"]:
+            got,why=_ret_products(c,row,it); it["product_why"]=why; it["products"]=[]
+            for sku,n in got:
+                p=c.execute("SELECT name,variant_name FROM products WHERE sku=?",(sku,)).fetchone()
+                it["products"].append({"sku":sku,"qty":n,"name":" ".join(x for x in ((p["name"],p["variant_name"]) if p else ()) if x)})
         d["photos"]=[{"id":p["id"],"label":p["label"],"view_url":_ret_photo_viewurl(p["id"]),
                       "uploaded_by":p["uploaded_by"],"uploaded_at":p["uploaded_at"]}
                      for p in c.execute("SELECT * FROM return_photos WHERE case_id=?",(row["id"],)).fetchall()]
@@ -25398,13 +25582,18 @@ def api_returns_items(cid):
     c=sdb()
     if not c.execute("SELECT 1 FROM return_cases WHERE id=?",(cid,)).fetchone():
         c.close(); return jsonify({"ok":False,"error":"Not found"}),404
+    was=[dict(r) for r in c.execute("SELECT sku,product_name,product_sku,COALESCE(restocked_qty,0) back FROM return_items WHERE case_id=?",(cid,)).fetchall()]
+    if any(r["back"] for r in was):
+        c.close(); return jsonify({"ok":False,"error":"These items are already back in stock, so they can't be changed here"})
+    named={((r["sku"] or ""),(r["product_name"] or "")):r["product_sku"] for r in was if r["product_sku"]}
     c.execute("DELETE FROM return_items WHERE case_id=?",(cid,))
     for it in items:
-        c.execute("""INSERT INTO return_items(case_id,sku,product_name,qty_expected,qty_received,condition,note)
-                     VALUES(?,?,?,?,?,?,?)""",
-                  (cid,(it.get("sku") or "").strip() or None,(it.get("product_name") or "").strip() or None,
+        sku,name=(it.get("sku") or "").strip(),(it.get("product_name") or "").strip()
+        c.execute("""INSERT INTO return_items(case_id,sku,product_name,qty_expected,qty_received,condition,note,product_sku)
+                     VALUES(?,?,?,?,?,?,?,?)""",
+                  (cid,sku or None,name or None,
                    int(it.get("qty_expected") or 0),int(it.get("qty_received") or 0),
-                   (it.get("condition") or "").strip() or None,(it.get("note") or "").strip() or None))
+                   (it.get("condition") or "").strip() or None,(it.get("note") or "").strip() or None,named.get((sku,name))))
     _ret_log(c, cid, who, "items_updated", "", "%d item(s)"%len(items))
     c.execute("UPDATE return_cases SET updated_at=? WHERE id=?",(datetime.now().isoformat(timespec="seconds"),cid))
     c.commit(); c.close()
@@ -25414,25 +25603,201 @@ def api_returns_items(cid):
 @req_role("admin","cs","worker","picker","manager")
 def api_returns_action(cid):
     """A physical warehouse action: restocked / discarded / reshipped — timestamped + logged.
-    'restocked' adds the received quantities back to inventory (manual, after the decision)."""
-    who=session.get("name","")
-    act=((request.get_json() or {}).get("action") or "").strip()
+    'restocked' puts what can be sold back on the real product, each unit once (manual, after the decision)."""
+    who=session.get("name",""); d=request.get_json() or {}
+    act=(d.get("action") or "").strip()
     _MAP={"restocked":"restocked","discarded":"discarded","reshipped":"reshipped"}
     if act not in _MAP: return jsonify({"ok":False,"error":"bad action"})
     c=sdb(); row=c.execute("SELECT * FROM return_cases WHERE id=?",(cid,)).fetchone()
     if not row: c.close(); return jsonify({"ok":False,"error":"Not found"}),404
+    added=0; note="return restock (case #%d)"%cid
     if act=="restocked":
-        for it in c.execute("SELECT sku,qty_received,qty_expected FROM return_items WHERE case_id=?",(cid,)).fetchall():
-            sku=(it["sku"] or "").strip(); q=int(it["qty_received"] or it["qty_expected"] or 0)
-            if sku and q>0:
-                c.execute("UPDATE products SET on_hand=COALESCE(on_hand,0)+? WHERE sku=?",(q,sku))
-                c.execute("INSERT INTO stock_moves(sku,qty,unit_cost,note,moved_by) VALUES(?,?,0,?,?)",
-                          (sku,q,"return restock (case #%d)"%cid,who))
+        its=[dict(r) for r in c.execute("SELECT * FROM return_items WHERE case_id=? ORDER BY id",(cid,)).fetchall()]
+        if not any(i["restocked_qty"] for i in its) and c.execute("SELECT 1 FROM stock_moves WHERE note=? LIMIT 1",(note,)).fetchone():
+            c.close(); return jsonify({"ok":False,"error":"This return is already back in stock"})      # put back before units were counted here
+        todo=[]; lost=[]
+        for it in its:
+            n=int(it["qty_received"] or it["qty_expected"] or 0)-int(it["restocked_qty"] or 0)
+            if n<=0 or (it["condition"] or "").strip().lower().startswith(RT.NOT_FOR_SALE): continue
+            got,why=_ret_products(c,row,it)
+            if got: todo.append((it,n,got))
+            elif why=="unknown": lost.append(("#"+it["sku"] if it["sku"] else it["product_name"] or "an item"))
+        if lost and not d.get("without_stock"):
+            c.close(); return jsonify({"ok":False,"need_product":True,"error":"We don't know which product this is: %s. Scan the barcode of the product first."%", ".join(lost)})
+        now=datetime.now().isoformat(timespec="seconds")
+        for it,n,got in todo:
+            # Claims the value it read, so two people pressing at once can't add the same unit twice.
+            if not c.execute("UPDATE return_items SET restocked_qty=? WHERE id=? AND COALESCE(restocked_qty,0)=?",(int(it["restocked_qty"] or 0)+n,it["id"],int(it["restocked_qty"] or 0))).rowcount: continue
+            for sku,each in got: _move_stock(c,sku,n*each,note,now,who); added+=n*each
     c.execute("UPDATE return_cases SET status=?, updated_at=? WHERE id=?",
               (_MAP[act], datetime.now().isoformat(timespec="seconds"), cid))
-    _ret_log(c, cid, who, act, row["status"], _MAP[act])
+    _ret_log(c, cid, who, act, row["status"], _MAP[act]+(", %d unit(s) back in stock"%added if added else ", no stock added" if act=="restocked" else ""))
     c.commit(); c.close()
-    return jsonify({"ok":True,"status":_MAP[act]})
+    return jsonify({"ok":True,"status":_MAP[act],"units":added})
+
+@app.route("/api/returns/<int:cid>/items/<int:iid>/product", methods=["POST"])
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_item_product(cid, iid):
+    """The barcode of the product in hand, for an item whose sticker was never matched."""
+    code=((request.get_json() or {}).get("code") or "").strip(); c=sdb()
+    try:
+        it=c.execute("SELECT * FROM return_items WHERE id=? AND case_id=?",(iid,cid)).fetchone()
+        if not it: return jsonify({"ok":False,"error":"Not found"}),404
+        if it["restocked_qty"]: return jsonify({"ok":False,"error":"This item is already back in stock"})
+        p=c.execute("SELECT sku,name FROM products WHERE (barcode=? OR sku=?) AND COALESCE(archived,0)=0 ORDER BY COALESCE(on_hand,0) DESC LIMIT 1",(code,code)).fetchone() if code else None
+        if not p: return jsonify({"ok":False,"error":"No product has this barcode. Add it in Inventory first."})
+        c.execute("UPDATE return_items SET product_sku=? WHERE id=?",(p["sku"],iid))
+        _ret_log(c,cid,session.get("name",""),"product","",(p["name"] or p["sku"])+" ("+p["sku"]+")"); c.commit()
+        return jsonify({"ok":True,"sku":p["sku"],"name":p["name"]})
+    finally: c.close()
+
+# ── TikTok returns on this screen: the list, the switches, linking by hand, our answer ─────────
+@app.route("/api/returns/on-the-way")
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_on_the_way():
+    org=current_org() or DEFAULT_ORG; st=_tt_ret_ctl(org); c=sdb()
+    try: out=RT.on_the_way(c,int(time.time()),(request.args.get("filter") or "").strip(),request.args.get("q") or "",_ret_sees_money())
+    finally: c.close()
+    return jsonify({"ok":True,"read_on":bool(st["read_"]),"send_on":bool(st["send_"]),"busy":bool(st["asked"]),"at":st["at"],"error":st["error"] or "","paused":_tt_is_paused(org),
+                    "admin":"admin" in session_roles(),"money":_ret_sees_money(),"late_days":RT.LATE_DAYS,**out})
+
+@app.route("/api/returns/tiktok-switch", methods=["POST"])
+@_admin_role_only
+def api_returns_tiktok_switch():
+    """read: take approved returns from TikTok. send: let an admin or a manager answer TikTok about a received box."""
+    d=request.get_json() or {}; put={}
+    for k in ("read","send"):
+        if isinstance(d.get(k),bool): put[k+"_"]=1 if d[k] else 0
+    if not put: return jsonify({"ok":False,"error":"Nothing to switch"}),400
+    if put.get("read_"): put["asked"]=1
+    _tt_ret_ctl(current_org() or DEFAULT_ORG,**put); alog("tiktok.returns",", ".join("%s %s"%(k.rstrip("_"),"on" if v else "off") for k,v in put.items() if k!="asked"))
+    return jsonify({"ok":True})
+
+@app.route("/api/returns/tiktok-refresh", methods=["POST"])
+@req_role("admin","cs","manager")
+def api_returns_tiktok_refresh():
+    org=current_org() or DEFAULT_ORG
+    if not _tt_ret_ctl(org)["read_"]: return jsonify({"ok":False,"error":"Reading returns from TikTok is switched off"})
+    _tt_ret_ctl(org,asked=1); return jsonify({"ok":True})
+
+@app.route("/api/returns/<int:cid>/link", methods=["POST"])
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_link(cid):
+    """The label could not be read or matched, and a person picked the return from the list."""
+    rid=str((request.get_json() or {}).get("return_id") or ""); c=sdb()
+    try:
+        c.execute("BEGIN IMMEDIATE"); row=c.execute("SELECT * FROM return_cases WHERE id=? AND COALESCE(voided,0)=0",(cid,)).fetchone(); tt=RT.get(c,rid); why=""
+        if not row or not tt: why="Not found"
+        elif tt["case_id"]: why="This return was already received as case #%d"%tt["case_id"]
+        elif RT.of_case(c,cid): why="This case already has its TikTok return"
+        elif c.execute("SELECT 1 FROM return_items WHERE case_id=? AND COALESCE(restocked_qty,0)>0",(cid,)).fetchone(): why="The items of this case are already back in stock"
+        if why: c.rollback(); return jsonify({"ok":False,"error":why})
+        c.execute("DELETE FROM return_items WHERE case_id=?",(cid,)); RT.attach(c,tt,cid)
+        if row["status"]=="unmatched": c.execute("UPDATE return_cases SET status='matched' WHERE id=?",(cid,))
+        _ret_log(c,cid,session.get("name",""),"linked","","TikTok return "+rid); c.commit()
+        return jsonify({"ok":True})
+    finally: c.close()
+
+def _ret_case_tt(c, cid):
+    row=c.execute("SELECT * FROM return_cases WHERE id=? AND COALESCE(voided,0)=0",(cid,)).fetchone()
+    return row,((RT.of_case(c,cid) or [None])[0] if row else None)
+
+@app.route("/api/returns/<int:cid>/buyer-photos")
+@req_role("admin","cs","worker","picker","manager")
+def api_returns_buyer_photos(cid):
+    """What the buyer wrote and photographed, asked from TikTok when somebody wants to see it. Nothing is kept here."""
+    org=current_org() or DEFAULT_ORG; c=sdb()
+    try: _,tt=_ret_case_tt(c,cid)
+    finally: c.close()
+    if not tt: return jsonify({"ok":False,"error":"This is not a TikTok return"}),404
+    if not _tt_ret_ctl(org)["read_"] or _tt_is_paused(org): return jsonify({"ok":False,"error":"Reading returns from TikTok is switched off"})
+    try: recs=_tt_shop_call(org,tt["shop_id"],"GET",TT_RET_RECORDS,pid=tt["return_id"],params={"locale":"en-US"}).get("records") or []
+    except TTError as e: return jsonify({"ok":False,"error":str(e)})
+    mine=[r for r in recs if (r.get("role") or "").upper()=="BUYER"]; web=lambda u: u if str(u or "").startswith("https://") else ""
+    return jsonify({"ok":True,"notes":[r["note"][:600] for r in mine if r.get("note")],
+                    "photos":[u for u in (web(i.get("url")) for r in mine for i in r.get("images") or []) if u][:12],
+                    "videos":[{"url":web(v.get("url")),"cover":web(v.get("cover"))} for r in mine for v in r.get("videos") or [] if web(v.get("url"))][:4]})
+
+@app.route("/api/returns/<int:cid>/reject-reasons")
+@req_role("admin","manager")
+def api_returns_reject_reasons(cid):
+    org=current_org() or DEFAULT_ORG
+    if not _ret_answers(): return _role_fail()
+    if not _tt_ret_ctl(org)["send_"] or _tt_is_paused(org): return jsonify({"ok":False,"error":"Answering TikTok from here is switched off"})
+    c=sdb()
+    try: _,tt=_ret_case_tt(c,cid)
+    finally: c.close()
+    if not tt: return jsonify({"ok":False,"error":"This is not a TikTok return"}),404
+    try: may=_tt_ret_may(org,tt,"reject")
+    except TTError as e: return jsonify({"ok":False,"error":str(e)})
+    if may.get("eligible") is not True: return jsonify({"ok":False,"error":"TikTok does not allow a rejection here: "+(may.get("ineligible_reason") or "no reason given")})
+    return jsonify({"ok":True,"reasons":[{"name":r.get("name"),"text":r.get("text") or r.get("name")} for r in may.get("available_reject_reasons") or [] if r.get("name")]})
+
+def _ret_photo_bytes(org, key):
+    if r2 and "/" in key: return r2.get_object(Bucket=R2_BUCKET,Key=key)["Body"].read()
+    with open(org_path(org,"returns",os.path.basename(key)),"rb") as f: return f.read()
+
+_RET_PHOTO_MIME={"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp","heic":"image/heic"}
+
+@app.route("/api/returns/<int:cid>/answer-tiktok", methods=["POST"])
+@req_role("admin","manager")
+def api_returns_answer_tiktok(cid):
+    """Approve or reject ONE received box at TikTok. An approval makes TikTok refund the buyer and can't be taken back.
+    Off until an admin switches it on. TikTok is asked again first, one return is answered once, and the status is read
+    back afterwards: TikTok's "success" only says that the answer arrived."""
+    if not _ret_answers(): return _role_fail()
+    org=current_org() or DEFAULT_ORG; who=(session.get("name") or session.get("user") or "admin")[:60]; d=request.get_json() or {}
+    decision=d.get("decision"); reason=str(d.get("reason") or "").strip()[:120]; comment=str(d.get("comment") or "").strip()[:500]
+    no=lambda why,code=200: (jsonify({"ok":False,"error":why}),code)
+    if decision not in TT_RET_WORD: return no("Choose approve or reject",400)
+    if not _tt_ret_ctl(org)["send_"]: return no("Answering TikTok from here is switched off. Nothing was sent.",409)
+    if _tt_is_paused(org): return no("TikTok is paused here. Nothing was sent.",409)
+    c=sdb()
+    try:
+        case,tt=_ret_case_tt(c,cid)
+        if not tt: return no("This is not a TikTok return",404)
+        photos=[p["photo_key"] for p in c.execute("SELECT photo_key FROM return_photos WHERE case_id=? AND COALESCE(photo_key,'')<>'' ORDER BY CASE label WHEN 'damage' THEN 0 WHEN 'contents' THEN 1 WHEN 'outside' THEN 2 ELSE 3 END, id",(cid,)).fetchall()]
+        photos=[(k,_RET_PHOTO_MIME[k.rsplit(".",1)[-1].lower()]) for k in photos if k.rsplit(".",1)[-1].lower() in _RET_PHOTO_MIME][:6]
+        before=RT.answer_of(c,tt["return_id"])
+    finally: c.close()
+    try:
+        tt=_tt_ret_now(org,tt)
+        if before and before["state"] in ("unknown","sending"):
+            c=sdb()
+            try: seen=RT.answer_of(c,tt["return_id"])
+            finally: c.close()
+            if seen["state"]=="sent": return jsonify({"ok":True,"says":RT.says(tt["status"]),"already":True})
+        why=RT.why_not(tt,case["status"],decision,d.get("refund"),photos,reason)
+        if why: return no(why)
+        if decision=="reject" and not _tt_ret_photos_ok(org,tt["shop_id"]): return no("TikTok has not allowed this app to send photos yet, so reject this one in Seller Center. Nothing was sent.")
+        may=_tt_ret_may(org,tt,decision)
+        if may.get("eligible") is not True: return no("TikTok does not allow this now: "+(may.get("ineligible_reason") or "no reason given"))
+        if decision=="reject" and reason not in {r.get("name") for r in may.get("available_reject_reasons") or []}: return no("TikTok does not accept this reason any more. Choose again")
+        body={"decision":TT_RET_WORD[decision]}
+        if decision=="reject":
+            body.update(reject_reason=reason,images=[_tt_upload_image(org,tt["shop_id"],_ret_photo_bytes(org,k),mime) for k,mime in photos])
+            if comment: body["comment"]=comment
+    except TTError as e: return no("Nothing was sent. "+str(e))
+    except (OSError,ValueError) as e: return no("A photo could not be read, so nothing was sent: "+str(e)[:120])
+    c=sdb()
+    try:
+        key,body,why=RT.claim(c,tt["return_id"],cid,decision,body,tt["refund"],who,int(time.time()))
+        if why: return no(why+". Nothing was sent now.")
+        state,said="sent",""
+        try: _tt_ret_send(org,tt,decision,key,body)
+        except TTError as e: state,said=("unknown" if e.sent else "failed"),str(e)
+        except Exception as e: state,said="unknown",repr(e)
+        RT.finish(c,tt["return_id"],state,said)
+        try: tt=_tt_ret_now(org,tt)
+        except Exception: pass                                  # the next look brings it
+        state=RT.answer_of(c,tt["return_id"])["state"]          # reading back may have settled an unknown one
+        word="approved" if decision=="approve" else "rejected"
+        _ret_log(c,cid,who,"TikTok: "+word,"",{"sent":"%s, refund %.2f %s"%(reason or "refund to the buyer",tt["refund"] or 0,tt["currency"]),"unknown":"sent, but TikTok did not confirm: "+said,"failed":"TikTok refused: "+said}[state]); c.commit()
+    finally: c.close()
+    alog("tiktok.return."+decision,"case #%d, return %s: %s"%(cid,tt["return_id"],state))
+    if state=="failed": return no("TikTok did not take it: "+said)
+    if state=="unknown": return no("TikTok did not confirm. We don't know if it arrived, so look at it in Seller Center, or press the same button again in a few minutes: it is never counted twice.")
+    return jsonify({"ok":True,"says":RT.says(tt["status"])})
 
 # ══════════════════════════════════════════════════════════
 # CS HUB — tickets (cycle-66, Phase 1)
