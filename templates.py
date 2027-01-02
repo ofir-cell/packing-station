@@ -15947,7 +15947,7 @@ function loadRecCase(id){
       '<label>Items — qty received + condition</label>'+items+
       '<button class="btn" id="recSave">✓ Save return → next package</button>';
     // wire
-    wireTT(c); wireProd(c,function(){loadRecCase(id);});
+    wireTT(c,'recMatch'); wireProd(c,'recMatch',function(){loadRecCase(id);});
     var fb=document.getElementById('recFind'); if(fb)fb.onclick=function(){WPICK=id;WF='';document.getElementById('tabWay').click();};
     document.querySelectorAll('#recTypes .chip').forEach(function(ch){ch.onclick=function(){
       CUR_TYPE=this.getAttribute('data-t');document.querySelectorAll('#recTypes .chip').forEach(function(x){x.classList.remove('on')});this.classList.add('on');};});
@@ -16014,7 +16014,7 @@ function openCase(id){
         '<div style="display:flex;gap:8px;margin-top:8px"><input id="noteIn" placeholder="Add a note…" style="flex:1;border:1.5px solid var(--border,#e4e7ec);border-radius:10px;padding:8px"><button class="chip" id="noteBtn">Add</button></div></div>'+
       '<label>Warehouse action</label><div class="acts"><button class="green" data-a="restocked">✓ Restocked</button><button data-a="discarded">🗑 Discarded</button><button data-a="reshipped">📮 Reshipped</button></div>';
     show('vDet');
-    wireTT(c); wireProd(c,function(){openCase(id);});
+    wireTT(c,'vDet'); wireProd(c,'vDet',function(){openCase(id);});
     document.getElementById('backBtn').onclick=function(){document.getElementById('tabQ').click();};
     document.querySelectorAll('#decChips .chip').forEach(function(ch){ch.onclick=function(){
       var dec=this.getAttribute('data-d');
