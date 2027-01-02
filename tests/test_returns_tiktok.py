@@ -152,7 +152,7 @@ def test_the_list_its_groups_and_paging(appmod, client, tt):
     tt.put(status="RETURN_OR_REFUND_REQUEST_PENDING"); tt.put(return_type="REFUND"); tt.put(track=track())
     who(client, appmod); switch(appmod, read=1); appmod._tt_ret_all()
     d = client.get("/api/returns/on-the-way").get_json()
-    assert d["counts"] == {"answer": 0, "check": 1, "transit": 3, "label": 1, "refunded": 0, "late": 1, "all": 5}
+    assert d["counts"] == {"answer": 0, "check": 1, "transit": 3, "label": 1, "refunded": 0, "late": 1, "all": 5, "archive": 0}
     assert d["rows"][0]["group"] == "check" and d["rows"][-1]["group"] == "label" and d["rows"][0]["refund"] == 12.5
     assert len(client.get("/api/returns/on-the-way?filter=late").get_json()["rows"]) == 1
     assert tt.answers() == []                                   # reading sends nothing
@@ -409,11 +409,11 @@ def one(client, rid): return client.get("/api/returns/tiktok/" + rid).get_json()
 
 def log_video(A, trk, fn, real=True):
     import csv, os
-    new = not os.path.exists(A.log_file())
-    with open(A.log_file(), "a", newline="") as f:
+    new = not os.path.exists(A.log_file(A.DEFAULT_ORG))
+    with open(A.log_file(A.DEFAULT_ORG), "a", newline="") as f:
         w = csv.DictWriter(f, A.LOG_FIELDS); new and w.writeheader()
         w.writerow({"tracking_number": trk, "station": "Station 2", "date": "2026-12-20", "time": "10:15:00", "duration_seconds": "41", "video_file": fn, "photo_file": "", "worker": "Pat Packer"})
-    if real: open(os.path.join(A.video_dir(), fn), "wb").write(b"sample")
+    if real: open(os.path.join(A.video_dir(A.DEFAULT_ORG), fn), "wb").write(b"sample")
 
 
 def packed(A, lines, label=None):
@@ -482,8 +482,9 @@ def test_rejected_and_cancelled_ones_are_archived_and_a_refund_without_a_box_is_
     d = client.get("/api/returns/on-the-way").get_json(); assert [(r["return_id"], r["group"]) for r in d["rows"]] == [(b, "refunded")] and d["counts"]["archive"] == 1
 
 
-def test_another_company_has_no_window(appmod, client, tt):
-    A = appmod; rid = tt.put(track=track()); A._tt_ret_once(A.DEFAULT_ORG); c = A.sdb("other-org-rt"); RT.ensure(c); assert RT.get(c, rid) is None; c.close()
+def test_another_company_has_no_window(appmod, tt):
+    rid = tt.put(track=track()); appmod._tt_ret_once(appmod.DEFAULT_ORG); other = "orgr" + uuid.uuid4().hex[:6]; appmod.provision_org(other)
+    c = appmod.sdb(other); assert RT.get(c, rid) is None; c.close()
 
 
 def test_the_screen_has_the_tab(appmod, client):
