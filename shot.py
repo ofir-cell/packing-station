@@ -52,8 +52,8 @@ with sync_playwright() as pw:
     hrefs = p.eval_on_selector_all("#wRows a.trk", "x=>x.map(a=>a.href.split('=')[0])"); print("links", hrefs); assert len(hrefs) == 5 and all("tools.usps.com" in u for u in hrefs)
     def row(n): return p.locator("#wRows tr", has_text=rows[n][0]).first
     row(0).click(); p.wait_for_selector(".dlg.wide .bx"); p.fill(".newNote", "Buyer says the tint leaked. Check the cap when the box comes."); p.click(".addNote"); p.wait_for_selector(".nrow")
-    p.wait_for_timeout(1500); print("video", p.evaluate("(()=>{const v=document.querySelector('.dlg video');return [v.readyState,v.videoWidth]})()"))
-    assert p.locator(".bx.back").count() == 1; snap(p, "2-window-top")
+    p.evaluate("document.querySelector('.dlg').scrollTop=0"); snap(p, "2-window-top"); p.wait_for_timeout(900); print("video", p.evaluate("(()=>{const v=document.querySelector('.dlg video');return [v.readyState,v.videoWidth]})()"))
+    assert p.locator(".bx.back").count() == 1
     p.evaluate("(()=>{const v=document.querySelector('.dlg');(v.scrollHeight>v.clientHeight?v:document.querySelector('.veil')).scrollTop=99999})()"); snap(p, "3-window-bottom")
     p.keyboard.press("Escape"); assert p.locator(".veil").count() == 0
     for n in (3, 4): row(n).click(); p.wait_for_selector(".dlg.wide .gap"); print("gap", n, p.locator(".dlg .gap").all_inner_texts()); p.click(".dlg .x")
