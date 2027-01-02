@@ -409,10 +409,10 @@ def one(client, rid): return client.get("/api/returns/tiktok/" + rid).get_json()
 
 def log_video(A, trk, fn, real=True):
     import csv, os
-    new = not os.path.exists(A.log_file(A.DEFAULT_ORG))
-    with open(A.log_file(A.DEFAULT_ORG), "a", newline="") as f:
-        w = csv.DictWriter(f, A.LOG_FIELDS); new and w.writeheader()
-        w.writerow({"tracking_number": trk, "station": "Station 2", "date": "2026-12-20", "time": "10:15:00", "duration_seconds": "41", "video_file": fn, "photo_file": "", "worker": "Pat Packer"})
+    path = A.log_file(A.DEFAULT_ORG); old = open(path).read() if os.path.exists(path) else ""; head = ",".join(A.LOG_FIELDS)
+    with open(path, "w", newline="") as f:                      # like the real file: the names of the columns come first
+        f.write(old if old.startswith(head) else head + "\r\n" + old)
+        csv.DictWriter(f, A.LOG_FIELDS).writerow({"tracking_number": trk, "station": "Station 2", "date": "2026-12-20", "time": "10:15:00", "duration_seconds": "41", "video_file": fn, "photo_file": "", "worker": "Pat Packer"})
     if real: open(os.path.join(A.video_dir(A.DEFAULT_ORG), fn), "wb").write(b"sample")
 
 

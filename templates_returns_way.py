@@ -104,7 +104,7 @@ function drawWay(d){
     if(!confirm('Receive this box without scanning it? Only if it is in your hands.'))return; document.getElementById('tabRec').click(); receive(r.tracking||r.return_id);};});
   document.querySelectorAll('#wRows [data-pick]').forEach(function(b){b.onclick=function(){var id=WPICK;post('/api/returns/'+id+'/link',{return_id:d.rows[+this.getAttribute('data-pick')].return_id}).then(function(x){
     if(!x.ok){toast(x.error||'Failed');return;} WPICK=null;document.getElementById('tabRec').click();CUR=id;loadRecCase(id);});};});
-  document.querySelectorAll('#wRows tr[data-i]').forEach(function(x){var go=function(e){if(e.target.closest('button,a'))return;openRet(d.rows[+x.getAttribute('data-i')].return_id);};x.onclick=go;x.onkeydown=function(e){if(e.key==='Enter')go(e);};});
+  document.querySelectorAll('#wRows tr[data-i]').forEach(function(x){var go=function(e){if(e.target.closest('button,a'))return;openRet(d.rows[+x.getAttribute('data-i')].return_id);};x.onclick=go;x.onkeydown=function(e){if(e.key==='Enter'&&e.target===x){e.preventDefault();go(e);}};});
   WT=setTimeout(function(){if(!document.getElementById('vWay').classList.contains('hidden'))loadWay();},d.busy?4000:60000);
 }
 function swRow(k,on,t,s){return '<div class="sw'+(on?' on':'')+'"><span><b>'+t+': '+(on?'on':'off')+'</b><span class="muted">'+s+'</span></span><button class="chip" data-k="'+k+'" data-on="'+(on?0:1)+'">'+(on?'Switch off':'Switch on')+'</button></div>';}
