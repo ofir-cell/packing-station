@@ -13,9 +13,9 @@ rows = [("Velvet Lip Tint", "Rose 03", "214", "14.00", "Item arrived damaged", T
         ("Liquid Blush", "Coral", "305", "9.00", "Item arrived damaged", T.ON, 5, None), ("Hair Repair Oil", "", "41", "27.00", "Does not match the description", T.ON, 19, None), ("Eau de Parfum 50ml", "", "560", "46.00", "Changed my mind", "AWAITING_BUYER_SHIP", 1, None),
         ("Setting Spray", "", "73", "12.50", "Item arrived damaged", "AWAITING_BUYER_SHIP", 0, None)]
 trk = []; label = "Sample LIVE Dec 20"; fakeids = []
-EX = [("19", "Lash Mascara"), ("231", "Night Cream 50ml"), ("305", "Liquid Blush Coral"), ("402", "Surprise item PART 2")]
+EX = [("19", "Lash Mascara"), ("231", "Night Cream 50ml"), ("305", "Liquid Blush Coral"), ("402", "Surprise item PART 2")]; EX = [e + (1,) for e in EX]
 for n, (name, var, st, money, why, status, ago, hours) in enumerate(rows):
-    order, lab, sid, out = T.packed(A, [(st, name, 1)] + (EX if n == 0 else [("19", "Lash Mascara")]), label + " %d" % n); t = T.track(); trk.append(t)
+    order, lab, sid, out = T.packed(A, [(st, name, 1)] + (EX if n == 0 else [("19", "Lash Mascara", 1)]), label + " %d" % n); t = T.track(); trk.append(t)
     c = A.sdb(org); c.execute("DELETE FROM order_events WHERE shipment_id=?", (sid,))
     for k, act in ((st, "item_scanned"), ("19", "item_scanned"), ("231", "item_photo"), ("305", "item_skipped_nobarcode")): c.execute("INSERT INTO order_events(shipment_id,actor,action,detail,at) VALUES(?,?,?,?,'2026-12-20 14:02:10')", (sid, "Kim Picker", act, "#%s x" % k))
     for k, sku in ((st, "P%d" % n), ("19", "PM"), ("231", "PN")):
