@@ -76,7 +76,8 @@ def wipe(A):
 
 
 def who(client, A, role="admin", name="Dana Sample"):
-    with client.session_transaction() as s: s.clear(); s.update(user=role + "1", role=role, roles=[role], name=name, org=A.DEFAULT_ORG)
+    with A.update_json(A.USERS_FILE) as users: users["rt-" + role] = {"password": "x", "role": role, "name": name, "org": A.DEFAULT_ORG}
+    with client.session_transaction() as s: s.clear(); s.update(user="rt-" + role, role=role, roles=[role], name=name, org=A.DEFAULT_ORG)
     client.set_cookie("csrf_token", "tok"); return {"X-CSRF-Token": "tok"}
 
 
