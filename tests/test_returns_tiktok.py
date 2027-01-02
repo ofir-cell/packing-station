@@ -148,10 +148,11 @@ def test_the_list_its_groups_and_paging(appmod, client, tt):
     now = int(time.time())
     tt.put(status="AWAITING_BUYER_SHIP"); tt.put(track=track(), update_time=now - 20 * 86400)
     tt.put(track=track(), seller_next_action_response=[{"action": RT.CHECK, "deadline": now + 3600}])
+    tt.put(track=track(), seller_next_action_response=[{"action": RT.CHECK, "deadline": now + 20 * 86400}])      # mailed, and weeks to answer: still on its way
     tt.put(status="RETURN_OR_REFUND_REQUEST_PENDING"); tt.put(return_type="REFUND"); tt.put(track=track())
     who(client, appmod); switch(appmod, read=1); appmod._tt_ret_all()
     d = client.get("/api/returns/on-the-way").get_json()
-    assert d["counts"] == {"answer": 0, "check": 1, "transit": 2, "label": 1, "refunded": 0, "late": 1, "all": 4}
+    assert d["counts"] == {"answer": 0, "check": 1, "transit": 3, "label": 1, "refunded": 0, "late": 1, "all": 5}
     assert d["rows"][0]["group"] == "check" and d["rows"][-1]["group"] == "label" and d["rows"][0]["refund"] == 12.5
     assert len(client.get("/api/returns/on-the-way?filter=late").get_json()["rows"]) == 1
     assert tt.answers() == []                                   # reading sends nothing

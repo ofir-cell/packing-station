@@ -34,7 +34,7 @@ WAY_VIEW = r'''
     <div id="wPick" class="hidden" style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:12px;padding:10px 13px;font-size:13.5px;font-weight:700;margin-bottom:10px"></div>
     <div class="chips" id="wChips"></div>
     <div class="filters"><input id="wSearch" placeholder="Search item / order / tracking" aria-label="Search returns on the way" style="flex:1;min-width:200px"></div>
-    <div class="card" style="padding:4px 8px;overflow-x:auto"><table class="wtab"><thead><tr><th></th><th>Item</th><th>Order</th><th>Why</th><th>Mailed back</th><th class="wMoney">Refund</th><th>Answer by</th><th></th></tr></thead><tbody id="wRows"></tbody></table></div>
+    <div class="card" style="padding:4px 8px;overflow-x:auto"><table class="wtab"><thead><tr><th></th><th>Item</th><th>Order</th><th>Why</th><th>Mailed by</th><th class="wMoney">Refund</th><th>Answer by</th><th></th></tr></thead><tbody id="wRows"></tbody></table></div>
     <div class="muted" id="wMore" style="font-size:12.5px"></div>
   </div>
 '''
@@ -48,8 +48,8 @@ function cash(v,cur){return v==null?'':(cur==='USD'||!cur?'$':cur+' ')+Number(v)
 function dueBy(t){if(!t)return '';var h=(t*1000-Date.now())/3600000,d=new Date(t*1000).toLocaleString(undefined,{weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
   return '<span class="dl '+(h<24?'red':h<48?'amb':'')+'" title="'+esc(d)+'">'+(h<0?'time is up':h<48?Math.max(1,Math.round(h))+' h left':Math.round(h/24)+' days left')+'</span><div class="sm">'+esc(d)+'</div>';}
 function pic(u){return /^https:\/\//.test(u||'')?'<img class="im" loading="lazy" referrerpolicy="no-referrer" alt="" src="'+esc(u)+'">':'<span class="im"></span>';}
-var WG=[['','All'],['answer','Received, answer TikTok'],['check','TikTok waits for our check'],['transit','On the way'],['label','Not mailed yet'],['late','Late'],['refunded','Already refunded']];
-var WTAG={answer:'Received',check:'Waits for our check',transit:'On the way',label:'Not mailed yet',refunded:'Already refunded'};
+var WG=[['','All'],['answer','Received, answer TikTok'],['check','Answer within 48 hours'],['transit','On the way'],['label','Not mailed yet'],['late','Late'],['refunded','Already refunded']];
+var WTAG={answer:'Received',check:'Answer soon',transit:'On the way',label:'Not mailed yet',refunded:'Already refunded'};
 function loadWay(){
   clearTimeout(WT);
   fetch('/api/returns/on-the-way?filter='+encodeURIComponent(WF)+'&q='+encodeURIComponent(document.getElementById('wSearch').value.trim())).then(function(r){return r.json()}).then(drawWay).catch(function(){document.getElementById('wRows').innerHTML='<tr><td colspan="8" class="muted" style="padding:14px">No connection. Try again.</td></tr>';});

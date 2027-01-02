@@ -19,6 +19,7 @@ CHECK = "SELLER_RESPOND_RECEIVE_PACKAGE"                        # TikTok waits f
 SAYS = {"AWAITING_BUYER_SHIP": "Approved, not mailed yet", MAILED: "Mailed back", REFUNDED[0]: "Approved, TikTok is refunding the buyer",
         REFUNDED[1]: "Refunded", REJECTED: "Rejected after the check", "RETURN_OR_REFUND_REQUEST_CANCEL": "Cancelled"}
 LATE_DAYS, KEEP_DAYS, SEND_WAIT = 14, 45, 300
+SOON = 48 * 3600                                                # TikTok sets a deadline weeks ahead as soon as a box is mailed
 GROUPS = ("answer", "check", "transit", "label", "refunded")
 NOT_FOR_SALE = ("damaged", "empty", "wrong item")               # conditions that don't go back on the shelf
 
@@ -166,10 +167,10 @@ def attach(c, row, cid):
 
 # ── the screen ────────────────────────────────────────────────────────────────
 
-def group(r):
+def group(r, now):
     if r["case_id"]: return "answer" if r["status"] == MAILED else ""
     if r["status"] in REFUNDED: return "refunded"
-    return "label" if r["status"] == ON_WAY[0] else ("check" if r["waits"] else "transit") if r["status"] == MAILED else ""
+    return "label" if r["status"] == ON_WAY[0] else ("check" if r["waits"] and (r["deadline"] or now) <= now + SOON else "transit") if r["status"] == MAILED else ""
 
 
 def on_the_way(c, now, which="", q="", money=False, limit=300):
@@ -177,7 +178,7 @@ def on_the_way(c, now, which="", q="", money=False, limit=300):
     rows = [_row(r) for r in c.execute("SELECT * FROM tt_return WHERE status IN (?,?) OR (case_id IS NULL AND status IN (?,?) AND mailed_at>?)", ON_WAY + REFUNDED + (now - KEEP_DAYS * 86400,))]
     counts = dict.fromkeys(GROUPS + ("late", "all"), 0); out = []; q = (q or "").strip().lower()
     for r in rows:
-        g = group(r)
+        g = group(r, now)
         if not g: continue
         late = g in ("transit", "check") and (r["mailed_at"] or now) < now - LATE_DAYS * 86400
         counts[g] += 1; counts["all"] += 1; counts["late"] += late
